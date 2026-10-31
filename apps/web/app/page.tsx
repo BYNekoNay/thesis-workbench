@@ -1,12 +1,12 @@
 "use client";
 
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import {
-  type ApplyResult,
   type Artifact,
   type AuditReport,
   apiBaseUrl,
+  type ChatMessage,
   type Confirmation,
   type DiffSegment,
   type ExportBundle,
@@ -16,9 +16,8 @@ import {
   type PreviewDocument,
   type RelationsReport,
   type Suggestion,
-  type SuggestionList,
   type TaskDetail,
-  type TimelineEvent,
+  type ToolTrace,
   workbench,
 } from "@/lib/workbench";
 
@@ -228,7 +227,7 @@ function ArtifactRow({
   );
 }
 
-function ConfirmationCard({
+function _ConfirmationCard({
   confirmation,
   busy,
   onResolve,
@@ -281,7 +280,7 @@ function ConfirmationCard({
   );
 }
 
-function SuggestionCard({
+function _SuggestionCard({
   suggestion,
   busy,
   onDecide,
@@ -338,50 +337,167 @@ function SuggestionCard({
   );
 }
 
+const TOOL_STATUS_LABEL: Record<string, string> = {
+  ok: "完成",
+  error: "报错",
+  unknown_tool: "未知工具",
+  needs_confirmation: "待授权",
+};
+
+function ToolTraceChips({ traces }: { traces: ToolTrace[] }) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-1">
+      {traces.map((trace) => (
+        <span
+          key={`${trace.name}-${trace.status}-${JSON.stringify(trace.arguments)}`}
+          title={trace.detail || undefined}
+          className={`rounded px-1.5 py-0.5 text-[11px] ${
+            trace.status === "ok"
+              ? "bg-slate-100 text-slate-600"
+              : trace.status === "needs_confirmation"
+                ? "bg-amber-100 text-amber-800"
+                : "bg-rose-50 text-rose-700"
+          }`}
+        >
+          {trace.name} · {TOOL_STATUS_LABEL[trace.status] ?? trace.status}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function AgentAuthorization({
+  confirmation,
+  busy,
+  onDecide,
+}: {
+  confirmation: Confirmation;
+  busy: boolean;
+  onDecide: (decision: "approved" | "rejected") => void;
+}) {
+  const payload = (confirmation.payload ?? {}) as Record<string, unknown>;
+  return (
+    <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
+      <p className="text-xs font-medium text-amber-900">这一步需要你授权</p>
+      <p className="mt-1 text-xs leading-5 text-amber-800">{confirmation.summary}</p>
+      <ul className="mt-2 space-y-0.5 text-[11px] text-amber-800">
+        {confirmation.items.map((item) => (
+          <li key={String(item.label ?? "")}>
+            {String(item.label ?? "")}：{String(item.detail ?? "")}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-[11px] text-amber-700">
+        发送目的地：{String(payload.destination ?? "未知")}
+      </p>
+      <div className="mt-2 flex gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onDecide("approved")}
+          className="rounded bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:opacity-50"
+        >
+          授权并继续
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onDecide("rejected")}
+          className="rounded border border-amber-300 bg-white px-3 py-1.5 text-xs text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+        >
+          拒绝
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ChatBubble({
+  message,
+  confirmation,
+  busy,
+  onDecide,
+}: {
+  message: ChatMessage;
+  confirmation?: Confirmation | null;
+  busy: boolean;
+  onDecide: (decision: "approved" | "rejected") => void;
+}) {
+  if (message.role === "system") {
+    return (
+      <p className="mx-auto rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-500">
+        {message.content}
+      </p>
+    );
+  }
+
+  const isUser = message.role === "user";
+  if (isUser) {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-slate-900 px-4 py-2 text-sm leading-6 text-white">
+          {message.content}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex justify-start">
+      <div className="max-w-full rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 shadow-sm">
+        <div className="whitespace-pre-wrap leading-6">{message.content}</div>
+        {message.tool_traces && message.tool_traces.length > 0 ? (
+          <ToolTraceChips traces={message.tool_traces} />
+        ) : null}
+        {confirmation ? (
+          <AgentAuthorization confirmation={confirmation} busy={busy} onDecide={onDecide} />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export default function Page() {
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [goal, setGoal] = useState("按学校模板检查并润色我的论文");
   const [contentReview, setContentReview] = useState(true);
   const [task, setTask] = useState<TaskDetail | null>(null);
-  const [suggestions, setSuggestions] = useState<SuggestionList | null>(null);
-  const [events, setEvents] = useState<TimelineEvent[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [preview, setPreview] = useState<PreviewDocument | null>(null);
   const [audit, setAudit] = useState<AuditReport | null>(null);
   const [relations, setRelations] = useState<RelationsReport | null>(null);
-  const [applied, setApplied] = useState<ApplyResult | null>(null);
   const [exported, setExported] = useState<ExportBundle | null>(null);
-  const [preview, setPreview] = useState<PreviewDocument | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
-  const [previewError, setPreviewError] = useState<string | null>(null);
   const [templateFile, setTemplateFile] = useState<File | null>(null);
   const [thesisFile, setThesisFile] = useState<File | null>(null);
   const [fileKey, setFileKey] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const chatEnd = useRef<HTMLDivElement | null>(null);
+
+  const loadTask = useCallback(async (taskId: string) => {
+    const detail = await workbench.task(taskId);
+    setTask(detail);
+    return detail;
+  }, []);
 
   const loadPreview = useCallback(async (taskId: string, artifactId: string) => {
-    setPreviewBusy(true);
-    setPreviewError(null);
     try {
       setPreview(await workbench.preview(taskId, artifactId));
-    } catch (err) {
+    } catch {
       setPreview(null);
-      setPreviewError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPreviewBusy(false);
     }
   }, []);
 
-  const loadTask = useCallback(async (taskId: string) => {
-    const [detail, suggestionList, timeline] = await Promise.all([
-      workbench.task(taskId),
-      workbench.suggestions(taskId),
-      workbench.timeline(taskId),
-    ]);
-    setTask(detail);
-    setSuggestions(suggestionList);
-    setEvents(timeline.events);
-    return detail;
+  const loadChat = useCallback(async (taskId: string) => {
+    try {
+      const conversation = await workbench.messages(taskId);
+      setMessages(conversation.messages);
+    } catch {
+      setMessages([]);
+    }
   }, []);
 
   useEffect(() => {
@@ -397,8 +513,10 @@ export default function Page() {
       if (!savedId) return;
       try {
         const detail = await loadTask(savedId);
+        if (cancelled) return;
         const thesis = previewThesisOf(detail);
-        if (thesis && !cancelled) void loadPreview(savedId, thesis.id);
+        if (thesis) void loadPreview(savedId, thesis.id);
+        await loadChat(savedId);
       } catch {
         window.localStorage.removeItem("tsw.lastTaskId");
       }
@@ -406,7 +524,12 @@ export default function Page() {
     return () => {
       cancelled = true;
     };
-  }, [loadTask, loadPreview]);
+  }, [loadTask, loadPreview, loadChat]);
+
+  useEffect(() => {
+    if (messages.length === 0) return;
+    chatEnd.current?.scrollIntoView({ block: "end" });
+  }, [messages]);
 
   async function act(label: string, action: () => Promise<void>) {
     setBusy(label);
@@ -431,15 +554,12 @@ export default function Page() {
       const created = await workbench.createTask(trimmed, contentReview);
       window.localStorage.setItem("tsw.lastTaskId", created.task.id);
       setTask(created);
-      setSuggestions({ task_id: created.task.id, suggestions: [], counts: {} });
-      setEvents([]);
+      setMessages([]);
+      setPreview(null);
       setAudit(null);
       setRelations(null);
-      setApplied(null);
       setExported(null);
-      setPreview(null);
-      setPreviewError(null);
-      setNotice("任务已创建。请上传模板/论文后再批准计划。");
+      setNotice("任务已创建。上传论文后就可以直接提问了。");
     });
   }
 
@@ -452,121 +572,127 @@ export default function Page() {
     const taskId = task.task.id;
     await act("上传文件", async () => {
       if (templateFile) await workbench.upload(taskId, templateFile, "template");
-      if (thesisFile) await workbench.upload(taskId, thesisFile, "thesis");
+      const uploaded = thesisFile ? await workbench.upload(taskId, thesisFile, "thesis") : null;
       setTemplateFile(null);
       setThesisFile(null);
       setFileKey((value) => value + 1);
-      const detail = await loadTask(taskId);
-      const thesis = previewThesisOf(detail);
-      if (thesis) {
-        await loadPreview(taskId, thesis.id);
-        setNotice("文件已上传，下方已显示论文全文；如果角色不对，可以在任务产物里核对。");
+      await loadTask(taskId);
+      if (uploaded) {
+        await loadPreview(taskId, uploaded.id);
+        setNotice("论文已上传并解析完成，可以直接提问了。");
       } else {
-        setNotice("文件已上传；如果角色不对，可以在任务产物里核对。");
+        setNotice("模板已上传。还需要上传论文原稿才能开始检查。");
       }
     });
   }
 
-  async function handleResolve(decision: "approved" | "rejected") {
-    if (!task?.pending_confirmation) return;
-    const confirmationId = task.pending_confirmation.id;
-    const note =
-      decision === "rejected" ? (window.prompt("拒绝原因（可选）") ?? undefined) : undefined;
-    await act(decision === "approved" ? "批准确认" : "拒绝确认", async () => {
-      await workbench.resolve(task.task.id, confirmationId, decision, note);
-      await loadTask(task.task.id);
-    });
+  async function handleSend() {
+    if (!task || chatBusy) return;
+    const text = input.trim();
+    if (!text) return;
+    const taskId = task.task.id;
+    setChatBusy(true);
+    setError(null);
+    setInput("");
+    try {
+      const result = await workbench.sendMessage(taskId, text);
+      setMessages((previous) => [...previous, result.user_message, result.reply]);
+      await loadTask(taskId);
+      if (result.stopped_reason === "needs_confirmation") {
+        setNotice("这一步需要你授权后才会继续，请看下面对话里的确认卡。");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setInput(text);
+    } finally {
+      setChatBusy(false);
+    }
   }
 
-  async function handleRun() {
+  async function handleDecide(
+    message: ChatMessage,
+    confirmation: Confirmation,
+    decision: "approved" | "rejected",
+  ) {
     if (!task) return;
-    await act("推进任务", async () => {
-      await workbench.run(task.task.id);
-      await loadTask(task.task.id);
-    });
-  }
-
-  async function handlePause() {
-    if (!task) return;
-    await act("暂停任务", async () => {
-      await workbench.pause(task.task.id);
-      await loadTask(task.task.id);
-    });
+    const taskId = task.task.id;
+    setChatBusy(true);
+    setError(null);
+    try {
+      await workbench.resolve(taskId, confirmation.id, decision);
+      if (decision === "approved") {
+        const result = await workbench.resumeMessage(taskId, message.id, confirmation.id);
+        setMessages((previous) => [...previous, result.reply]);
+      } else {
+        setMessages((previous) => [
+          ...previous,
+          {
+            id: `local-${confirmation.id}`,
+            seq: -1,
+            role: "system",
+            content: "已拒绝授权，这一步没有执行，原稿未受影响。",
+            tool_traces: null,
+            stopped_reason: null,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      }
+      await loadTask(taskId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChatBusy(false);
+    }
   }
 
   async function handleAudit() {
     if (!task) return;
-    await act("读取审计", async () => setAudit(await workbench.audit(task.task.id)));
+    await act("读取审计报告", async () => {
+      setAudit(await workbench.audit(task.task.id));
+    });
   }
 
   async function handleRelations() {
     if (!task) return;
-    await act("关系检查", async () => setRelations(await workbench.relations(task.task.id)));
-  }
-
-  async function handleGenerate() {
-    if (!task) return;
-    await act("生成润色建议", async () => {
-      const result = await workbench.generateSuggestions(task.task.id);
-      setNotice(
-        result.degraded
-          ? "模型降级返回，建议需人工复核。"
-          : `已生成 ${result.suggestions.length} 条建议（${result.needs_review} 条需复核）。`,
-      );
-      await loadTask(task.task.id);
-    });
-  }
-
-  async function handleDecide(suggestionId: string, decision: "accepted" | "rejected") {
-    if (!task) return;
-    await act("更新建议", async () => {
-      await workbench.decide(suggestionId, decision);
-      await loadTask(task.task.id);
-    });
-  }
-
-  async function handleApply() {
-    if (!task) return;
-    await act("应用建议", async () => {
-      const result = await workbench.apply(task.task.id);
-      setApplied(result);
-      setNotice(result.reused ? "复用了同一份派生稿。" : `已生成派生稿：${result.artifact.name}`);
-      await loadTask(task.task.id);
+    await act("检查引用关系", async () => {
+      setRelations(await workbench.relations(task.task.id));
     });
   }
 
   async function handleExport() {
     if (!task) return;
-    await act("导出打包", async () => {
-      const result = await workbench.exportBundle(task.task.id);
-      setExported(result);
-      setNotice(`已生成导出包：${result.artifact.name}`);
-      await loadTask(task.task.id);
+    await act("导出", async () => {
+      setExported(await workbench.exportBundle(task.task.id));
     });
   }
 
-  const pending = task?.pending_confirmation ?? null;
-  const canRun = task
-    ? ["paused", "planned", "collecting", "created"].includes(task.task.status)
-    : false;
-  const recentEvents = [...events].reverse().slice(0, 12);
-  const accepted = suggestions?.counts.accepted ?? 0;
+  function confirmationFor(message: ChatMessage): Confirmation | null {
+    if (!task) return null;
+    const found = task.confirmations.find((item) => {
+      if (item.kind !== "agent_external_call" || item.status !== "pending") return false;
+      const payload = (item.payload ?? {}) as Record<string, unknown>;
+      return String(payload.message_id ?? "") === message.id;
+    });
+    return found ?? null;
+  }
+
+  const thesisArtifact = task ? previewThesisOf(task) : undefined;
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6">
+    <main className="mx-auto flex min-h-screen max-w-[1500px] flex-col gap-4 px-4 py-6 sm:px-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
             论文规范工作台
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
-            最小闭环：上传 → 确认 → 审计 → 润色 → 导出
+            上传论文，直接对话
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            后端 {apiBaseUrl()}；所有写操作都经过确认节点，原稿只读。
+            后端 {apiBaseUrl()}；AI 自己调用工具查证，需要外发或写文件时会停下来等你授权。
           </p>
         </div>
-        <div className="flex items-center gap-2 text-sm">
+        <div className="flex items-center gap-3 text-sm">
           <span
             className={`h-2.5 w-2.5 rounded-full ${
               health?.status === "ok"
@@ -579,6 +705,23 @@ export default function Page() {
           <span className="text-slate-600">
             {health ? `API ${health.status} · ${health.version}` : "API 未连接"}
           </span>
+          {task ? (
+            <button
+              type="button"
+              onClick={() => {
+                window.localStorage.removeItem("tsw.lastTaskId");
+                setTask(null);
+                setMessages([]);
+                setPreview(null);
+                setAudit(null);
+                setRelations(null);
+                setExported(null);
+              }}
+              className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+            >
+              新建任务
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -596,25 +739,23 @@ export default function Page() {
       {!task ? (
         <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
           <h2 className="text-lg font-semibold text-slate-900">创建任务</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            创建后先上传模板与论文，再按确认卡片一步步推进。没有模板也可以只做结构检查与润色。
-          </p>
-          <label className="mt-4 block text-sm font-medium text-slate-700" htmlFor="goal">
+          <p className="mt-1 text-xs text-slate-500">创建后上传模板与论文，接下来都用对话推进。</p>
+          <label className="mt-4 block text-sm text-slate-700">
             任务目标
+            <textarea
+              value={goal}
+              onChange={(event) => setGoal(event.target.value)}
+              rows={2}
+              className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
           </label>
-          <input
-            id="goal"
-            value={goal}
-            onChange={(event) => setGoal(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500"
-          />
           <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
             <input
               type="checkbox"
               checked={contentReview}
               onChange={(event) => setContentReview(event.target.checked)}
             />
-            把段落润色纳入步骤流（会先确认发送范围，再调用模型）
+            开启内容润色（可随时在对话里要求）
           </label>
           <button
             type="button"
@@ -626,342 +767,50 @@ export default function Page() {
           </button>
         </section>
       ) : (
-        <>
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Pill tone={taskTone(task.task.status)}>
-                    {TASK_STATUS[task.task.status] ?? task.task.status}
-                  </Pill>
-                  {task.task.content_review ? <Pill tone="blue">含润色</Pill> : null}
-                  <span className="text-xs text-slate-400">{task.task.id}</span>
-                </div>
-                <p className="mt-2 text-sm text-slate-700">{task.task.goal}</p>
-                {task.task.pause_reason ? (
-                  <p className="text-xs text-amber-700">暂停原因：{task.task.pause_reason}</p>
-                ) : null}
-                {task.task.failure_reason ? (
-                  <p className="text-xs text-rose-700">失败原因：{task.task.failure_reason}</p>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() =>
-                    void act("刷新", async () => {
-                      await loadTask(task.task.id);
-                    })
-                  }
-                  className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  刷新
-                </button>
-                <button
-                  type="button"
-                  disabled={busy !== null || !canRun}
-                  onClick={handleRun}
-                  className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                >
-                  推进
-                </button>
-                <button
-                  type="button"
-                  disabled={busy !== null || task.task.status === "completed"}
-                  onClick={handlePause}
-                  className="rounded border border-amber-300 px-3 py-1.5 text-sm text-amber-800 hover:bg-amber-50 disabled:opacity-40"
-                >
-                  暂停
-                </button>
+        <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[230px_minmax(0,1fr)_400px]">
+          <aside className="flex flex-col gap-3">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-[11px] uppercase tracking-wide text-slate-500">任务</p>
+              <p className="mt-1 text-sm font-medium text-slate-900">{task.task.goal}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Pill tone={taskTone(task.task.status)}>
+                  {TASK_STATUS[task.task.status] ?? task.task.status}
+                </Pill>
+                {task.task.content_review ? <Pill tone="blue">含润色</Pill> : null}
               </div>
             </div>
-          </section>
 
-          <section className="grid gap-4 lg:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-base font-semibold text-slate-900">上传文档</h2>
-              <p className="mt-1 text-xs text-slate-500">
-                先上传再批准计划；角色会决定规则提取与审计来源。
-              </p>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <label className="text-sm text-slate-700">
-                  学校模板（可选）
-                  <input
-                    key={`template-${fileKey}`}
-                    type="file"
-                    accept=".docx"
-                    onChange={(event) => setTemplateFile(event.target.files?.[0] ?? null)}
-                    className="mt-1 block w-full text-xs text-slate-600"
-                  />
-                </label>
-                <label className="text-sm text-slate-700">
-                  论文原稿（可选）
-                  <input
-                    key={`thesis-${fileKey}`}
-                    type="file"
-                    accept=".docx,.pdf"
-                    onChange={(event) => setThesisFile(event.target.files?.[0] ?? null)}
-                    className="mt-1 block w-full text-xs text-slate-600"
-                  />
-                </label>
-              </div>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={handleUpload}
-                className="mt-3 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {busy === "上传文件" ? "上传中…" : "上传"}
-              </button>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-base font-semibold text-slate-900">步骤</h2>
-              <ol className="mt-3 space-y-2">
-                {task.steps.map((step) => (
-                  <li key={step.id} className="flex items-center justify-between gap-2 text-sm">
-                    <span className="text-slate-700">
-                      {step.seq}. {step.name}
-                    </span>
-                    <Pill
-                      tone={
-                        step.status === "completed"
-                          ? "green"
-                          : step.status === "failed"
-                            ? "red"
-                            : step.status === "running"
-                              ? "blue"
-                              : "slate"
-                      }
-                    >
-                      {STEP_STATUS[step.status] ?? step.status}
-                    </Pill>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          </section>
-
-          {preview || previewError || previewBusy ? (
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-base font-semibold text-slate-900">论文内容</h2>
-                <span className="text-xs text-slate-500">
-                  {preview ? (
-                    <>
-                      {preview.filename} · {preview.stats.paragraphs ?? 0} 段 ·{" "}
-                      {preview.stats.tables ?? 0} 表 · {preview.stats.figures ?? 0} 图 ·{" "}
-                      {preview.stats.characters ?? 0} 字符
-                    </>
-                  ) : previewBusy ? (
-                    "读取中…"
-                  ) : null}
-                </span>
-              </div>
-              {previewError ? (
-                <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  {previewError}
-                </p>
-              ) : null}
-              {preview && preview.warnings.length > 0 ? (
-                <ul className="mt-2 space-y-1 text-xs text-amber-700">
-                  {preview.warnings.map((warning) => (
-                    <li key={warning}>{warning}</li>
-                  ))}
-                </ul>
-              ) : null}
-              {preview ? (
-                <div className="mt-3 max-h-[38rem] overflow-y-auto rounded-lg border border-slate-100 bg-slate-50/40 px-5 py-3">
-                  {preview.blocks.map((block) => (
-                    <PreviewBlockView
-                      key={block.seq}
-                      block={block}
-                      taskId={task.task.id}
-                      artifactId={preview.artifact_id}
-                    />
-                  ))}
-                </div>
-              ) : null}
-            </section>
-          ) : null}
-
-          {pending ? (
-            <ConfirmationCard
-              confirmation={pending}
-              busy={busy !== null}
-              onResolve={(decision) => void handleResolve(decision)}
-            />
-          ) : null}
-
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="text-base font-semibold text-slate-900">检查与建议</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              审计读取已确认规则包的报告；关系检查只读；生成建议会调用模型（默认 mock 离线）。
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={handleAudit}
-                className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                读取审计报告
-              </button>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={handleRelations}
-                className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                图表/引用关系
-              </button>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={handleGenerate}
-                className="rounded border border-sky-300 px-3 py-1.5 text-sm text-sky-700 hover:bg-sky-50 disabled:opacity-50"
-              >
-                {busy === "生成润色建议" ? "生成中…" : "生成润色建议"}
-              </button>
-              <button
-                type="button"
-                disabled={busy !== null || accepted === 0}
-                onClick={handleApply}
-                className="rounded border border-emerald-300 px-3 py-1.5 text-sm text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
-              >
-                应用已接受建议（{accepted}）
-              </button>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={handleExport}
-                className="rounded bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {busy === "导出打包" ? "打包中…" : "导出 ZIP"}
-              </button>
-            </div>
-
-            {audit ? (
-              <div className="mt-4 rounded-lg border border-slate-200 p-3">
-                <h3 className="text-sm font-semibold text-slate-800">
-                  审计结果：P0 {audit.counts.P0 ?? 0} / P1 {audit.counts.P1 ?? 0} / P2{" "}
-                  {audit.counts.P2 ?? 0} / P3 {audit.counts.P3 ?? 0}
-                </h3>
-                {audit.findings.length === 0 ? (
-                  <p className="mt-1 text-sm text-emerald-700">未发现问题。</p>
-                ) : (
-                  <ul className="mt-2 max-h-64 space-y-2 overflow-auto">
-                    {audit.findings.slice(0, 20).map((finding) => (
-                      <li key={finding.id} className="text-sm">
-                        <Pill tone={severityTone(finding.severity)}>{finding.severity}</Pill>
-                        <span className="ml-2 font-mono text-xs text-slate-500">
-                          {finding.rule_path}
-                        </span>
-                        <p className="text-slate-700">{finding.message}</p>
-                        <p className="text-xs text-slate-400">{finding.locator}</p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ) : null}
-
-            {relations ? (
-              <div className="mt-4 rounded-lg border border-slate-200 p-3">
-                <h3 className="text-sm font-semibold text-slate-800">
-                  关系检查：图 {relations.counts.figures ?? 0} / 表 {relations.counts.tables ?? 0} /
-                  公式 {relations.counts.equations ?? 0} / 题注 {relations.counts.captions ?? 0}
-                </h3>
-                {relations.issues.length === 0 ? (
-                  <p className="mt-1 text-sm text-emerald-700">未发现问题。</p>
-                ) : (
-                  <ul className="mt-2 max-h-64 space-y-2 overflow-auto">
-                    {relations.issues.slice(0, 20).map((issue) => (
-                      <li
-                        key={`${issue.code}-${issue.locator}-${issue.message}`}
-                        className="text-sm"
+            {task.steps.length > 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <h2 className="text-sm font-semibold text-slate-900">流水线步骤</h2>
+                <ol className="mt-2 space-y-1">
+                  {task.steps.map((step) => (
+                    <li key={step.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600">
+                        {step.seq}. {step.name}
+                      </span>
+                      <Pill
+                        tone={
+                          step.status === "completed"
+                            ? "green"
+                            : step.status === "failed"
+                              ? "red"
+                              : step.status === "running"
+                                ? "blue"
+                                : "slate"
+                        }
                       >
-                        <Pill tone={severityTone(issue.severity)}>{issue.severity}</Pill>
-                        <span className="ml-2 font-mono text-xs text-slate-500">{issue.code}</span>
-                        <p className="text-slate-700">{issue.message}</p>
-                        <p className="text-xs text-slate-400">{issue.locator}</p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                        {STEP_STATUS[step.status] ?? step.status}
+                      </Pill>
+                    </li>
+                  ))}
+                </ol>
               </div>
             ) : null}
-          </section>
 
-          {suggestions && suggestions.suggestions.length > 0 ? (
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-slate-900">润色建议</h2>
-                <div className="flex gap-2 text-xs text-slate-500">
-                  <span>待决定 {suggestions.counts.pending ?? 0}</span>
-                  <span>需复核 {suggestions.counts.needs_review ?? 0}</span>
-                  <span>已接受 {suggestions.counts.accepted ?? 0}</span>
-                  <span>已拒绝 {suggestions.counts.rejected ?? 0}</span>
-                </div>
-              </div>
-              <ul className="mt-3 space-y-3">
-                {suggestions.suggestions.map((suggestion) => (
-                  <SuggestionCard
-                    key={suggestion.id}
-                    suggestion={suggestion}
-                    busy={busy !== null}
-                    onDecide={(id, decision) => void handleDecide(id, decision)}
-                  />
-                ))}
-              </ul>
-            </section>
-          ) : null}
-
-          {applied ? (
-            <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-5">
-              <h2 className="text-base font-semibold text-emerald-900">已生成派生稿</h2>
-              <p className="mt-1 text-sm text-emerald-800">
-                {applied.artifact.name} · {applied.changes.length} 条变更
-                {applied.reused ? "（复用已有副本）" : ""}
-              </p>
-              {applied.artifact.download_path ? (
-                <a
-                  className="mt-2 inline-block rounded border border-emerald-400 px-3 py-1.5 text-sm text-emerald-800 hover:bg-emerald-100"
-                  href={fileUrl(applied.artifact.download_path)}
-                >
-                  下载派生 DOCX
-                </a>
-              ) : null}
-            </section>
-          ) : null}
-
-          {exported ? (
-            <section className="rounded-xl border border-slate-300 bg-white p-5">
-              <h2 className="text-base font-semibold text-slate-900">导出包</h2>
-              <p className="mt-1 text-sm text-slate-600">{exported.artifact.name}</p>
-              {exported.artifact.download_path ? (
-                <a
-                  className="mt-2 inline-block rounded bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
-                  href={fileUrl(exported.artifact.download_path)}
-                >
-                  下载 ZIP
-                </a>
-              ) : null}
-              {exported.warnings.length > 0 ? (
-                <ul className="mt-2 list-disc pl-5 text-xs text-amber-700">
-                  {exported.warnings.map((warning) => (
-                    <li key={warning}>{warning}</li>
-                  ))}
-                </ul>
-              ) : null}
-            </section>
-          ) : null}
-
-          <section className="grid gap-4 lg:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-base font-semibold text-slate-900">产物</h2>
-              <ul className="mt-2 divide-y divide-slate-100">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <h2 className="text-sm font-semibold text-slate-900">产物</h2>
+              <ul className="mt-1 divide-y divide-slate-100">
                 {task.artifacts.map((artifact) => (
                   <ArtifactRow
                     key={artifact.id}
@@ -971,21 +820,228 @@ export default function Page() {
                 ))}
               </ul>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-base font-semibold text-slate-900">最近事件</h2>
-              <ol className="mt-2 space-y-1 text-xs text-slate-600">
-                {recentEvents.map((event) => (
-                  <li key={event.id} className="flex justify-between gap-2">
-                    <span className="font-mono">{event.type}</span>
-                    <span className="text-slate-400">
-                      {new Date(event.occurred_at).toLocaleString("zh-CN")}
-                    </span>
-                  </li>
-                ))}
-              </ol>
+          </aside>
+
+          <section className="flex min-h-[70vh] flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50/40 shadow-sm">
+            <div className="border-b border-slate-200 bg-white px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">对话</h2>
+                <span className="text-xs text-slate-500">{messages.length} 条消息</span>
+              </div>
+              <div className="mt-2 flex flex-wrap items-end gap-2">
+                <label className="text-xs text-slate-600">
+                  学校模板
+                  <input
+                    key={`template-${fileKey}`}
+                    type="file"
+                    accept=".docx"
+                    onChange={(event) => setTemplateFile(event.target.files?.[0] ?? null)}
+                    className="mt-1 block w-40 text-xs text-slate-600"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  论文原稿
+                  <input
+                    key={`thesis-${fileKey}`}
+                    type="file"
+                    accept=".docx,.pdf"
+                    onChange={(event) => setThesisFile(event.target.files?.[0] ?? null)}
+                    className="mt-1 block w-40 text-xs text-slate-600"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={handleUpload}
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {busy === "上传文件" ? "上传中…" : "上传"}
+                </button>
+                {thesisArtifact ? (
+                  <span className="text-[11px] text-slate-500">
+                    已解析：{preview?.stats.paragraphs ?? 0} 段 · {preview?.stats.tables ?? 0} 表 ·{" "}
+                    {preview?.stats.figures ?? 0} 图
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-amber-700">尚未上传论文，AI 暂时无从查证</span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+              {messages.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center">
+                  <p className="text-sm text-slate-600">
+                    上传论文后直接提问，AI 会自己调用工具查证。
+                  </p>
+                  <div className="mt-3 flex flex-wrap justify-center gap-2">
+                    {[
+                      "这篇论文结构怎么样？",
+                      "格式上有什么问题？只说要紧的",
+                      "帮我把摘要润色一下",
+                    ].map((example) => (
+                      <button
+                        key={example}
+                        type="button"
+                        onClick={() => setInput(example)}
+                        className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                      >
+                        {example}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                messages.map((message) => (
+                  <ChatBubble
+                    key={message.id}
+                    message={message}
+                    confirmation={confirmationFor(message)}
+                    busy={chatBusy}
+                    onDecide={(decision) => {
+                      const confirmation = confirmationFor(message);
+                      if (confirmation) void handleDecide(message, confirmation, decision);
+                    }}
+                  />
+                ))
+              )}
+              {chatBusy ? (
+                <p className="mx-auto w-fit rounded-full bg-slate-200 px-3 py-1 text-xs text-slate-600">
+                  AI 正在思考或调用工具…
+                </p>
+              ) : null}
+              <div ref={chatEnd} />
+            </div>
+
+            <div className="border-t border-slate-200 bg-white p-3">
+              <textarea
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                rows={2}
+                placeholder="问点什么，或让它帮你改。Enter 发送，Shift+Enter 换行。"
+                className="block w-full resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-300"
+              />
+              <div className="mt-2 flex items-center justify-between">
+                <span className="text-[11px] text-slate-400">
+                  AI 只读工具可直接调用；外发或写文件会先请你授权。
+                </span>
+                <button
+                  type="button"
+                  disabled={chatBusy || !input.trim()}
+                  onClick={() => void handleSend()}
+                  className="rounded-lg bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-40"
+                >
+                  发送
+                </button>
+              </div>
             </div>
           </section>
-        </>
+
+          <aside className="flex flex-col gap-3">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">论文预览</h2>
+                <span className="text-[11px] text-slate-500">
+                  {preview ? preview.filename : "尚未上传"}
+                </span>
+              </div>
+              {preview ? (
+                <div className="mt-2 max-h-[46vh] overflow-y-auto rounded-lg border border-slate-100 bg-slate-50/50 px-3 py-2">
+                  {preview.blocks.map((block) => (
+                    <PreviewBlockView
+                      key={block.seq}
+                      block={block}
+                      taskId={task.task.id}
+                      artifactId={preview.artifact_id}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-slate-500">上传论文后这里显示全文。</p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <h2 className="text-sm font-semibold text-slate-900">证据</h2>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={handleAudit}
+                  className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  读取审计报告
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={handleRelations}
+                  className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  检查引用关系
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={handleExport}
+                  className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  导出 ZIP
+                </button>
+              </div>
+
+              {audit ? (
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-slate-700">
+                    审计问题 {audit.findings.length} 条
+                  </p>
+                  <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-xs">
+                    {audit.findings.slice(0, 12).map((finding) => (
+                      <li key={finding.id} className="flex gap-2">
+                        <Pill tone={severityTone(finding.severity)}>{finding.severity}</Pill>
+                        <span className="text-slate-600">{finding.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {relations ? (
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-slate-700">
+                    关系问题 {relations.issues.length} 条
+                  </p>
+                  <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-xs">
+                    {relations.issues.slice(0, 12).map((issue) => (
+                      <li key={`${issue.code}-${issue.locator}`} className="flex gap-2">
+                        <Pill tone={severityTone(issue.severity)}>{issue.severity}</Pill>
+                        <span className="text-slate-600">{issue.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {exported ? (
+                <p className="mt-3 text-xs text-emerald-700">
+                  导出包已生成：
+                  <a
+                    className="ml-1 underline"
+                    href={fileUrl(exported.artifact.download_path ?? "")}
+                  >
+                    下载 {exported.artifact.name}
+                  </a>
+                </p>
+              ) : null}
+            </div>
+          </aside>
+        </div>
       )}
     </main>
   );

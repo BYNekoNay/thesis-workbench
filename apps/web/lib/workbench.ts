@@ -215,6 +215,38 @@ export type PreviewDocument = {
   warnings: string[];
 };
 
+export type ToolTrace = {
+  name: string;
+  arguments: Record<string, unknown>;
+  status: string;
+  detail: string;
+};
+
+export type ChatMessage = {
+  id: string;
+  seq: number;
+  role: string;
+  content: string;
+  tool_traces: ToolTrace[] | null;
+  stopped_reason: string | null;
+  created_at: string;
+};
+
+export type Conversation = {
+  conversation_id: string;
+  task_id: string;
+  messages: ChatMessage[];
+};
+
+export type SendMessageResult = {
+  conversation_id: string;
+  user_message: ChatMessage;
+  reply: ChatMessage;
+  stopped_reason: string;
+  pending_tool: string | null;
+  pending_confirmation_id: string | null;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!(init?.body instanceof FormData)) {
@@ -310,4 +342,19 @@ export const workbench = {
 
   previewImageUrl: (taskId: string, artifactId: string, imageId: string) =>
     `${API_BASE}/api/v1/tasks/${taskId}/artifacts/${artifactId}/images/${imageId}`,
+
+  messages: (taskId: string, afterSeq = 0) =>
+    request<Conversation>(`/api/v1/tasks/${taskId}/messages?after_seq=${afterSeq}`),
+
+  sendMessage: (taskId: string, content: string) =>
+    request<SendMessageResult>(`/api/v1/tasks/${taskId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    }),
+
+  resumeMessage: (taskId: string, messageId: string, confirmationId: string) =>
+    request<SendMessageResult>(`/api/v1/tasks/${taskId}/messages/${messageId}/resume`, {
+      method: "POST",
+      body: JSON.stringify({ confirmation_id: confirmationId }),
+    }),
 };
