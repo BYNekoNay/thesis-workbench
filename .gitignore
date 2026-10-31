@@ -24,6 +24,9 @@ out/
 .env.local
 *.local.env
 
+# Agent 工作区数据：本地记忆、会话状态，不进仓库
+.workbuddy/
+
 # 编辑器
 .vscode/
 .idea/
