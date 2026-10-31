@@ -24,6 +24,7 @@ from app.api.catalog import router as catalog_router
 from app.api.exports import router as exports_router
 from app.api.health import router as health_router
 from app.api.patches import router as patches_router
+from app.api.preview import router as preview_router
 from app.api.relations import router as relations_router
 from app.api.rules import router as rules_router
 from app.api.suggestion_plans import router as suggestion_plans_router
@@ -121,6 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(rules_router)
     app.include_router(patches_router)
     app.include_router(relations_router)
+    app.include_router(preview_router)
     app.include_router(suggestions_router)
     app.include_router(suggestion_plans_router)
     app.include_router(audit_export_router)

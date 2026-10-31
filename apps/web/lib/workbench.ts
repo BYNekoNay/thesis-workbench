@@ -191,6 +191,30 @@ export type TimelineEvent = {
   payload: Record<string, unknown>;
 };
 
+/**
+ * 阅读视图的块。与审计用的 IR 不同，这里保留段落全文与表格的全部单元格。
+ */
+export type PreviewBlock = {
+  seq: number;
+  kind: "heading" | "paragraph" | "table" | "figure" | string;
+  text?: string;
+  level?: number | null;
+  style?: string | null;
+  rows?: string[][];
+  image_id?: string;
+  caption?: string | null;
+};
+
+export type PreviewDocument = {
+  artifact_id: string;
+  role: string | null;
+  filename: string;
+  format: string;
+  blocks: PreviewBlock[];
+  stats: Record<string, number>;
+  warnings: string[];
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!(init?.body instanceof FormData)) {
@@ -280,4 +304,10 @@ export const workbench = {
 
   timeline: (taskId: string) =>
     request<{ events: TimelineEvent[] }>(`/api/v1/tasks/${taskId}/timeline`),
+
+  preview: (taskId: string, artifactId: string) =>
+    request<PreviewDocument>(`/api/v1/tasks/${taskId}/artifacts/${artifactId}/preview`),
+
+  previewImageUrl: (taskId: string, artifactId: string, imageId: string) =>
+    `${API_BASE}/api/v1/tasks/${taskId}/artifacts/${artifactId}/images/${imageId}`,
 };

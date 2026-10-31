@@ -12,6 +12,8 @@ import {
   type ExportBundle,
   fileUrl,
   type HealthReport,
+  type PreviewBlock,
+  type PreviewDocument,
   type RelationsReport,
   type Suggestion,
   type SuggestionList,
@@ -111,7 +113,89 @@ function DiffText({ segments }: { segments: DiffSegment[] }) {
   );
 }
 
-function ArtifactRow({ artifact }: { artifact: Artifact }) {
+const HEADING_SIZE = ["text-xl", "text-lg", "text-base", "text-sm"];
+
+/** 优先展示论文原稿；刷新恢复与上传完成都走这里。 */
+function previewThesisOf(detail: TaskDetail): Artifact | undefined {
+  return detail.artifacts.find((item) => item.kind === "source_file" && item.role === "thesis");
+}
+
+function PreviewBlockView({
+  block,
+  taskId,
+  artifactId,
+}: {
+  block: PreviewBlock;
+  taskId: string;
+  artifactId: string;
+}) {
+  if (block.kind === "heading") {
+    const level = Math.min(Math.max(block.level ?? 1, 1), HEADING_SIZE.length);
+    return (
+      <p className={`mb-1 mt-5 font-semibold text-slate-900 first:mt-1 ${HEADING_SIZE[level - 1]}`}>
+        {block.text}
+      </p>
+    );
+  }
+
+  if (block.kind === "table") {
+    const rows = block.rows ?? [];
+    if (rows.length === 0) {
+      return <p className="my-2 text-xs text-slate-400">（空表格）</p>;
+    }
+    return (
+      <div className="my-3 overflow-x-auto">
+        <table className="w-full border-collapse text-xs">
+          <tbody>
+            {rows.map((row, rowIndex) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: 表格行无天然标识，位置即标识
+              <tr key={rowIndex} className={rowIndex === 0 ? "bg-slate-50 font-medium" : ""}>
+                {row.map((cell, cellIndex) => (
+                  <td
+                    // biome-ignore lint/suspicious/noArrayIndexKey: 单元格位置即标识
+                    key={cellIndex}
+                    className="border border-slate-300 px-2 py-1 align-top text-slate-700"
+                  >
+                    {cell || "\u00a0"}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  if (block.kind === "figure") {
+    if (!block.image_id) {
+      return <p className="my-2 text-xs text-slate-400">（此处有图，但未取到图像数据）</p>;
+    }
+    return (
+      <div className="my-3 text-center">
+        {/* biome-ignore lint/performance/noImgElement: 图片来自后端动态端点，尺寸未知，不走 next/image */}
+        <img
+          src={workbench.previewImageUrl(taskId, artifactId, block.image_id)}
+          alt={block.caption ?? "论文插图"}
+          className="mx-auto max-h-80 max-w-full border border-slate-200"
+        />
+      </div>
+    );
+  }
+
+  if (!block.text) return null;
+  return <p className="my-2 text-sm leading-7 text-slate-700">{block.text}</p>;
+}
+
+function ArtifactRow({
+  artifact,
+  onPreview,
+}: {
+  artifact: Artifact;
+  onPreview: (artifact: Artifact) => void;
+}) {
+  const previewable =
+    artifact.kind === "source_file" && (artifact.filename ?? "").toLowerCase().endsWith(".docx");
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 py-2">
       <div className="min-w-0">
@@ -121,14 +205,25 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
           {artifact.size_bytes} B{artifact.role ? ` · 角色 ${artifact.role}` : ""}
         </p>
       </div>
-      {artifact.download_path ? (
-        <a
-          className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
-          href={fileUrl(artifact.download_path)}
-        >
-          下载
-        </a>
-      ) : null}
+      <div className="flex items-center gap-2">
+        {previewable ? (
+          <button
+            type="button"
+            onClick={() => onPreview(artifact)}
+            className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+          >
+            阅读
+          </button>
+        ) : null}
+        {artifact.download_path ? (
+          <a
+            className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+            href={fileUrl(artifact.download_path)}
+          >
+            下载
+          </a>
+        ) : null}
+      </div>
     </li>
   );
 }
@@ -254,12 +349,28 @@ export default function Page() {
   const [relations, setRelations] = useState<RelationsReport | null>(null);
   const [applied, setApplied] = useState<ApplyResult | null>(null);
   const [exported, setExported] = useState<ExportBundle | null>(null);
+  const [preview, setPreview] = useState<PreviewDocument | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [templateFile, setTemplateFile] = useState<File | null>(null);
   const [thesisFile, setThesisFile] = useState<File | null>(null);
   const [fileKey, setFileKey] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const loadPreview = useCallback(async (taskId: string, artifactId: string) => {
+    setPreviewBusy(true);
+    setPreviewError(null);
+    try {
+      setPreview(await workbench.preview(taskId, artifactId));
+    } catch (err) {
+      setPreview(null);
+      setPreviewError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPreviewBusy(false);
+    }
+  }, []);
 
   const loadTask = useCallback(async (taskId: string) => {
     const [detail, suggestionList, timeline] = await Promise.all([
@@ -270,6 +381,7 @@ export default function Page() {
     setTask(detail);
     setSuggestions(suggestionList);
     setEvents(timeline.events);
+    return detail;
   }, []);
 
   useEffect(() => {
@@ -284,7 +396,9 @@ export default function Page() {
       const savedId = window.localStorage.getItem("tsw.lastTaskId");
       if (!savedId) return;
       try {
-        await loadTask(savedId);
+        const detail = await loadTask(savedId);
+        const thesis = previewThesisOf(detail);
+        if (thesis && !cancelled) void loadPreview(savedId, thesis.id);
       } catch {
         window.localStorage.removeItem("tsw.lastTaskId");
       }
@@ -292,7 +406,7 @@ export default function Page() {
     return () => {
       cancelled = true;
     };
-  }, [loadTask]);
+  }, [loadTask, loadPreview]);
 
   async function act(label: string, action: () => Promise<void>) {
     setBusy(label);
@@ -323,6 +437,8 @@ export default function Page() {
       setRelations(null);
       setApplied(null);
       setExported(null);
+      setPreview(null);
+      setPreviewError(null);
       setNotice("任务已创建。请上传模板/论文后再批准计划。");
     });
   }
@@ -340,8 +456,14 @@ export default function Page() {
       setTemplateFile(null);
       setThesisFile(null);
       setFileKey((value) => value + 1);
-      await loadTask(taskId);
-      setNotice("文件已上传；如果角色不对，可以在任务产物里核对。");
+      const detail = await loadTask(taskId);
+      const thesis = previewThesisOf(detail);
+      if (thesis) {
+        await loadPreview(taskId, thesis.id);
+        setNotice("文件已上传，下方已显示论文全文；如果角色不对，可以在任务产物里核对。");
+      } else {
+        setNotice("文件已上传；如果角色不对，可以在任务产物里核对。");
+      }
     });
   }
 
@@ -527,7 +649,11 @@ export default function Page() {
                 <button
                   type="button"
                   disabled={busy !== null}
-                  onClick={() => void act("刷新", () => loadTask(task.task.id))}
+                  onClick={() =>
+                    void act("刷新", async () => {
+                      await loadTask(task.task.id);
+                    })
+                  }
                   className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
                   刷新
@@ -616,6 +742,49 @@ export default function Page() {
               </ol>
             </div>
           </section>
+
+          {preview || previewError || previewBusy ? (
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-base font-semibold text-slate-900">论文内容</h2>
+                <span className="text-xs text-slate-500">
+                  {preview ? (
+                    <>
+                      {preview.filename} · {preview.stats.paragraphs ?? 0} 段 ·{" "}
+                      {preview.stats.tables ?? 0} 表 · {preview.stats.figures ?? 0} 图 ·{" "}
+                      {preview.stats.characters ?? 0} 字符
+                    </>
+                  ) : previewBusy ? (
+                    "读取中…"
+                  ) : null}
+                </span>
+              </div>
+              {previewError ? (
+                <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  {previewError}
+                </p>
+              ) : null}
+              {preview && preview.warnings.length > 0 ? (
+                <ul className="mt-2 space-y-1 text-xs text-amber-700">
+                  {preview.warnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {preview ? (
+                <div className="mt-3 max-h-[38rem] overflow-y-auto rounded-lg border border-slate-100 bg-slate-50/40 px-5 py-3">
+                  {preview.blocks.map((block) => (
+                    <PreviewBlockView
+                      key={block.seq}
+                      block={block}
+                      taskId={task.task.id}
+                      artifactId={preview.artifact_id}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           {pending ? (
             <ConfirmationCard
@@ -794,7 +963,11 @@ export default function Page() {
               <h2 className="text-base font-semibold text-slate-900">产物</h2>
               <ul className="mt-2 divide-y divide-slate-100">
                 {task.artifacts.map((artifact) => (
-                  <ArtifactRow key={artifact.id} artifact={artifact} />
+                  <ArtifactRow
+                    key={artifact.id}
+                    artifact={artifact}
+                    onPreview={(item) => void loadPreview(task.task.id, item.id)}
+                  />
                 ))}
               </ul>
             </div>
