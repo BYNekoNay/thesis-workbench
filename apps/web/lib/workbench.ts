@@ -182,6 +182,24 @@ export type ExportBundle = {
   warnings: string[];
 };
 
+export type ExportRequest = {
+  id: string;
+  task_id: string;
+  kind: string;
+  status: string;
+  include_pdf: boolean;
+  artifact_id: string | null;
+  created_at: string;
+  resolved_at: string | null;
+};
+
+export type ExportRequestResult = {
+  request: ExportRequest;
+  artifact: Artifact | null;
+  manifest: Record<string, unknown> | null;
+  warnings: string[];
+};
+
 export type TimelineEvent = {
   id: string;
   seq: number;
@@ -332,6 +350,18 @@ export const workbench = {
     request<ExportBundle>(`/api/v1/tasks/${taskId}/exports`, {
       method: "POST",
       body: JSON.stringify({ acknowledged_risks: true }),
+    }),
+
+  requestExport: (taskId: string, includePdf = false) =>
+    request<ExportRequest>(`/api/v1/tasks/${taskId}/export-requests`, {
+      method: "POST",
+      body: JSON.stringify({ include_pdf: includePdf }),
+    }),
+
+  resolveExportRequest: (taskId: string, requestId: string, decision: "approved" | "rejected") =>
+    request<ExportRequestResult>(`/api/v1/tasks/${taskId}/export-requests/${requestId}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
     }),
 
   timeline: (taskId: string) =>

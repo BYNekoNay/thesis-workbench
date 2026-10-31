@@ -457,6 +457,62 @@ function ChatBubble({
   );
 }
 
+const CONFIRMATION_KIND_LABEL: Record<string, string> = {
+  export_review: "导出确认",
+  patch_plan: "修复计划确认",
+};
+
+function PendingCard({
+  confirmation,
+  busy,
+  onResolve,
+}: {
+  confirmation: Confirmation;
+  busy: boolean;
+  onResolve: (decision: "approved" | "rejected") => void;
+}) {
+  return (
+    <div className="rounded-lg border border-amber-300 bg-amber-50 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-medium text-amber-900">{confirmation.title}</p>
+        <span className="text-[11px] text-amber-700">
+          {CONFIRMATION_KIND_LABEL[confirmation.kind] ?? confirmation.kind}
+        </span>
+      </div>
+      {confirmation.summary ? (
+        <p className="mt-1 text-xs leading-5 text-amber-800">{confirmation.summary}</p>
+      ) : null}
+      {confirmation.items.length > 0 ? (
+        <ul className="mt-2 space-y-0.5 text-[11px] text-amber-800">
+          {confirmation.items.map((item) => (
+            <li key={String(item.id ?? item.label ?? "")}>
+              {String(item.label ?? "")}：{String(item.detail ?? "")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="mt-2 flex gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onResolve("approved")}
+          className="rounded bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:opacity-50"
+        >
+          批准
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onResolve("rejected")}
+          className="rounded border border-amber-300 bg-white px-3 py-1.5 text-xs text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+        >
+          拒绝
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function Page() {
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [goal, setGoal] = useState("按学校模板检查并润色我的论文");
@@ -659,10 +715,36 @@ export default function Page() {
     });
   }
 
-  async function handleExport() {
+  async function handleRequestExport() {
     if (!task) return;
-    await act("导出", async () => {
-      setExported(await workbench.exportBundle(task.task.id));
+    await act("请求导出", async () => {
+      await workbench.requestExport(task.task.id, false);
+      await loadTask(task.task.id);
+      setNotice("已发起导出确认，请在右侧「待确认」里批准。");
+    });
+  }
+
+  async function handleResolvePending(
+    confirmation: Confirmation,
+    decision: "approved" | "rejected",
+  ) {
+    if (!task) return;
+    const taskId = task.task.id;
+    await act("处理确认", async () => {
+      if (confirmation.kind === "export_review") {
+        // 导出的确认单会连带生成 ZIP，走专用端点而不是通用 resolve。
+        const result = await workbench.resolveExportRequest(taskId, confirmation.id, decision);
+        if (result.artifact) {
+          setExported({
+            artifact: result.artifact,
+            manifest: result.manifest ?? {},
+            warnings: result.warnings,
+          });
+        }
+      } else {
+        await workbench.resolve(taskId, confirmation.id, decision);
+      }
+      await loadTask(taskId);
     });
   }
 
@@ -968,6 +1050,33 @@ export default function Page() {
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <h2 className="text-sm font-semibold text-slate-900">待确认</h2>
+              <p className="mt-1 text-[11px] text-slate-500">
+                导出与修复计划必须先批准才会执行；AI 请求外发正文的授权卡在对话里。
+              </p>
+              <div className="mt-2 space-y-2">
+                {task.confirmations.filter(
+                  (item) => item.status === "pending" && item.kind !== "agent_external_call",
+                ).length === 0 ? (
+                  <p className="text-xs text-slate-400">没有待确认项。</p>
+                ) : (
+                  task.confirmations
+                    .filter(
+                      (item) => item.status === "pending" && item.kind !== "agent_external_call",
+                    )
+                    .map((item) => (
+                      <PendingCard
+                        key={item.id}
+                        confirmation={item}
+                        busy={busy !== null}
+                        onResolve={(decision) => void handleResolvePending(item, decision)}
+                      />
+                    ))
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <h2 className="text-sm font-semibold text-slate-900">证据</h2>
               <div className="mt-2 flex flex-wrap gap-2">
                 <button
@@ -989,10 +1098,10 @@ export default function Page() {
                 <button
                   type="button"
                   disabled={busy !== null}
-                  onClick={handleExport}
+                  onClick={handleRequestExport}
                   className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
-                  导出 ZIP
+                  请求导出
                 </button>
               </div>
 
