@@ -221,6 +221,8 @@ export type PreviewBlock = {
   rows?: string[][];
   image_id?: string;
   caption?: string | null;
+  /** 与 parser 同口径的原稿位置（docx:body/p[3]），点击后预览定位到它。 */
+  locator?: string | null;
 };
 
 export type PreviewDocument = {

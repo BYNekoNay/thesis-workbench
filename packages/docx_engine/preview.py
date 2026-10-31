@@ -37,7 +37,12 @@ _CAPTION_TABLE = re.compile(r"^\s*表\s*[（(]?[\d一二三四五六七八九十
 
 @dataclass(frozen=True, slots=True)
 class PreviewBlock:
-    """一个可渲染的阅读块。"""
+    """一个可渲染的阅读块。
+
+    ``locator`` 是与 parser 同口径的原稿位置（如 ``docx:body/p[3]``），
+    供前端"点击 locator 定位到预览"使用；空标题/公式占位块同样携带，
+    保证审计 finding 的 locator 在预览里有落点。
+    """
 
     kind: str  # heading / paragraph / table / figure
     text: str | None = None
@@ -46,6 +51,7 @@ class PreviewBlock:
     rows: tuple[tuple[str, ...], ...] = ()
     image_id: str | None = None
     caption: str | None = None
+    locator: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"kind": self.kind}
@@ -61,6 +67,8 @@ class PreviewBlock:
             payload["image_id"] = self.image_id
         if self.caption is not None:
             payload["caption"] = self.caption
+        if self.locator is not None:
+            payload["locator"] = self.locator
         return payload
 
 
@@ -152,6 +160,10 @@ def build_preview(path: Path, *, filename: str | None = None) -> PreviewDocument
     blocks: list[PreviewBlock] = []
     warnings: list[str] = []
     truncated = False
+    # 与 parser.py 同口径的计数器：每个 w:p 无条件递增（含空段落），
+    # 这样块的 locator 才能与审计/关系检出的 locator 精确对齐。
+    paragraph_index = 0
+    table_index = 0
 
     for child in document.element.body.iterchildren():
         if len(blocks) >= MAX_BLOCKS:
@@ -163,6 +175,8 @@ def build_preview(path: Path, *, filename: str | None = None) -> PreviewDocument
             text = (paragraph.text or "").strip()
             level = _heading_level(paragraph)
             style = paragraph.style.name if paragraph.style is not None else None
+            locator = f"docx:body/p[{paragraph_index}]"
+
             if text:
                 blocks.append(
                     PreviewBlock(
@@ -170,12 +184,45 @@ def build_preview(path: Path, *, filename: str | None = None) -> PreviewDocument
                         text=text,
                         level=level,
                         style=style,
+                        locator=locator,
                     )
                 )
-            for image_id in _image_ids(paragraph, document):
-                blocks.append(PreviewBlock(kind="figure", image_id=image_id))
+            elif level is not None:
+                # 空标题占位块：Word 里真实存在的段落，也是审计发现的对象；
+                # 不产块的话，空标题的 finding 在预览里就没有落点。
+                blocks.append(
+                    PreviewBlock(
+                        kind="heading",
+                        text=None,
+                        level=level,
+                        style=style,
+                        locator=locator,
+                    )
+                )
+            elif "<m:oMath" in paragraph._p.xml:
+                # 仅含公式的空段落：给 equation locator 的"回退到所在段落"留落点。
+                blocks.append(
+                    PreviewBlock(kind="paragraph", text=None, style=style, locator=locator)
+                )
+
+            for figure_index, image_id in enumerate(_image_ids(paragraph, document)):
+                blocks.append(
+                    PreviewBlock(
+                        kind="figure",
+                        image_id=image_id,
+                        locator=f"{locator}/figure[{figure_index}]",
+                    )
+                )
+            paragraph_index += 1
         elif tag == "tbl":
-            blocks.append(PreviewBlock(kind="table", rows=_table_rows(Table(child, document))))
+            blocks.append(
+                PreviewBlock(
+                    kind="table",
+                    rows=_table_rows(Table(child, document)),
+                    locator=f"docx:body/tbl[{table_index}]",
+                )
+            )
+            table_index += 1
 
     if truncated:
         warnings.append(f"块数超过 {MAX_BLOCKS}，阅读视图已截断")

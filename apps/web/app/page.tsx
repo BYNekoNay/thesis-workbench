@@ -132,6 +132,16 @@ function PreviewBlockView({
 }) {
   if (block.kind === "heading") {
     const level = Math.min(Math.max(block.level ?? 1, 1), HEADING_SIZE.length);
+    if (!block.text) {
+      // 空标题占位：原稿里真实存在的段落，也是审计发现的对象
+      return (
+        <p
+          className={`mb-1 mt-5 font-semibold italic text-slate-400 first:mt-1 ${HEADING_SIZE[level - 1]}`}
+        >
+          （空标题）
+        </p>
+      );
+    }
     return (
       <p className={`mb-1 mt-5 font-semibold text-slate-900 first:mt-1 ${HEADING_SIZE[level - 1]}`}>
         {block.text}
@@ -184,7 +194,10 @@ function PreviewBlockView({
     );
   }
 
-  if (!block.text) return null;
+  if (!block.text) {
+    // 公式/空段落占位：保证 equation 类 locator 的回退链有落点
+    return <p className="my-2 text-sm italic text-slate-400">（公式或空段落）</p>;
+  }
   return <p className="my-2 text-sm leading-7 text-slate-700">{block.text}</p>;
 }
 
@@ -414,10 +427,50 @@ function AgentAuthorization({
   );
 }
 
-/** 行内 markdown：**粗体** 与 `代码`。刻意不渲染链接——AI 输出里的 URL 一律不可点。 */
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
+/** locator 全集（封闭）：8 种，来自 docx_engine/parser 与 relations。 */
+const LOCATOR_PATTERN =
+  /^docx:(?:body\/(?:p\[\d+\](?:\/(?:figure|equation)\[\d+\])?|tbl\[\d+\])|section\[\d+\]|header\[\d+\]|footer\[\d+\]|references)$/;
+/** 预览里可能有落点的子集：节属性/页眉页脚/参考文献无法定位。 */
+const LOCATABLE_PATTERN = /^docx:body\/(?:p\[\d+\](?:\/(?:figure|equation)\[\d+\])?|tbl\[\d+\])$/;
+
+function LocatorChip({
+  locator,
+  onLocate,
+}: {
+  locator: string;
+  onLocate?: (locator: string) => void;
+}) {
+  if (!LOCATABLE_PATTERN.test(locator) || onLocate === undefined) {
+    return (
+      <code
+        title="该位置无法在预览中定位（可能是节属性、页眉页脚或参考文献区）"
+        className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[12px] text-slate-400"
+      >
+        {locator}
+      </code>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onLocate(locator)}
+      title="点击在预览中定位"
+      className="rounded bg-sky-50 px-1 py-0.5 font-mono text-[12px] text-sky-700 underline decoration-dotted hover:bg-sky-100"
+    >
+      {locator}
+    </button>
+  );
+}
+
+/** 行内 markdown：**粗体** 与 `代码`。刻意不渲染链接——AI 输出里的 URL 一律不可点；
+ * locator 是例外：它是受控格式的原稿位置，点击后在预览中定位。 */
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  onLocate?: (locator: string) => void,
+): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|docx:[^\s`*，。；：）】"'“”]+)/g;
   let last = 0;
   let index = 0;
   let match = pattern.exec(text);
@@ -430,14 +483,26 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           {token.slice(2, -2)}
         </strong>,
       );
+    } else if (token.startsWith("`")) {
+      const inner = token.slice(1, -1);
+      if (LOCATOR_PATTERN.test(inner)) {
+        parts.push(
+          <LocatorChip key={`${keyPrefix}-c${index}`} locator={inner} onLocate={onLocate} />,
+        );
+      } else {
+        // 普通行内代码：不是位置引用，保持原样式
+        parts.push(
+          <code
+            key={`${keyPrefix}-c${index}`}
+            className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[12px] text-slate-700"
+          >
+            {inner}
+          </code>,
+        );
+      }
     } else {
       parts.push(
-        <code
-          key={`${keyPrefix}-c${index}`}
-          className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[12px] text-slate-700"
-        >
-          {token.slice(1, -1)}
-        </code>,
+        <LocatorChip key={`${keyPrefix}-l${index}`} locator={token} onLocate={onLocate} />,
       );
     }
     last = match.index + token.length;
@@ -449,7 +514,13 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
 }
 
 /** 轻量 markdown：覆盖 AI 回复实际用到的子集（表格 / 标题 / 列表 / 段落）。 */
-function MarkdownText({ content }: { content: string }) {
+function MarkdownText({
+  content,
+  onLocate,
+}: {
+  content: string;
+  onLocate?: (locator: string) => void;
+}) {
   const lines = content.split("\n");
   const blocks: ReactNode[] = [];
   let cursor = 0;
@@ -488,7 +559,7 @@ function MarkdownText({ content }: { content: string }) {
                       key={`th${cursor}-${cellIndex}`}
                       className="border border-slate-300 bg-slate-50 px-2 py-1 text-left font-medium text-slate-700"
                     >
-                      {renderInline(cell, `th${cursor}-${cellIndex}`)}
+                      {renderInline(cell, `th${cursor}-${cellIndex}`, onLocate)}
                     </th>
                   ))}
                 </tr>
@@ -503,7 +574,7 @@ function MarkdownText({ content }: { content: string }) {
                         key={`td${cursor}-${rowIndex}-${cellIndex}`}
                         className="border border-slate-200 px-2 py-1 align-top text-slate-700"
                       >
-                        {renderInline(cell, `td${cursor}-${rowIndex}-${cellIndex}`)}
+                        {renderInline(cell, `td${cursor}-${rowIndex}-${cellIndex}`, onLocate)}
                       </td>
                     ))}
                   </tr>
@@ -526,7 +597,7 @@ function MarkdownText({ content }: { content: string }) {
           key={`h${cursor}`}
           className={`mt-3 mb-1 font-semibold text-slate-900 ${sizes[depth.length - 1] ?? "text-sm"}`}
         >
-          {renderInline(headingText, `h${cursor}`)}
+          {renderInline(headingText, `h${cursor}`, onLocate)}
         </p>,
       );
       cursor += 1;
@@ -546,7 +617,7 @@ function MarkdownText({ content }: { content: string }) {
           {items.map((item, itemIndex) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: 列表项位置即标识
             <li key={`li${cursor}-${itemIndex}`}>
-              {renderInline(item, `li${cursor}-${itemIndex}`)}
+              {renderInline(item, `li${cursor}-${itemIndex}`, onLocate)}
             </li>
           ))}
         </ul>,
@@ -560,7 +631,7 @@ function MarkdownText({ content }: { content: string }) {
     }
     blocks.push(
       <p key={`p${cursor}`} className="my-1 leading-6">
-        {renderInline(line, `p${cursor}`)}
+        {renderInline(line, `p${cursor}`, onLocate)}
       </p>,
     );
     cursor += 1;
@@ -574,11 +645,13 @@ function ChatBubble({
   confirmation,
   busy,
   onDecide,
+  onLocate,
 }: {
   message: ChatMessage;
   confirmation?: Confirmation | null;
   busy: boolean;
   onDecide: (decision: "approved" | "rejected") => void;
+  onLocate?: (locator: string) => void;
 }) {
   if (message.role === "system") {
     return (
@@ -602,7 +675,7 @@ function ChatBubble({
   return (
     <div className="flex justify-start">
       <div className="max-w-full rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 shadow-sm">
-        <MarkdownText content={message.content} />
+        <MarkdownText content={message.content} onLocate={onLocate} />
         {message.tool_traces && message.tool_traces.length > 0 ? (
           <ToolTraceChips traces={message.tool_traces} />
         ) : null}
@@ -715,6 +788,46 @@ export default function Page() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const chatEnd = useRef<HTMLDivElement | null>(null);
+  const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const [highlightLocator, setHighlightLocator] = useState<string | null>(null);
+  const [locatorMiss, setLocatorMiss] = useState<string | null>(null);
+  const highlightTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+    },
+    [],
+  );
+
+  /** 把 locator 对应的预览块滚到视口中央并短暂高亮；带 figure/equation → 段落的回退链。 */
+  const scrollToLocator = useCallback((locator: string) => {
+    const root = previewScrollRef.current;
+    if (!root) return;
+
+    const candidates = [locator];
+    const nested = /^docx:body\/p\[(\d+)\]\/(?:figure|equation)\[\d+\]$/.exec(locator);
+    if (nested?.[1] !== undefined) candidates.push(`docx:body/p[${nested[1]}]`);
+
+    let target: Element | null = null;
+    for (const candidate of candidates) {
+      // locator 字符集受控（[0-9a-z:/[]），CSS.escape 只是零成本防御
+      target = root.querySelector(`[data-locator="${CSS.escape(candidate)}"]`);
+      if (target) break;
+    }
+
+    if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+    if (target) {
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
+      setHighlightLocator(locator);
+      setLocatorMiss(null);
+      highlightTimer.current = window.setTimeout(() => setHighlightLocator(null), 2000);
+      return;
+    }
+    setHighlightLocator(null);
+    setLocatorMiss(locator);
+    highlightTimer.current = window.setTimeout(() => setLocatorMiss(null), 2000);
+  }, []);
 
   const loadTask = useCallback(async (taskId: string) => {
     const detail = await workbench.task(taskId);
@@ -728,6 +841,9 @@ export default function Page() {
     } catch {
       setPreview(null);
     }
+    // 换文件后不残留上一次的高亮与失败提示
+    setHighlightLocator(null);
+    setLocatorMiss(null);
   }, []);
 
   const loadChat = useCallback(async (taskId: string) => {
@@ -1121,15 +1237,31 @@ export default function Page() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-6 py-4">
+            <div ref={previewScrollRef} className="flex-1 overflow-y-auto px-6 py-4">
+              {locatorMiss ? (
+                <p className="mx-auto mb-2 w-fit rounded-full bg-slate-100 px-3 py-1 text-[11px] text-slate-500">
+                  预览中找不到 {locatorMiss}（可能是节属性、页眉页脚或空段落）
+                </p>
+              ) : null}
               {preview ? (
                 preview.blocks.map((block) => (
-                  <PreviewBlockView
+                  <div
                     key={block.seq}
-                    block={block}
-                    taskId={task.task.id}
-                    artifactId={preview.artifact_id}
-                  />
+                    data-locator={block.locator}
+                    className={`rounded transition-colors duration-700 ${
+                      block.locator !== undefined &&
+                      block.locator !== null &&
+                      block.locator === highlightLocator
+                        ? "bg-amber-100 ring-1 ring-amber-300"
+                        : "bg-transparent"
+                    }`}
+                  >
+                    <PreviewBlockView
+                      block={block}
+                      taskId={task.task.id}
+                      artifactId={preview.artifact_id}
+                    />
+                  </div>
                 ))
               ) : (
                 <p className="mt-24 text-center text-sm text-slate-500">
@@ -1173,6 +1305,7 @@ export default function Page() {
                       message={message}
                       confirmation={confirmationFor(message)}
                       busy={chatBusy}
+                      onLocate={scrollToLocator}
                       onDecide={(decision) => {
                         const confirmation = confirmationFor(message);
                         if (confirmation) void handleDecide(message, confirmation, decision);
@@ -1274,9 +1407,10 @@ export default function Page() {
                   </p>
                   <ul className="mt-1 space-y-0.5 text-[11px]">
                     {audit.findings.slice(0, 5).map((finding) => (
-                      <li key={finding.id} className="flex gap-1.5">
+                      <li key={finding.id} className="flex items-center gap-1.5">
                         <Pill tone={severityTone(finding.severity)}>{finding.severity}</Pill>
                         <span className="truncate text-slate-600">{finding.message}</span>
+                        <LocatorChip locator={finding.locator} onLocate={scrollToLocator} />
                       </li>
                     ))}
                   </ul>
@@ -1290,9 +1424,13 @@ export default function Page() {
                   </p>
                   <ul className="mt-1 space-y-0.5 text-[11px]">
                     {relations.issues.slice(0, 5).map((issue) => (
-                      <li key={`${issue.code}-${issue.locator}`} className="flex gap-1.5">
+                      <li
+                        key={`${issue.code}-${issue.locator}`}
+                        className="flex items-center gap-1.5"
+                      >
                         <Pill tone={severityTone(issue.severity)}>{issue.severity}</Pill>
                         <span className="truncate text-slate-600">{issue.message}</span>
+                        <LocatorChip locator={issue.locator} onLocate={scrollToLocator} />
                       </li>
                     ))}
                   </ul>
