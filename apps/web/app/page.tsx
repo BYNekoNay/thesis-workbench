@@ -849,7 +849,7 @@ export default function Page() {
           </button>
         </section>
       ) : (
-        <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[230px_minmax(0,1fr)_400px]">
+        <div className="grid min-h-0 flex-1 gap-4 lg:h-[calc(100vh-7rem)] lg:grid-cols-[220px_minmax(0,1fr)_420px]">
           <aside className="flex flex-col gap-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <p className="text-[11px] uppercase tracking-wide text-slate-500">任务</p>
@@ -904,11 +904,20 @@ export default function Page() {
             </div>
           </aside>
 
-          <section className="flex min-h-[70vh] flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50/40 shadow-sm">
-            <div className="border-b border-slate-200 bg-white px-4 py-3">
+          <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-200 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">对话</h2>
-                <span className="text-xs text-slate-500">{messages.length} 条消息</span>
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900">论文预览</h2>
+                  <span className="text-[11px] text-slate-500">
+                    {preview ? preview.filename : "尚未上传"}
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  {thesisArtifact
+                    ? `已解析 ${preview?.stats.paragraphs ?? 0} 段 · ${preview?.stats.tables ?? 0} 表 · ${preview?.stats.figures ?? 0} 图`
+                    : "尚未上传论文，AI 暂时无从查证"}
+                </span>
               </div>
               <div className="mt-2 flex flex-wrap items-end gap-2">
                 <label className="text-xs text-slate-600">
@@ -918,7 +927,7 @@ export default function Page() {
                     type="file"
                     accept=".docx"
                     onChange={(event) => setTemplateFile(event.target.files?.[0] ?? null)}
-                    className="mt-1 block w-40 text-xs text-slate-600"
+                    className="mt-1 block w-36 text-xs text-slate-600"
                   />
                 </label>
                 <label className="text-xs text-slate-600">
@@ -928,7 +937,7 @@ export default function Page() {
                     type="file"
                     accept=".docx,.pdf"
                     onChange={(event) => setThesisFile(event.target.files?.[0] ?? null)}
-                    className="mt-1 block w-40 text-xs text-slate-600"
+                    className="mt-1 block w-36 text-xs text-slate-600"
                   />
                 </label>
                 <button
@@ -939,128 +948,139 @@ export default function Page() {
                 >
                   {busy === "上传文件" ? "上传中…" : "上传"}
                 </button>
-                {thesisArtifact ? (
-                  <span className="text-[11px] text-slate-500">
-                    已解析：{preview?.stats.paragraphs ?? 0} 段 · {preview?.stats.tables ?? 0} 表 ·{" "}
-                    {preview?.stats.figures ?? 0} 图
-                  </span>
-                ) : (
-                  <span className="text-[11px] text-amber-700">尚未上传论文，AI 暂时无从查证</span>
-                )}
               </div>
             </div>
 
-            <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
-              {messages.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center">
-                  <p className="text-sm text-slate-600">
-                    上传论文后直接提问，AI 会自己调用工具查证。
-                  </p>
-                  <div className="mt-3 flex flex-wrap justify-center gap-2">
-                    {[
-                      "这篇论文结构怎么样？",
-                      "格式上有什么问题？只说要紧的",
-                      "帮我把摘要润色一下",
-                    ].map((example) => (
-                      <button
-                        key={example}
-                        type="button"
-                        onClick={() => setInput(example)}
-                        className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs text-slate-600 hover:bg-slate-50"
-                      >
-                        {example}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                messages.map((message) => (
-                  <ChatBubble
-                    key={message.id}
-                    message={message}
-                    confirmation={confirmationFor(message)}
-                    busy={chatBusy}
-                    onDecide={(decision) => {
-                      const confirmation = confirmationFor(message);
-                      if (confirmation) void handleDecide(message, confirmation, decision);
-                    }}
+            <div className="flex-1 overflow-y-auto px-6 py-4">
+              {preview ? (
+                preview.blocks.map((block) => (
+                  <PreviewBlockView
+                    key={block.seq}
+                    block={block}
+                    taskId={task.task.id}
+                    artifactId={preview.artifact_id}
                   />
                 ))
-              )}
-              {chatBusy ? (
-                <p className="mx-auto w-fit rounded-full bg-slate-200 px-3 py-1 text-xs text-slate-600">
-                  AI 正在思考或调用工具…
+              ) : (
+                <p className="mt-24 text-center text-sm text-slate-500">
+                  上传论文后这里显示全文；右侧可以随时向 AI 提问。
                 </p>
-              ) : null}
-              <div ref={chatEnd} />
-            </div>
-
-            <div className="border-t border-slate-200 bg-white p-3">
-              <textarea
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    void handleSend();
-                  }
-                }}
-                rows={2}
-                placeholder="问点什么，或让它帮你改。Enter 发送，Shift+Enter 换行。"
-                className="block w-full resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-300"
-              />
-              <div className="mt-2 flex items-center justify-between">
-                <span className="text-[11px] text-slate-400">
-                  AI 只读工具可直接调用；外发或写文件会先请你授权。
-                </span>
-                <button
-                  type="button"
-                  disabled={chatBusy || !input.trim()}
-                  onClick={() => void handleSend()}
-                  className="rounded-lg bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-40"
-                >
-                  发送
-                </button>
-              </div>
+              )}
             </div>
           </section>
 
-          <aside className="flex flex-col gap-3">
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">论文预览</h2>
-                <span className="text-[11px] text-slate-500">
-                  {preview ? preview.filename : "尚未上传"}
-                </span>
+          <aside className="flex min-h-0 flex-col gap-3">
+            <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50/40 shadow-sm">
+              <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3 py-2.5">
+                <h2 className="text-sm font-semibold text-slate-900">对话</h2>
+                <span className="text-[11px] text-slate-500">{messages.length} 条</span>
               </div>
-              {preview ? (
-                <div className="mt-2 max-h-[46vh] overflow-y-auto rounded-lg border border-slate-100 bg-slate-50/50 px-3 py-2">
-                  {preview.blocks.map((block) => (
-                    <PreviewBlockView
-                      key={block.seq}
-                      block={block}
-                      taskId={task.task.id}
-                      artifactId={preview.artifact_id}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <p className="mt-2 text-xs text-slate-500">上传论文后这里显示全文。</p>
-              )}
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <h2 className="text-sm font-semibold text-slate-900">待确认</h2>
-              <p className="mt-1 text-[11px] text-slate-500">
-                导出与修复计划必须先批准才会执行；AI 请求外发正文的授权卡在对话里。
-              </p>
-              <div className="mt-2 space-y-2">
-                {task.confirmations.filter(
-                  (item) => item.status === "pending" && item.kind !== "agent_external_call",
-                ).length === 0 ? (
-                  <p className="text-xs text-slate-400">没有待确认项。</p>
+              <div className="flex-1 space-y-3 overflow-y-auto px-3 py-3">
+                {messages.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-300 bg-white p-3 text-center">
+                    <p className="text-xs text-slate-600">直接提问，AI 会自己调用工具查证。</p>
+                    <div className="mt-2 flex flex-col gap-1.5">
+                      {[
+                        "这篇论文结构怎么样？",
+                        "格式上有什么问题？只说要紧的",
+                        "帮我把摘要润色一下",
+                      ].map((example) => (
+                        <button
+                          key={example}
+                          type="button"
+                          onClick={() => setInput(example)}
+                          className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                        >
+                          {example}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ) : (
-                  task.confirmations
+                  messages.map((message) => (
+                    <ChatBubble
+                      key={message.id}
+                      message={message}
+                      confirmation={confirmationFor(message)}
+                      busy={chatBusy}
+                      onDecide={(decision) => {
+                        const confirmation = confirmationFor(message);
+                        if (confirmation) void handleDecide(message, confirmation, decision);
+                      }}
+                    />
+                  ))
+                )}
+                {chatBusy ? (
+                  <p className="mx-auto w-fit rounded-full bg-slate-200 px-2.5 py-1 text-[11px] text-slate-600">
+                    AI 正在思考或调用工具…
+                  </p>
+                ) : null}
+                <div ref={chatEnd} />
+              </div>
+              <div className="border-t border-slate-200 bg-white p-2.5">
+                <textarea
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  rows={2}
+                  placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"
+                  className="block w-full resize-none rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-300"
+                />
+                <div className="mt-1.5 flex items-center justify-between">
+                  <span className="text-[10px] text-slate-400">外发或写文件会先请你授权</span>
+                  <button
+                    type="button"
+                    disabled={chatBusy || !input.trim()}
+                    onClick={() => void handleSend()}
+                    className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    发送
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <div className="max-h-[30vh] shrink-0 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold text-slate-900">待确认与证据</h2>
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={handleAudit}
+                    className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    审计
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={handleRelations}
+                    className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    关系
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={handleRequestExport}
+                    className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    导出
+                  </button>
+                </div>
+              </div>
+
+              {task.confirmations.filter(
+                (item) => item.status === "pending" && item.kind !== "agent_external_call",
+              ).length > 0 ? (
+                <div className="mt-2 space-y-2">
+                  {task.confirmations
                     .filter(
                       (item) => item.status === "pending" && item.kind !== "agent_external_call",
                     )
@@ -1071,50 +1091,22 @@ export default function Page() {
                         busy={busy !== null}
                         onResolve={(decision) => void handleResolvePending(item, decision)}
                       />
-                    ))
-                )}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <h2 className="text-sm font-semibold text-slate-900">证据</h2>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={handleAudit}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  读取审计报告
-                </button>
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={handleRelations}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  检查引用关系
-                </button>
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={handleRequestExport}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  请求导出
-                </button>
-              </div>
+                    ))}
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] text-slate-400">没有待确认项。</p>
+              )}
 
               {audit ? (
-                <div className="mt-3">
-                  <p className="text-xs font-medium text-slate-700">
-                    审计问题 {audit.findings.length} 条
+                <div className="mt-2 border-t border-slate-100 pt-2">
+                  <p className="text-[11px] font-medium text-slate-700">
+                    审计 {audit.findings.length} 条
                   </p>
-                  <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-xs">
-                    {audit.findings.slice(0, 12).map((finding) => (
-                      <li key={finding.id} className="flex gap-2">
+                  <ul className="mt-1 space-y-0.5 text-[11px]">
+                    {audit.findings.slice(0, 5).map((finding) => (
+                      <li key={finding.id} className="flex gap-1.5">
                         <Pill tone={severityTone(finding.severity)}>{finding.severity}</Pill>
-                        <span className="text-slate-600">{finding.message}</span>
+                        <span className="truncate text-slate-600">{finding.message}</span>
                       </li>
                     ))}
                   </ul>
@@ -1122,15 +1114,15 @@ export default function Page() {
               ) : null}
 
               {relations ? (
-                <div className="mt-3">
-                  <p className="text-xs font-medium text-slate-700">
-                    关系问题 {relations.issues.length} 条
+                <div className="mt-2 border-t border-slate-100 pt-2">
+                  <p className="text-[11px] font-medium text-slate-700">
+                    关系 {relations.issues.length} 条
                   </p>
-                  <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto text-xs">
-                    {relations.issues.slice(0, 12).map((issue) => (
-                      <li key={`${issue.code}-${issue.locator}`} className="flex gap-2">
+                  <ul className="mt-1 space-y-0.5 text-[11px]">
+                    {relations.issues.slice(0, 5).map((issue) => (
+                      <li key={`${issue.code}-${issue.locator}`} className="flex gap-1.5">
                         <Pill tone={severityTone(issue.severity)}>{issue.severity}</Pill>
-                        <span className="text-slate-600">{issue.message}</span>
+                        <span className="truncate text-slate-600">{issue.message}</span>
                       </li>
                     ))}
                   </ul>
@@ -1138,13 +1130,13 @@ export default function Page() {
               ) : null}
 
               {exported ? (
-                <p className="mt-3 text-xs text-emerald-700">
-                  导出包已生成：
+                <p className="mt-2 border-t border-slate-100 pt-2 text-[11px] text-emerald-700">
+                  导出包：
                   <a
                     className="ml-1 underline"
                     href={fileUrl(exported.artifact.download_path ?? "")}
                   >
-                    下载 {exported.artifact.name}
+                    下载
                   </a>
                 </p>
               ) : null}
