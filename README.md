@@ -686,6 +686,7 @@ docker compose up --build
 | `Start-Process` 报"不是有效的 Win32 应用程序" | `pnpm` 在 Windows 解析到 `pnpm.ps1`，不能直接 Start-Process；脚本已改用 `scripts/common.ps1` 里的 `Start-PnpmProcess` |
 | PowerShell 里看到中文乱码 | PS 5.1 按 ANSI 解码子进程输出；脚本已统一设成 UTF-8，手工调用请用 `scripts/common.ps1` 的 `Invoke-JsonApi`，或直接用 `/docs` |
 | SQLite 路径里出现 `%E8%AE%BA...` | 已修：`resolved_database_url` 手工拼接路径，不做 URL 转义 |
+| 打开 `http://127.0.0.1:3000` 报 `ERR_CONNECTION_REFUSED`（-102） | Web/API 没有启动。运行 `scripts/dev.ps1`，确认 3000 与 8000 都在监听；只启动 API 时页面能打开但会显示"API 未连接" |
 | `pyright` 提示 `jsonschema` 无法解析源码 | 该依赖没有类型存根，只是 warning，不影响门禁 |
 
 ## 下一步（U-007 收尾）
