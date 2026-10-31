@@ -24,6 +24,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.agent.guards import EXPORT_APPROVAL, require_approval
 from app.api.audit_export import AuditExportOut, build_audit_export
 from app.api.tasks import ArtifactOut, SessionDep, artifact_out
 from app.domain.confirmation import ConfirmationKind, ConfirmationStatus, Decision, resolve
@@ -415,15 +416,12 @@ def create_export(
 ) -> ExportBundleOut:
     store = TaskStore(session)
     task = store.require_task(task_id)
-    audit = build_audit_export(session, task_id)
-    preview = _preview(store, task, audit)
 
-    if preview.requires_acknowledgement and not payload.acknowledged_risks:
-        raise ConflictError(
-            "存在未确认的节点或高风险问题，导出需要显式确认",
-            code="export_requires_acknowledgement",
-            details={"audit_counts": preview.audit_counts, "preview": preview.model_dump()},
-        )
+    # 导出必须有人批准过范围；不再接受客户端传一个 acknowledged_risks=true 就放行。
+    # 确认单由 /export-requests 创建、经 /confirmations/{id} 批准。
+    require_approval(store, task_id, EXPORT_APPROVAL)
+
+    audit = build_audit_export(session, task_id)
 
     result = _build_bundle(
         store=store,

@@ -126,7 +126,7 @@ def test_export_contains_full_audit_trail(agent_client: TestClient, tmp_path: Pa
     assert plan.status_code == 201, plan.text
     plan_id = plan.json()["id"]
     assert plan.json()["operations"], "坏论文应有可自动修复的页边距/字号问题"
-    assert agent_client.post(f"/api/v1/patch-plans/{plan_id}/confirm").status_code == 200
+    grant_approval(agent_client, task_id, "patch_plan", payload={"plan_id": plan_id})
     applied = agent_client.post(f"/api/v1/patch-plans/{plan_id}/apply")
     assert applied.status_code == 200, applied.text
     derived = applied.json()["artifact"]

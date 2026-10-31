@@ -13,7 +13,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from model_gateway import MockProvider, ModelGateway
-from tests.fixtures.docx_files import build_complex_thesis, build_template_docx
+from tests.fixtures.docx_files import (
+    build_bad_thesis,
+    build_complex_thesis,
+    build_template_docx,
+)
 from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -23,14 +27,14 @@ def _state(client: TestClient) -> Any:
     return cast(FastAPI, client.app).state
 
 
-def _prepare(client: TestClient, tmp_path: Path) -> str:
+def _prepare(client: TestClient, tmp_path: Path, builder: Any = build_complex_thesis) -> str:
     """上传模板与论文，一路批准到"规则待确认"：IR 与规则包都已生成，
     但**没有任何安全授权**（rule_batch / rewrite_scope / suggestion_review 全是 pending 或不存在）。
     """
     task_id = client.post("/api/v1/tasks", json={"goal": "闸门测试"}).json()["task"]["id"]
     for path, role in (
         (build_template_docx(tmp_path / "template.docx"), "template"),
-        (build_complex_thesis(tmp_path / "thesis.docx"), "thesis"),
+        (builder(tmp_path / "thesis.docx"), "thesis"),
     ):
         with path.open("rb") as handle:
             uploaded = client.post(
@@ -119,3 +123,38 @@ def test_rule_confirmation_is_consumed_once(agent_client: TestClient, tmp_path: 
     second = agent_client.post(f"/api/v1/tasks/{task_id}/rules/confirm")
     assert second.status_code == 409, second.text
     assert second.json()["error"]["code"] == "rule_approval_required"
+
+
+def test_export_cannot_be_forced_by_a_boolean(agent_client: TestClient, tmp_path: Path) -> None:
+    """承重：客户端传 acknowledged_risks=true 不能再绕过人工批准。"""
+    task_id = _prepare(agent_client, tmp_path)
+
+    response = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports", json={"acknowledged_risks": True}
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "export_review_required"
+
+
+def test_patch_plan_needs_its_own_approval(agent_client: TestClient, tmp_path: Path) -> None:
+    """承重：修复计划没有授权时不能写副本，且错误码明确指出缺授权。"""
+    task_id = _prepare(agent_client, tmp_path, build_bad_thesis)
+
+    # 继续批准规则，让审计真正跑出来——否则创建修复计划本身就会因缺少审计而失败，
+    # 那样这条用例会变成"假通过"。
+    pending = agent_client.get(f"/api/v1/tasks/{task_id}").json()["pending_confirmation"]
+    assert pending["kind"] == "rule_batch", pending
+    approved = agent_client.post(
+        f"/api/v1/tasks/{task_id}/confirmations/{pending['id']}", json={"decision": "approved"}
+    )
+    assert approved.status_code == 200, approved.text
+
+    plan = agent_client.post(f"/api/v1/tasks/{task_id}/patch-plans", json={})
+    assert plan.status_code == 201, plan.text
+    plan_id = plan.json()["id"]
+
+    response = agent_client.post(f"/api/v1/patch-plans/{plan_id}/apply")
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "patch_plan_approval_required"

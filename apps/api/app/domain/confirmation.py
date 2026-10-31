@@ -24,6 +24,8 @@ class ConfirmationKind(StrEnum):
     # 对话式 Agent 专用：模型想调用会对外发送正文的工具，需要人先授权。
     # 与 rewrite_scope 分开，是因为它由 Agent 循环产生，不属于步骤流。
     agent_external_call = "agent_external_call"
+    # 修复计划：人要看过"将改动哪些地方"才允许写到副本上。
+    patch_plan = "patch_plan"
 
 
 class ConfirmationStatus(StrEnum):

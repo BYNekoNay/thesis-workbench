@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from render_engine import find_soffice
 from tests.fixtures.docx_files import build_bad_thesis, build_template_docx
+from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -53,7 +54,7 @@ def _approve(client: TestClient, task_id: str) -> dict[str, Any]:
     return response.json()
 
 
-def _prepare_rules_task(client: TestClient, tmp_path: Path) -> str:
+def _prepare_rules_task(client: TestClient, tmp_path: Path, *, grant_export: bool = True) -> str:
     task_id = _create(client)
     _upload(client, task_id, build_template_docx(tmp_path / "template.docx"), "template")
     _upload(client, task_id, build_bad_thesis(tmp_path / "thesis.docx"), "thesis")
@@ -61,6 +62,9 @@ def _prepare_rules_task(client: TestClient, tmp_path: Path) -> str:
     _approve(client, task_id)  # inspection_review
     assert _pending(client, task_id)["kind"] == "rule_batch"
     _approve(client, task_id)  # rule_batch → audit_review
+    if grant_export:
+        # 导出必须有人批准过范围；除专门测“无授权被拒”的用例外，其余默认给上。
+        grant_approval(client, task_id, "export_review")
     return task_id
 
 
@@ -98,14 +102,14 @@ def test_export_preview_reports_scope_and_risks(agent_client: TestClient, tmp_pa
 def test_export_requires_acknowledgement_then_bundles_audit(
     agent_client: TestClient, tmp_path: Path
 ) -> None:
-    task_id = _prepare_rules_task(agent_client, tmp_path)
+    task_id = _prepare_rules_task(agent_client, tmp_path, grant_export=False)
 
     refused = agent_client.post(f"/api/v1/tasks/{task_id}/exports", json={})
     assert refused.status_code == 409
-    error = refused.json()["error"]
-    assert error["code"] == "export_requires_acknowledgement"
-    assert error["details"]["preview"]["pending_confirmation"]["kind"] == "audit_review"
+    # 语义升级：以前靠客户端传 acknowledged_risks=true 放行，现在必须有人批准过导出范围。
+    assert refused.json()["error"]["code"] == "export_review_required"
 
+    grant_approval(agent_client, task_id, "export_review")
     created = agent_client.post(
         f"/api/v1/tasks/{task_id}/exports",
         json={"acknowledged_risks": True},
@@ -154,7 +158,7 @@ def test_export_includes_derived_document_and_changes(
     plan = agent_client.post(f"/api/v1/tasks/{task_id}/patch-plans", json={})
     assert plan.status_code == 201, plan.text
     plan_id = plan.json()["id"]
-    agent_client.post(f"/api/v1/patch-plans/{plan_id}/confirm")
+    grant_approval(agent_client, task_id, "patch_plan", payload={"plan_id": plan_id})
     applied = agent_client.post(f"/api/v1/patch-plans/{plan_id}/apply")
     assert applied.status_code == 200, applied.text
     derived = applied.json()["artifact"]
@@ -185,6 +189,7 @@ def test_export_without_thesis_still_produces_audit_bundle(
     agent_client: TestClient,
 ) -> None:
     task_id = _create(agent_client)
+    grant_approval(agent_client, task_id, "export_review")
 
     created = agent_client.post(
         f"/api/v1/tasks/{task_id}/exports",

@@ -20,6 +20,7 @@ from app.persistence.store import TaskStore
 from document_ir import DocumentIR
 from model_gateway import MockProvider, ModelGateway
 from tests.fixtures.docx_files import build_complex_thesis, build_template_docx
+from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -278,6 +279,7 @@ def test_default_mock_runs_the_whole_loop_to_export(
     assert applied.status_code == 200, applied.text
     assert applied.json()["artifact"]["kind"] == "rewritten_docx"
 
+    grant_approval(agent_client, task_id, "export_review")
     exported = agent_client.post(
         f"/api/v1/tasks/{task_id}/exports",
         json={"acknowledged_risks": True},

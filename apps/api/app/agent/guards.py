@@ -96,10 +96,17 @@ EXPORT_APPROVAL = ApprovalRequirement(
     code="export_review_required",
 )
 
+PATCH_PLAN_APPROVAL = ApprovalRequirement(
+    kind=ConfirmationKind.patch_plan,
+    action="把修复计划应用到副本",
+    code="patch_plan_approval_required",
+)
+
 
 __all__ = [
     "EXPORT_APPROVAL",
     "EXTERNAL_SEND_APPROVAL",
+    "PATCH_PLAN_APPROVAL",
     "RULE_PACK_APPROVAL",
     "WRITE_COPY_APPROVAL",
     "ApprovalRequirement",

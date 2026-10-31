@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from app.models.agent import ArtifactRow
 from tests.fixtures.docx_files import build_bad_thesis, build_template_docx
+from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -88,9 +89,10 @@ def test_unconfirmed_plan_cannot_apply(agent_client: TestClient, tmp_path: Path)
     response = agent_client.post(f"/api/v1/patch-plans/{plan['id']}/apply")
 
     assert response.status_code == 409
-    assert response.json()["error"]["code"] == "plan_not_confirmed"
+    # 语义升级：原来只查计划状态，现在要求"人对这张计划的具体授权"。
+    assert response.json()["error"]["code"] == "patch_plan_approval_required"
     after = agent_client.get(f"/api/v1/tasks/{task_id}").json()["artifacts"]
-    assert len(after) == len(before), "未确认计划不能产出任何文件"
+    assert len(after) == len(before), "未获授权的计划不能产出任何文件"
 
 
 def test_apply_creates_derived_copy_and_keeps_original(
@@ -103,7 +105,7 @@ def test_apply_creates_derived_copy_and_keeps_original(
         if item["role"] == "thesis"
     )
     plan = _create_plan(agent_client, task_id)
-    agent_client.post(f"/api/v1/patch-plans/{plan['id']}/confirm")
+    grant_approval(agent_client, task_id, "patch_plan", payload={"plan_id": plan["id"]})
 
     applied = agent_client.post(f"/api/v1/patch-plans/{plan['id']}/apply")
     assert applied.status_code == 200, applied.text
@@ -149,7 +151,7 @@ def test_apply_creates_derived_copy_and_keeps_original(
 def test_apply_is_idempotent(agent_client: TestClient, tmp_path: Path) -> None:
     task_id = _task_with_audit(agent_client, tmp_path)
     plan = _create_plan(agent_client, task_id)
-    agent_client.post(f"/api/v1/patch-plans/{plan['id']}/confirm")
+    grant_approval(agent_client, task_id, "patch_plan", payload={"plan_id": plan["id"]})
 
     first = agent_client.post(f"/api/v1/patch-plans/{plan['id']}/apply").json()
     second = agent_client.post(f"/api/v1/patch-plans/{plan['id']}/apply").json()
@@ -171,7 +173,7 @@ def test_apply_is_idempotent(agent_client: TestClient, tmp_path: Path) -> None:
 def test_verify_reports_resolved_and_remaining(agent_client: TestClient, tmp_path: Path) -> None:
     task_id = _task_with_audit(agent_client, tmp_path)
     plan = _create_plan(agent_client, task_id)
-    agent_client.post(f"/api/v1/patch-plans/{plan['id']}/confirm")
+    grant_approval(agent_client, task_id, "patch_plan", payload={"plan_id": plan["id"]})
     agent_client.post(f"/api/v1/patch-plans/{plan['id']}/apply")
 
     verified = agent_client.post(f"/api/v1/patch-plans/{plan['id']}/verify")
@@ -194,7 +196,7 @@ def test_render_reports_unavailable_without_libreoffice(
 ) -> None:
     task_id = _task_with_audit(agent_client, tmp_path)
     plan = _create_plan(agent_client, task_id)
-    agent_client.post(f"/api/v1/patch-plans/{plan['id']}/confirm")
+    grant_approval(agent_client, task_id, "patch_plan", payload={"plan_id": plan["id"]})
     agent_client.post(f"/api/v1/patch-plans/{plan['id']}/apply")
 
     response = agent_client.post(f"/api/v1/patch-plans/{plan['id']}/render")
@@ -208,7 +210,7 @@ def test_render_reports_unavailable_without_libreoffice(
 def test_verify_before_apply_is_rejected(agent_client: TestClient, tmp_path: Path) -> None:
     task_id = _task_with_audit(agent_client, tmp_path)
     plan = _create_plan(agent_client, task_id)
-    agent_client.post(f"/api/v1/patch-plans/{plan['id']}/confirm")
+    grant_approval(agent_client, task_id, "patch_plan", payload={"plan_id": plan["id"]})
 
     response = agent_client.post(f"/api/v1/patch-plans/{plan['id']}/verify")
     assert response.status_code == 409

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,8 +18,10 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from app.agent.guards import PATCH_PLAN_APPROVAL, require_approval
 from app.api.tasks import ArtifactOut, SessionDep, artifact_out
 from app.core.errors import ApiError
+from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.domain.errors import ConflictError, NotFoundError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.models.agent import ArtifactRow, PatchPlanRow
@@ -81,6 +84,14 @@ def _iso(value: datetime | None) -> str | None:
         return None
     aware = value if value.tzinfo else value.replace(tzinfo=UTC)
     return aware.astimezone(UTC).isoformat().replace("+00:00", ":00Z".replace(":00", ""))
+
+
+class PatchPlanApprovalOut(BaseModel):
+    """请求确认的结果：计划本身 + 那张待用户批准的确认单。"""
+
+    plan: PatchPlanOut
+    confirmation_id: str
+    confirmation_status: str
 
 
 def _plan_out(row: PatchPlanRow) -> PatchPlanOut:
@@ -218,13 +229,61 @@ def get_patch_plan(plan_id: str, session: SessionDep) -> PatchPlanOut:
     return _plan_out(TaskStore(session).get_patch_plan(plan_id))
 
 
-@router.post("/patch-plans/{plan_id}/confirm", response_model=PatchPlanOut, summary="确认修复计划")
-def confirm_patch_plan(plan_id: str, session: SessionDep) -> PatchPlanOut:
+@router.post(
+    "/patch-plans/{plan_id}/confirm",
+    response_model=PatchPlanApprovalOut,
+    summary="发起修复计划确认（人批准后才生效）",
+)
+def confirm_patch_plan(plan_id: str, session: SessionDep) -> PatchPlanApprovalOut:
+    """不再直接把计划置为 confirmed，而是产出一张确认单等用户批准。
+
+    这样"确认"必须有人在界面上点一次——Agent 没法自己把计划变成可应用状态。
+    同一张计划重复请求时复用已有的待确认单，不重复弹卡。
+    """
     store = TaskStore(session)
-    store.get_patch_plan(plan_id)
-    row = store.confirm_patch_plan(plan_id)
+    row = store.get_patch_plan(plan_id)
+
+    existing = next(
+        (
+            item
+            for item in store.confirmations(row.task_id)
+            if item.kind == ConfirmationKind.patch_plan.value
+            and item.status == ConfirmationStatus.pending.value
+            and (item.payload or {}).get("plan_id") == plan_id
+        ),
+        None,
+    )
+    if existing is not None:
+        return PatchPlanApprovalOut(
+            plan=_plan_out(row),
+            confirmation_id=existing.id,
+            confirmation_status=existing.status,
+        )
+
+    confirmation = store.create_confirmation(
+        task_id=row.task_id,
+        step_id="patch",
+        kind=ConfirmationKind.patch_plan,
+        title="确认修复计划",
+        summary=f"批准后才会把 {len(row.operations)} 项修改写到论文副本上；原稿保持不变。",
+        items=[
+            {
+                "label": str(operation.get("kind") or "operation"),
+                "detail": json.dumps(
+                    {key: value for key, value in operation.items() if key != "kind"},
+                    ensure_ascii=False,
+                )[:200],
+            }
+            for operation in row.operations[:10]
+        ],
+        payload={"plan_id": plan_id, "operation_count": len(row.operations)},
+    )
     session.commit()
-    return _plan_out(row)
+    return PatchPlanApprovalOut(
+        plan=_plan_out(row),
+        confirmation_id=confirmation.id,
+        confirmation_status=confirmation.status,
+    )
 
 
 @router.post("/patch-plans/{plan_id}/apply", response_model=ApplyOut, summary="应用到副本（幂等）")
@@ -234,9 +293,8 @@ def apply_patch_plan(plan_id: str, request: Request, session: SessionDep) -> App
     storage = request.app.state.artifact_store
     max_bytes = int(request.app.state.settings.max_upload_mb) * 1024 * 1024
 
-    if row.status == "draft":
-        raise ConflictError("修复计划尚未确认，不能应用", code="plan_not_confirmed")
     if row.applied_artifact_id:
+        # 幂等重放：这张计划已经应用过，不再要求新授权。
         artifact = session.get(ArtifactRow, row.applied_artifact_id)
         if artifact is None:
             raise NotFoundError("派生 Artifact", row.applied_artifact_id)
@@ -247,6 +305,17 @@ def apply_patch_plan(plan_id: str, request: Request, session: SessionDep) -> App
             changes=list(result.get("changes") or []),
             artifact_sha256=artifact.sha256,
         )
+
+    # 首次应用：必须有人针对**这张计划**批准过；用别的计划的授权不算。
+    require_approval(
+        store,
+        row.task_id,
+        PATCH_PLAN_APPROVAL,
+        match=lambda item: (item.payload or {}).get("plan_id") == plan_id,
+    )
+    if row.status == "draft":
+        # 授权已到位，把计划置为 confirmed，保持原有状态语义。
+        row = store.confirm_patch_plan(plan_id)
 
     base = session.get(ArtifactRow, row.base_artifact_id)
     if base is None or base.storage_path is None:
