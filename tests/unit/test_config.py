@@ -107,6 +107,17 @@ def test_libreoffice_path_must_exist(tmp_path: Path) -> None:
         make_settings(libreoffice_path=missing)
 
 
+def test_blank_libreoffice_path_is_treated_as_unset() -> None:
+    """``TSW_LIBREOFFICE_PATH=`` 留空必须当成未配置。
+
+    否则 pydantic 会把空串解析成 ``Path(".")``，既通过"路径必须存在"的校验，
+    又让能力探测把当前目录当 soffice，健康检查报 PermissionError 而不是
+    如实的 unavailable。修之前从 .env.example 直接复制就会踩这个坑。
+    """
+    assert make_settings(libreoffice_path="").libreoffice_path is None
+    assert make_settings(libreoffice_path="   ").libreoffice_path is None
+
+
 def test_example_env_file_is_valid() -> None:
     """防止 .env.example 与实际字段漂移。"""
     example = REPO_ROOT / ".env.example"

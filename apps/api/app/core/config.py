@@ -105,6 +105,19 @@ class Settings(BaseSettings):
             raise ValueError(msg)
         return value
 
+    @field_validator("libreoffice_path", mode="before")
+    @classmethod
+    def _blank_libreoffice_path_is_unset(cls, value: object) -> object:
+        """``TSW_LIBREOFFICE_PATH=``（留空）必须当成"未配置"。
+
+        否则 pydantic 会把空串解析成 ``Path(".")``，既通过"路径必须存在"的校验，
+        又让能力探测去把当前目录当成 soffice，健康检查会报 PermissionError
+        而不是如实的 unavailable。
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("libreoffice_path")
     @classmethod
     def _check_libreoffice_path(cls, value: Path | None) -> Path | None:
