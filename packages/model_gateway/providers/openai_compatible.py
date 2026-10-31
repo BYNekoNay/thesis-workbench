@@ -19,7 +19,7 @@ from model_gateway.errors import (
     ModelTimeout,
     ModelUnavailable,
 )
-from model_gateway.types import ModelRequest, ModelResponse, Usage
+from model_gateway.types import ModelRequest, ModelResponse, ToolCall, Usage
 
 
 class OpenAICompatibleProvider:
@@ -56,13 +56,15 @@ class OpenAICompatibleProvider:
 
         payload: dict[str, Any] = {
             "model": request.model or self.model,
-            "messages": [
-                {"role": message.role, "content": message.content} for message in request.messages
-            ],
+            "messages": [message.to_openai() for message in request.messages],
             "temperature": request.temperature,
         }
         if request.max_tokens is not None:
             payload["max_tokens"] = request.max_tokens
+        if request.tools:
+            payload["tools"] = list(request.tools)
+            if request.tool_choice is not None:
+                payload["tool_choice"] = request.tool_choice
         if request.response_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -114,9 +116,15 @@ class OpenAICompatibleProvider:
         choices = body.get("choices") or []
         if not choices:
             raise ModelInvalidOutput("模型响应缺少 choices")
-        content = (choices[0].get("message") or {}).get("content")
+        message = choices[0].get("message") or {}
+        tool_calls = tuple(ToolCall.from_openai(item) for item in (message.get("tool_calls") or []))
+        content = message.get("content")
         if not isinstance(content, str):
-            raise ModelInvalidOutput("模型响应缺少 message.content")
+            # 只请求工具时 content 为 null 是合法的；没有任何工具也没有文本才是坏响应。
+            if tool_calls:
+                content = ""
+            else:
+                raise ModelInvalidOutput("模型响应缺少 message.content")
 
         usage = body.get("usage") or {}
         return ModelResponse(
@@ -131,6 +139,8 @@ class OpenAICompatibleProvider:
             # 没有配置价格表时如实记 None，不编造费用。
             cost_usd=None,
             destination=self.destination,
+            tool_calls=tool_calls,
+            finish_reason=choices[0].get("finish_reason"),
         )
 
 

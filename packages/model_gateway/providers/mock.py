@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from model_gateway.errors import ModelGatewayError
-from model_gateway.types import ModelRequest, ModelResponse, Usage
+from model_gateway.types import ModelRequest, ModelResponse, ToolCall, Usage
 
 MOCK_MODEL = "mock-echo-1"
 
@@ -105,12 +105,15 @@ class MockProvider:
         failures: Sequence[ModelGatewayError] = (),
         invalid_json: int = 0,
         model: str = MOCK_MODEL,
+        tool_call_script: Sequence[Sequence[ToolCall]] = (),
     ) -> None:
         self.model = model
         self._payload = payload
         self._latency_s = latency_s
         self._failures = list(failures)
         self._invalid_json = invalid_json
+        # 每轮调用依次弹出一组工具调用；脚本用完后恢复正常文本响应。
+        self._tool_script: list[list[ToolCall]] = [list(item) for item in tool_call_script]
         self.calls = 0
 
     def has_credentials(self) -> bool:
@@ -125,6 +128,22 @@ class MockProvider:
 
         prompt_chars = sum(len(message.content) for message in request.messages)
         data: dict[str, Any] | None = None
+
+        # 脚本化的工具调用：只在调用方提供了 tools 时生效，用完自动回落到文本。
+        if request.tools and self._tool_script:
+            plan = self._tool_script.pop(0)
+            if plan:
+                return ModelResponse(
+                    text="",
+                    provider=self.name,
+                    model=request.model or self.model,
+                    model_version=self.model,
+                    usage=Usage(prompt_tokens=max(1, prompt_chars // 4), completion_tokens=1),
+                    cost_usd=0.0,
+                    destination=self.destination,
+                    tool_calls=tuple(plan),
+                    finish_reason="tool_calls",
+                )
 
         if request.response_schema is not None:
             if self._invalid_json > 0:
