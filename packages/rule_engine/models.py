@@ -3,7 +3,8 @@
 设计（计划 R-004 / R-005 / KTD-003）：
 
 - 规则用点分路径标识（``page.margins.top_mm``），学校差异只进规则包，不进代码分支；
-- 每条规则必须有 ``source``：来自模板、规范 PDF 还是用户手改；模板推断值不等于学校规定；
+- 每条规则必须有 ``source``：来自模板、规范 PDF、内置预设还是用户手改；模板推断值不等于学校规定，
+  内置预设同样不等于学校规定（它没有原文证据），必须由用户核对后才能升级为 ``confirmed``；
 - 同一路径的冲突**不覆盖**：胜出的值生效，落选的值保留为 ``conflicts`` 证据；
 - 规则包内容有确定性 checksum，同一输入重复提取得到同一份包。
 """
@@ -46,6 +47,8 @@ class SourceKind(StrEnum):
     template = "template"
     guideline_pdf = "guideline_pdf"
     user = "user"
+    # 内置预设：代码里的默认值，没有可引用的原文，不能冒充学校规定。
+    preset = "preset"
 
 
 @dataclass(frozen=True, slots=True)

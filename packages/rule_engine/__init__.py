@@ -18,9 +18,12 @@ from rule_engine.models import (
     merge_layers,
     rules_checksum,
 )
+from rule_engine.presets import BUILTIN_RULE_PACKS, PRESET_QUOTE, get_preset_rule_pack
 from rule_engine.template import analyze_template
 
 __all__ = [
+    "BUILTIN_RULE_PACKS",
+    "PRESET_QUOTE",
     "AuditReport",
     "Finding",
     "PackStatus",
@@ -35,6 +38,7 @@ __all__ = [
     "analyze_template",
     "audit_document",
     "diff_packs",
+    "get_preset_rule_pack",
     "merge_layers",
     "rules_checksum",
 ]
