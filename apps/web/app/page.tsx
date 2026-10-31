@@ -21,6 +21,8 @@ import {
   workbench,
 } from "@/lib/workbench";
 
+const DEFAULT_GOAL = "按学校模板检查并润色我的论文";
+
 const TASK_STATUS: Record<string, string> = {
   created: "已创建",
   collecting: "收集材料",
@@ -412,6 +414,161 @@ function AgentAuthorization({
   );
 }
 
+/** 行内 markdown：**粗体** 与 `代码`。刻意不渲染链接——AI 输出里的 URL 一律不可点。 */
+function renderInline(text: string, keyPrefix: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let index = 0;
+  let match = pattern.exec(text);
+  while (match !== null) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith("**")) {
+      parts.push(
+        <strong key={`${keyPrefix}-b${index}`} className="font-semibold text-slate-900">
+          {token.slice(2, -2)}
+        </strong>,
+      );
+    } else {
+      parts.push(
+        <code
+          key={`${keyPrefix}-c${index}`}
+          className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[12px] text-slate-700"
+        >
+          {token.slice(1, -1)}
+        </code>,
+      );
+    }
+    last = match.index + token.length;
+    index += 1;
+    match = pattern.exec(text);
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+/** 轻量 markdown：覆盖 AI 回复实际用到的子集（表格 / 标题 / 列表 / 段落）。 */
+function MarkdownText({ content }: { content: string }) {
+  const lines = content.split("\n");
+  const blocks: ReactNode[] = [];
+  let cursor = 0;
+
+  const isTableDivider = (line: string) =>
+    /^\s*\|/.test(line) && line.replace(/[|\s:-]/g, "").length === 0;
+
+  while (cursor < lines.length) {
+    const line = lines[cursor] ?? "";
+
+    if (line.trim().startsWith("|")) {
+      const rows: string[][] = [];
+      while (cursor < lines.length) {
+        const rowLine = lines[cursor] ?? "";
+        if (!rowLine.trim().startsWith("|")) break;
+        const cells = rowLine
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((cell) => cell.trim());
+        if (!isTableDivider(rowLine)) rows.push(cells);
+        cursor += 1;
+      }
+      const header = rows[0];
+      const body = rows.slice(1);
+      if (header !== undefined && header.length > 0) {
+        blocks.push(
+          <div key={`t${cursor}`} className="my-2 overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr>
+                  {header.map((cell, cellIndex) => (
+                    <th
+                      // biome-ignore lint/suspicious/noArrayIndexKey: 表头位置即标识
+                      key={`th${cursor}-${cellIndex}`}
+                      className="border border-slate-300 bg-slate-50 px-2 py-1 text-left font-medium text-slate-700"
+                    >
+                      {renderInline(cell, `th${cursor}-${cellIndex}`)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {body.map((cells, rowIndex) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 表格行位置即标识
+                  <tr key={`tr${cursor}-${rowIndex}`}>
+                    {cells.map((cell, cellIndex) => (
+                      <td
+                        // biome-ignore lint/suspicious/noArrayIndexKey: 单元格位置即标识
+                        key={`td${cursor}-${rowIndex}-${cellIndex}`}
+                        className="border border-slate-200 px-2 py-1 align-top text-slate-700"
+                      >
+                        {renderInline(cell, `td${cursor}-${rowIndex}-${cellIndex}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+      }
+      continue;
+    }
+
+    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (heading !== null) {
+      const depth = heading[1] ?? "1";
+      const headingText = heading[2] ?? "";
+      const sizes = ["text-base", "text-sm", "text-sm", "text-xs"];
+      blocks.push(
+        <p
+          key={`h${cursor}`}
+          className={`mt-3 mb-1 font-semibold text-slate-900 ${sizes[depth.length - 1] ?? "text-sm"}`}
+        >
+          {renderInline(headingText, `h${cursor}`)}
+        </p>,
+      );
+      cursor += 1;
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: string[] = [];
+      while (cursor < lines.length) {
+        const itemLine = lines[cursor] ?? "";
+        if (!/^\s*[-*]\s+/.test(itemLine)) break;
+        items.push(itemLine.replace(/^\s*[-*]\s+/, ""));
+        cursor += 1;
+      }
+      blocks.push(
+        <ul key={`l${cursor}`} className="my-1.5 ml-4 list-disc space-y-0.5">
+          {items.map((item, itemIndex) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: 列表项位置即标识
+            <li key={`li${cursor}-${itemIndex}`}>
+              {renderInline(item, `li${cursor}-${itemIndex}`)}
+            </li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    if (!line.trim()) {
+      cursor += 1;
+      continue;
+    }
+    blocks.push(
+      <p key={`p${cursor}`} className="my-1 leading-6">
+        {renderInline(line, `p${cursor}`)}
+      </p>,
+    );
+    cursor += 1;
+  }
+
+  return <div>{blocks}</div>;
+}
+
 function ChatBubble({
   message,
   confirmation,
@@ -445,7 +602,7 @@ function ChatBubble({
   return (
     <div className="flex justify-start">
       <div className="max-w-full rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 shadow-sm">
-        <div className="whitespace-pre-wrap leading-6">{message.content}</div>
+        <MarkdownText content={message.content} />
         {message.tool_traces && message.tool_traces.length > 0 ? (
           <ToolTraceChips traces={message.tool_traces} />
         ) : null}
@@ -513,10 +670,36 @@ function PendingCard({
   );
 }
 
+function FileField({
+  label,
+  accept,
+  file,
+  onPick,
+}: {
+  label: string;
+  accept: string;
+  file: File | null;
+  onPick: (file: File | null) => void;
+}) {
+  return (
+    <div>
+      <p className="mb-1 text-[11px] text-slate-500">{label}</p>
+      <label className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 hover:border-slate-400">
+        <input
+          type="file"
+          accept={accept}
+          className="hidden"
+          onChange={(event) => onPick(event.target.files?.[0] ?? null)}
+        />
+        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium">选择文件</span>
+        <span className="max-w-[160px] truncate">{file ? file.name : "未选择"}</span>
+      </label>
+    </div>
+  );
+}
+
 export default function Page() {
   const [health, setHealth] = useState<HealthReport | null>(null);
-  const [goal, setGoal] = useState("按学校模板检查并润色我的论文");
-  const [contentReview, setContentReview] = useState(true);
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -600,33 +783,21 @@ export default function Page() {
     }
   }
 
-  async function handleCreate() {
-    const trimmed = goal.trim();
-    if (!trimmed) {
-      setError("请先填写任务目标");
-      return;
-    }
-    await act("创建任务", async () => {
-      const created = await workbench.createTask(trimmed, contentReview);
-      window.localStorage.setItem("tsw.lastTaskId", created.task.id);
-      setTask(created);
-      setMessages([]);
-      setPreview(null);
-      setAudit(null);
-      setRelations(null);
-      setExported(null);
-      setNotice("任务已创建。上传论文后就可以直接提问了。");
-    });
-  }
-
   async function handleUpload() {
-    if (!task) return;
     if (!templateFile && !thesisFile) {
       setError("请选择要上传的模板或论文文件");
       return;
     }
-    const taskId = task.task.id;
     await act("上传文件", async () => {
+      let taskId = task?.task.id;
+      if (!taskId) {
+        // 上传即建任务：目标用默认值，之后想改主意直接在对话里说。
+        const created = await workbench.createTask(DEFAULT_GOAL, true);
+        window.localStorage.setItem("tsw.lastTaskId", created.task.id);
+        setTask(created);
+        setMessages([]);
+        taskId = created.task.id;
+      }
       if (templateFile) await workbench.upload(taskId, templateFile, "template");
       const uploaded = thesisFile ? await workbench.upload(taskId, thesisFile, "thesis") : null;
       setTemplateFile(null);
@@ -635,7 +806,8 @@ export default function Page() {
       await loadTask(taskId);
       if (uploaded) {
         await loadPreview(taskId, uploaded.id);
-        setNotice("论文已上传并解析完成，可以直接提问了。");
+        await loadChat(taskId);
+        setNotice("论文已上传并解析完成，直接在右侧提问即可。");
       } else {
         setNotice("模板已上传。还需要上传论文原稿才能开始检查。");
       }
@@ -818,38 +990,36 @@ export default function Page() {
         </div>
       ) : null}
 
-      {!task ? (
-        <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">创建任务</h2>
-          <p className="mt-1 text-xs text-slate-500">创建后上传模板与论文，接下来都用对话推进。</p>
-          <label className="mt-4 block text-sm text-slate-700">
-            任务目标
-            <textarea
-              value={goal}
-              onChange={(event) => setGoal(event.target.value)}
-              rows={2}
-              className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </label>
-          <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
-            <input
-              type="checkbox"
-              checked={contentReview}
-              onChange={(event) => setContentReview(event.target.checked)}
-            />
-            开启内容润色（可随时在对话里要求）
-          </label>
+      <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-end gap-3">
+          <FileField
+            label="学校模板（.docx）"
+            accept=".docx"
+            file={templateFile}
+            onPick={setTemplateFile}
+          />
+          <FileField
+            label="论文原稿（.docx / .pdf）"
+            accept=".docx,.pdf"
+            file={thesisFile}
+            onPick={setThesisFile}
+          />
           <button
             type="button"
             disabled={busy !== null}
-            onClick={handleCreate}
-            className="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            onClick={handleUpload}
+            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
-            {busy === "创建任务" ? "创建中…" : "创建任务"}
+            {busy === "上传文件" ? "上传并解析中…" : "上传并解析"}
           </button>
-        </section>
-      ) : (
-        <div className="grid min-h-0 flex-1 gap-4 lg:h-[calc(100vh-7rem)] lg:grid-cols-[220px_minmax(0,1fr)_420px]">
+          <p className="min-w-0 flex-1 truncate text-[11px] text-slate-500">
+            {task ? `当前任务：${task.task.goal}` : "还没有任务：选好文件点上传，会自动创建一个。"}
+          </p>
+        </div>
+      </section>
+
+      {task ? (
+        <div className="grid min-h-0 flex-1 gap-4 lg:h-[calc(100vh-9.5rem)] lg:grid-cols-[220px_minmax(0,1fr)_420px]">
           <aside className="flex flex-col gap-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <p className="text-[11px] uppercase tracking-wide text-slate-500">任务</p>
@@ -1142,6 +1312,11 @@ export default function Page() {
               ) : null}
             </div>
           </aside>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm leading-6 text-slate-500">
+          选好文件点「上传并解析」——解析完成后：中栏看全文，右侧跟 AI 对话；
+          需要外发或写文件的授权卡也会出现在对话里。
         </div>
       )}
     </main>
