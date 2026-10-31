@@ -17,6 +17,7 @@ from tests.fixtures.docx_files import (
     build_long_paragraph_thesis,
     build_multi_section_thesis,
 )
+from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -41,6 +42,8 @@ def _prepare(client: TestClient, tmp_path: Path, builder: Any = build_complex_th
         json={"decision": "approved"},
     )
     assert approved.status_code == 200, approved.text
+    # 生成润色会把段落发给外部模型，需要一张已批准的发送范围确认单。
+    grant_approval(client, task_id, "rewrite_scope")
     return task_id
 
 

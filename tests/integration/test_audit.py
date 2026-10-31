@@ -11,6 +11,7 @@ from tests.fixtures.docx_files import (
     build_good_thesis,
     build_template_docx,
 )
+from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -152,6 +153,8 @@ def test_rejecting_rules_pauses_and_keeps_draft(agent_client: TestClient, tmp_pa
 
 def test_rule_edit_creates_a_new_version_and_diff(agent_client: TestClient, tmp_path: Path) -> None:
     task_id = _prepare_rules_task(agent_client, tmp_path)
+    # 把规则置为 confirmed 之前必须有人批准过这批规则。
+    grant_approval(agent_client, task_id, "rule_batch")
     original = agent_client.get(f"/api/v1/tasks/{task_id}/rules").json()
 
     updated = agent_client.put(

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.main import create_app
 from app.models.agent import Base
+from app.persistence.store import TaskStore, utcnow
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -21,3 +25,28 @@ def build_app(settings: Settings) -> tuple[FastAPI, TestClient]:
     app = create_app(settings)
     Base.metadata.create_all(app.state.engine)
     return app, TestClient(app)
+
+
+def grant_approval(client: TestClient, task_id: str, kind: str) -> str:
+    """测试辅助：模拟"人已经在界面上批准了一张确认单"。
+
+    生产路径里确认单只能经 ``POST /confirmations/{id}`` 变成 approved；这里直接落库，
+    是为了让那些**只测业务逻辑**的用例不必每次都把整条审批链跑一遍。
+    它不该掩盖被测逻辑：守卫本身另有专门用例验证"没有授权时必须拒绝"。
+    """
+    app = cast(FastAPI, client.app)
+    with app.state.session_factory() as session:
+        store = TaskStore(session)
+        row = store.create_confirmation(
+            task_id=task_id,
+            step_id="test",
+            kind=ConfirmationKind(kind),
+            title=f"测试授权：{kind}",
+            summary="测试用：模拟用户已批准",
+            items=[],
+        )
+        row.status = ConfirmationStatus.approved.value
+        row.resolved_at = utcnow()
+        row.resolved_by = "user"
+        session.commit()
+        return row.id

@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
+from app.agent.guards import RULE_PACK_APPROVAL, require_approval
 from app.api.tasks import SessionDep
 from app.domain.errors import ConflictError, NotFoundError
 from app.persistence.store import TaskStore
@@ -188,6 +189,8 @@ def confirm_rules(task_id: str, session: SessionDep) -> RulePackOut:
     task = store.require_task(task_id)
     if store.current_rule_pack(task_id) is None:
         raise NotFoundError("规则包", task_id)
+    # 规则一旦置为 confirmed 就会参与审计，所以必须有人批准过这批规则。
+    require_approval(store, task_id, RULE_PACK_APPROVAL)
     row = store.confirm_rule_pack(task)
     session.commit()
     return _pack_out(RulePack.from_dict(row.content))

@@ -18,6 +18,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent.guards import EXTERNAL_SEND_APPROVAL, WRITE_COPY_APPROVAL, require_approval
 from app.agent.rewrite_apply import apply_accepted_suggestions
 from app.agent.suggestion_flow import generate_suggestions
 from app.api.tasks import ArtifactOut, NullableUtcDateTime, SessionDep, UtcDateTime, artifact_out
@@ -157,6 +158,11 @@ def create_suggestions(
     store.require_task(task_id)
     ir = load_task_ir(session, task_id)
 
+    # 这一步会把选中段落发给外部模型，必须先有人批准发送范围。
+    # 只校验不消费：模型调用期间要写 model_calls，若这里已开写事务会撞 SQLite 的锁。
+    approval = require_approval(store, task_id, EXTERNAL_SEND_APPROVAL, consume=False)
+    session.commit()
+
     gateway: ModelGateway = request.app.state.model_gateway
     batch = generate_suggestions(
         gateway=gateway,
@@ -171,8 +177,11 @@ def create_suggestions(
         page_from=payload.page_from,
         page_to=payload.page_to,
     )
+    # 生成成功才把这张授权单用掉：模型报错时不该白白消耗掉用户的授权。
+    store.consume_confirmation(
+        approval.id, marker={"consumed_by": EXTERNAL_SEND_APPROVAL.code, "purpose": "rewrite"}
+    )
     session.commit()
-
     return SuggestionBatchOut(
         task_id=task_id,
         suggestions=[SuggestionOut.model_validate(row) for row in batch.saved],
@@ -271,6 +280,11 @@ def apply_suggestions(
     store = TaskStore(session)
     store.require_task(task_id)
     ir = load_task_ir(session, task_id)
+
+    # 写副本是对论文的实际改动，必须有人批准过这批建议。
+    # 这里只校验、不消费：apply 本身幂等（重放返回同一个派生副本，不产生新副作用），
+    # 消费掉的话"再点一次应用"就得重新授权，属于误伤。
+    require_approval(store, task_id, WRITE_COPY_APPROVAL, consume=False)
 
     result = apply_accepted_suggestions(
         store=store,

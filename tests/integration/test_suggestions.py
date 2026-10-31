@@ -22,6 +22,7 @@ from document_ir import DocumentIR
 from model_gateway import MockProvider, ModelGateway
 from rule_engine.rewrite import ParagraphSlice, select_paragraphs
 from tests.fixtures.docx_files import build_complex_thesis
+from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -51,6 +52,8 @@ def _upload_and_parse(client: TestClient, path: Path) -> str:
         json={"decision": "approved"},
     )
     assert approved.status_code == 200, approved.text
+    # 生成建议会外发正文；这些用例测的是生成与决策逻辑，前置授权按人已批准处理。
+    grant_approval(client, task_id, "rewrite_scope")
     return task_id
 
 

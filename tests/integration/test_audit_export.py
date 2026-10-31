@@ -14,6 +14,7 @@ from document_ir import DocumentIR
 from model_gateway import MockProvider, ModelGateway
 from rule_engine.rewrite import select_paragraphs
 from tests.fixtures.docx_files import build_bad_thesis, build_template_docx
+from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -64,6 +65,9 @@ def _prepare_rules_task(client: TestClient, tmp_path: Path) -> str:
     _approve(client, task_id)  # task_plan
     _approve(client, task_id)  # inspection_review
     assert _pending(client, task_id)["kind"] == "rule_batch"
+    # 后面会生成润色建议（外发正文），前置授权按人已批准处理。
+    grant_approval(client, task_id, "rewrite_scope")
+    grant_approval(client, task_id, "suggestion_review")
     return task_id
 
 

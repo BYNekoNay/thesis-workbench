@@ -14,6 +14,7 @@ from docx_engine import parse_docx
 from model_gateway import MockProvider, ModelGateway
 from rule_engine.rewrite import ParagraphSlice, select_paragraphs
 from tests.fixtures.docx_files import build_complex_thesis
+from tests.support import grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -38,6 +39,9 @@ def _prepare(client: TestClient, tmp_path: Path) -> str:
         json={"decision": "approved"},
     )
     assert approved.status_code == 200, approved.text
+    # 这些用例测的是"计划"的生命周期，前置授权按人已批准处理。
+    grant_approval(client, task_id, "rewrite_scope")
+    grant_approval(client, task_id, "suggestion_review")
     return task_id
 
 
