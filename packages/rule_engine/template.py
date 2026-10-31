@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from document_ir import DocumentIR, DocumentNode, NodeKind
+from rule_engine.audit import heading_numbers
 from rule_engine.models import (
     PackStatus,
     Rule,
@@ -149,6 +150,25 @@ def analyze_template(ir: DocumentIR, *, source_file: str) -> RulePack:
             confidence=0.6,
             quote=f"模板中出现的最深标题层级：H{max(levels)}",
         )
+
+    heading_nodes = [node for node in ir.of_kind(NodeKind.paragraph) if node.level]
+    if heading_nodes:
+        # 标题非空是普遍要求，无条件生成——"模板里没有空标题"不能作为前提：
+        # 恰恰是存在空标题的论文最需要这条检查，而它们多半出现在被当模板用的原稿里。
+        add(
+            "headings.non_empty",
+            True,
+            confidence=0.85,
+            quote=f"模板中含 {len(heading_nodes)} 个标题，标题均要求有文字",
+        )
+        numbered = [node for node in heading_nodes if heading_numbers(node.text) is not None]
+        if numbered:
+            add(
+                "headings.numbering",
+                "arabic-multilevel",
+                confidence=0.7,
+                quote=f"模板中有 {len(numbered)} 个标题带阿拉伯数字编号（如 5.2.1）",
+            )
 
     for prefix, scope in CAPTION_SCOPES.items():
         add(f"{scope}.caption.prefix", prefix, confidence=0.9, quote=f"题注以「{prefix}」开头")

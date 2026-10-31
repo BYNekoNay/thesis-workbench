@@ -25,6 +25,107 @@ from rule_engine.models import (
 SEVERITY_RANK = {severity: index for index, severity in enumerate(SEVERITY_ORDER)}
 CAPTION_SCOPES = (("图", "figures", NodeKind.figure), ("表", "tables", NodeKind.table))
 
+# 标题前导编号：``5.2.1 功能描述`` / ``1 绪论``；第二组捕获"编号后面有没有空格"。
+_NUMBER_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(\s*)")
+# ``第 3 章 系统设计``；只认阿拉伯数字，中文数字章号不猜。
+_CHAPTER_PREFIX = re.compile(r"^第\s*(\d+)\s*章")
+
+
+def heading_numbers(text: str | None) -> tuple[list[int], bool] | None:
+    """从标题文本里取前导编号，返回 (各段编号, 编号后是否有空白)。
+
+    识别不出来（例如"摘 要""参考文献"）返回 ``None``——它们本来就不该编号。
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    match = _NUMBER_PREFIX.match(raw)
+    if match is not None:
+        try:
+            return [int(part) for part in match.group(1).split(".")], bool(match.group(2))
+        except ValueError:
+            return None
+    chapter = _CHAPTER_PREFIX.match(raw)
+    if chapter is not None:
+        return [int(chapter.group(1))], True
+    return None
+
+
+def _check_heading_numbering(heading_nodes: list[DocumentNode], rule: Rule, add: Any) -> None:
+    """章节标题编号：层级匹配、重复、同级缺号、编号后缺空格。"""
+    seen: dict[tuple[int, ...], str] = {}
+    last_child: dict[tuple[int, ...], int] = {}
+
+    for node in heading_nodes:
+        parsed = heading_numbers(node.text)
+        if parsed is None:
+            continue
+
+        numbers, spaced = parsed
+        key = tuple(numbers)
+        label = ".".join(str(item) for item in numbers)
+        level = int(node.level or 0)
+
+        if level and len(numbers) != level:
+            add(
+                severity=Severity.P2,
+                category="heading",
+                rule=rule,
+                message=f"编号 {label} 与标题层级 H{level} 不匹配（编号有 {len(numbers)} 段）",
+                locator=node.locator.uri,
+                current=f"{label} @ H{level}",
+                expected=f"H{len(numbers)}",
+                node_id=node.id,
+            )
+
+        if key in seen:
+            add(
+                severity=Severity.P1,
+                category="heading",
+                rule=rule,
+                message=f"标题编号重复：{label} 已在 {seen[key]} 出现过",
+                locator=node.locator.uri,
+                current=label,
+                expected="唯一编号",
+                node_id=node.id,
+            )
+        else:
+            seen[key] = node.locator.uri
+
+        prefix = ".".join(str(item) for item in key[:-1])
+        current = numbers[-1]
+        previous = last_child.get(key[:-1])
+        if previous is not None and current > previous + 1:
+            missing = "、".join(
+                f"{prefix}.{index}" if prefix else str(index)
+                for index in range(previous + 1, current)
+            )
+            add(
+                severity=Severity.P2,
+                category="heading",
+                rule=rule,
+                message=f"同级编号缺号：{missing} 未出现（当前 {label}）",
+                locator=node.locator.uri,
+                current=label,
+                expected=f"{prefix + '.' if prefix else ''}{previous} 之后应为 "
+                f"{prefix + '.' if prefix else ''}{previous + 1}",
+                node_id=node.id,
+            )
+        if previous is None or current > previous:
+            last_child[key[:-1]] = current
+
+        if not spaced:
+            add(
+                severity=Severity.P3,
+                category="heading",
+                rule=rule,
+                message=f"编号 {label} 与标题文字之间缺少空格",
+                locator=node.locator.uri,
+                current=f"{label}标题",
+                expected=f"{label} 标题",
+                node_id=node.id,
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class Finding:
@@ -312,6 +413,27 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
                 expected=f"H{expected_depth}",
                 node_id=heading_nodes[-1].id,
             )
+
+    # -------------------------------------------------------- 标题文本与编号
+    non_empty_rule = rules.get("headings.non_empty")
+    if non_empty_rule is not None:
+        for node in heading_nodes:
+            if (node.text or "").strip():
+                continue
+            add(
+                severity=Severity.P1,
+                category="heading",
+                rule=non_empty_rule,
+                message=f"H{node.level} 标题没有文字：可能是空行或分节符被识别成了标题",
+                locator=node.locator.uri,
+                current="(空)",
+                expected="标题应有文字",
+                node_id=node.id,
+            )
+
+    numbering_rule = rules.get("headings.numbering")
+    if numbering_rule is not None:
+        _check_heading_numbering(heading_nodes, numbering_rule, add)
 
     # ---------------------------------------------------------- 一级标题字号
     heading_size_rule = rules.get("styles.heading_1.size_pt")
