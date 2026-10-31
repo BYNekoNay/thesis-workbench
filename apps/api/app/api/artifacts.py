@@ -17,9 +17,10 @@ from app.domain.artifacts import parse_role
 from app.domain.errors import NotFoundError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.models.agent import ArtifactRow
-from app.persistence.artifacts import find_artifact, find_by_checksum
+from app.persistence.artifacts import find_artifact, find_by_checksum, make_artifact_lookup
 from app.persistence.store import TaskStore, new_id, utcnow
 from app.storage.local import UploadRejected
+from app.tools.builtin import build_tool_registry
 
 router = APIRouter(prefix="/api/v1", tags=["artifacts"])
 
@@ -91,6 +92,36 @@ def upload_artifact(
     session.flush()
     task.source_artifact_ids = [*(task.source_artifact_ids or []), artifact.id]
     store.touch(task)
+
+    # 论文原稿上传后立刻解析一次：对话式 Agent 的所有只读工具都依赖 DocumentIR，
+    # 没有它，用户上传完问什么都只会得到 document_not_ready。
+    # 解析是幂等的、只读原稿、只产出派生 Artifact；失败不阻塞上传。
+    parse_warning: str | None = None
+    if parsed_role.value == "thesis":
+        try:
+            # 文件工具必须绑定到当前会话与存储；app.state 上那份是无 lookup 的目录版。
+            lookup = make_artifact_lookup(session, request.app.state.artifact_store)
+            result = build_tool_registry(lookup).invoke(
+                "inspect_document", {"artifact_id": artifact.id}, store=store
+            )
+            ir = (result.data or {}).get("ir") if result.data else None
+            if result.status.value == "failed":
+                parse_warning = result.error.message if result.error else "解析失败"
+            elif not ir:
+                parse_warning = "解析没有返回结构数据"
+            else:
+                # 工具只负责解析；把 IR 落成 Artifact 是调用方的活（步骤流也这么分工）。
+                # 名字必须与 load_task_ir 的查找口径一致。
+                store.record_artifact(
+                    task_id=task_id,
+                    step_id="upload",
+                    kind="document_ir",
+                    name=f"{artifact.filename}.ir.json",
+                    content=ir,
+                )
+        except Exception as exc:  # 解析失败不能让上传也失败
+            parse_warning = f"解析未完成：{type(exc).__name__}"
+
     store.append_event(
         task_id,
         PendingEvent(
@@ -103,6 +134,8 @@ def upload_artifact(
                 "size_bytes": artifact.size_bytes,
                 "role": artifact.role,
                 "origin": artifact.origin,
+                "parsed": parse_warning is None if parsed_role.value == "thesis" else None,
+                **({"parse_warning": parse_warning} if parse_warning else {}),
             },
             actor=Actor.user,
         ),
