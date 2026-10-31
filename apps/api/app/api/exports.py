@@ -615,6 +615,8 @@ def resolve_export_request(
     row.status = next_status.value
     row.resolved_at = utcnow()
     row.resolved_by = Actor.user.value
+    # 生成即消费：这张授权只能支撑这一次导出，之后的 /exports 必须重新请人批准。
+    row.consumed_at = utcnow()
     row.result = {
         "artifact_id": bundle.artifact.id,
         "manifest": bundle.manifest,
