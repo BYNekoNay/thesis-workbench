@@ -255,12 +255,61 @@ class SuggestionPlanRow(Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ConversationRow(Base):
+    """一个任务一条对话。
+
+    刻意与 ``model_calls`` 分开：那张表是"对外调用的审计"，按铁律不存正文；
+    这张表是"用户自己的对话记录"，存正文，用户可见、可读、可删。
+    """
+
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (UniqueConstraint("task_id", name="uq_conversations_task"),)
+
+
+class MessageRow(Base):
+    """对话里的一条消息，只存用户实际看到的内容。
+
+    工具原始返回值**不入库**：它可能很大，且能由 artifacts 重算。
+    这里只留 ``tool_traces`` 摘要（调了哪个工具、成功与否），
+    足够界面展示"AI 做了什么"，也足够下一轮重建上下文——
+    工具得出的结论已经写在 assistant 的回复正文里。
+    """
+
+    __tablename__ = "messages"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(40),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    tool_traces: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    stopped_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (UniqueConstraint("conversation_id", "seq", name="uq_messages_conv_seq"),)
+
+
 __all__ = [
     "ArtifactRow",
     "Base",
     "ConfirmationRow",
+    "ConversationRow",
     "EventRow",
     "IdempotencyRow",
+    "MessageRow",
     "ModelCallRow",
     "PatchPlanRow",
     "RulePackRow",

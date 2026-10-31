@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
@@ -27,8 +28,10 @@ from app.domain.task import StepStatus, TaskStatus
 from app.models.agent import (
     ArtifactRow,
     ConfirmationRow,
+    ConversationRow,
     EventRow,
     IdempotencyRow,
+    MessageRow,
     PatchPlanRow,
     RulePackRow,
     StepRow,
@@ -255,6 +258,75 @@ class TaskStore:
             .limit(limit)
         )
         return list(self.session.execute(statement).scalars())
+
+    # ---------------------------------------------------------------- 对话
+
+    def conversation(self, task_id: str) -> ConversationRow | None:
+        statement = select(ConversationRow).where(ConversationRow.task_id == task_id)
+        return self.session.execute(statement).scalar_one_or_none()
+
+    def ensure_conversation(self, task_id: str) -> ConversationRow:
+        """一个任务只有一条对话；并发冲突时靠唯一约束兜底并取回已有那条。"""
+        existing = self.conversation(task_id)
+        if existing is not None:
+            return existing
+
+        now = utcnow()
+        row = ConversationRow(id=new_id("conv"), task_id=task_id, created_at=now, updated_at=now)
+        try:
+            # 用 SAVEPOINT 隔离：唯一约束冲突只回滚这一条插入，不牵连外层事务。
+            with self.session.begin_nested():
+                self.session.add(row)
+        except IntegrityError:
+            survivor = self.conversation(task_id)
+            if survivor is None:
+                raise
+            return survivor
+        return row
+
+    def messages(
+        self, conversation_id: str, *, after_seq: int = 0, limit: int = 200
+    ) -> list[MessageRow]:
+        statement = (
+            select(MessageRow)
+            .where(MessageRow.conversation_id == conversation_id, MessageRow.seq > after_seq)
+            .order_by(MessageRow.seq)
+            .limit(limit)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    def append_message(
+        self,
+        conversation_id: str,
+        *,
+        role: str,
+        content: str,
+        tool_traces: list[dict[str, Any]] | None = None,
+        stopped_reason: str | None = None,
+    ) -> MessageRow:
+        current = self.session.execute(
+            select(func.coalesce(func.max(MessageRow.seq), 0)).where(
+                MessageRow.conversation_id == conversation_id
+            )
+        ).scalar_one()
+
+        row = MessageRow(
+            id=new_id("msg"),
+            conversation_id=conversation_id,
+            seq=int(current) + 1,
+            role=role,
+            content=content,
+            tool_traces=tool_traces,
+            stopped_reason=stopped_reason,
+            created_at=utcnow(),
+        )
+        self.session.add(row)
+        self.session.flush()
+
+        conversation = self.session.get(ConversationRow, conversation_id)
+        if conversation is not None:
+            conversation.updated_at = row.created_at
+        return row
 
     # ---------------------------------------------------------------- 幂等记录
 

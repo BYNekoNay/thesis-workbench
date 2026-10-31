@@ -21,6 +21,7 @@ from app import __version__
 from app.api.artifacts import router as artifacts_router
 from app.api.audit_export import router as audit_export_router
 from app.api.catalog import router as catalog_router
+from app.api.conversations import router as conversations_router
 from app.api.exports import router as exports_router
 from app.api.health import router as health_router
 from app.api.patches import router as patches_router
@@ -128,6 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(audit_export_router)
     app.include_router(exports_router)
     app.include_router(catalog_router)
+    app.include_router(conversations_router)
 
     @app.get("/", include_in_schema=False)
     def index() -> dict[str, str]:
