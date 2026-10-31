@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 本地数据：原稿、派生稿、渲染物、任务库
+var/
+!var/.gitkeep
+
+# Node
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+
+# 环境与密钥
+.env
+.env.local
+*.local.env
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store

@@ -1,0 +1,309 @@
+"""段落润色建议接口：切片 → 模型 → 保护项校验 → 逐条决策。
+
+三条边界在这里落地（0.5 验收）：
+
+- 只发送被选中的段落，发送范围随响应返回，可核对；
+- 模型非法 JSON 或建议对不上任何段落 → 502，且不落库、不改原稿；
+- 改动了数字/单位/公式/引用的建议落库即 ``needs_review``，接受返回 409
+  ``suggestion_blocked``；拒绝不产生任何派生 Artifact。
+
+生成与判定刻意分开：生成只写 ``suggestions`` 表，决策只改状态；
+在接入"应用建议"之前，任何路径都不会改动论文原稿。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.agent.rewrite_apply import apply_accepted_suggestions
+from app.agent.suggestion_flow import generate_suggestions
+from app.api.tasks import ArtifactOut, NullableUtcDateTime, SessionDep, UtcDateTime, artifact_out
+from app.persistence.artifacts import load_task_ir
+from app.persistence.store import TaskStore
+from model_gateway import ModelGateway
+from rule_engine.rewrite import select_paragraphs
+
+router = APIRouter(prefix="/api/v1", tags=["suggestions"])
+
+SuggestionStatus = Literal["pending", "needs_review", "accepted", "rejected"]
+
+
+# --------------------------------------------------------------------- 模型
+
+
+class CreateSuggestionsIn(BaseModel):
+    max_paragraphs: int = Field(
+        default=5, ge=1, le=5, description="本次最多发送几个正文段落（上限 5）"
+    )
+    min_chars: int = Field(default=20, ge=1, le=500, description="短于该长度的段落不参与润色")
+    paragraph_ids: list[str] | None = Field(
+        default=None, max_length=200, description="只润色这些段落（与章节过滤取交集）"
+    )
+    section_ids: list[str] | None = Field(
+        default=None, max_length=200, description="只润色这些章节下的段落"
+    )
+    page_from: int | None = Field(
+        default=None, ge=1, le=999, description="估算起始页（DOCX 为估算值）"
+    )
+    page_to: int | None = Field(
+        default=None, ge=1, le=999, description="估算结束页（DOCX 为估算值）"
+    )
+
+
+class SuggestionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    task_id: str
+    paragraph_node_id: str
+    locator: str
+    original: str
+    suggested: str
+    reason: str
+    risk: str
+    status: str
+    violations: list[str]
+    diff: list[dict[str, Any]]
+    model_provider: str | None = None
+    model_name: str | None = None
+    created_at: UtcDateTime
+    decided_at: NullableUtcDateTime = None
+
+
+class SendingScopeOut(BaseModel):
+    """这次模型调用"把什么发到哪里"。正文之外的段落不在请求里。"""
+
+    destination: str
+    purpose: str
+    external: bool
+    message_count: int
+    prompt_chars: int
+    paragraphs: list[str] = Field(description="本次发送的段落 locator 列表")
+
+
+class SuggestionBatchOut(BaseModel):
+    task_id: str
+    suggestions: list[SuggestionOut]
+    pending: int
+    needs_review: int
+    skipped: list[dict[str, Any]]
+    warnings: list[str]
+    sending_scope: SendingScopeOut
+    degraded: bool
+
+
+class SuggestionListOut(BaseModel):
+    task_id: str
+    suggestions: list[SuggestionOut]
+    counts: dict[str, int]
+
+
+class RewriteSectionOut(BaseModel):
+    id: str
+    title: str | None = None
+    level: int | None = None
+    paragraph_count: int
+
+
+class RewriteCandidateOut(BaseModel):
+    id: str
+    locator: str
+    text: str
+    section_id: str | None = None
+    section_title: str | None = None
+    section_level: int | None = None
+    page: int | None = None
+    estimated_page: int | None = None
+
+
+class RewriteCandidatesOut(BaseModel):
+    task_id: str
+    sections: list[RewriteSectionOut]
+    paragraphs: list[RewriteCandidateOut]
+
+
+class DecideSuggestionIn(BaseModel):
+    decision: Literal["accepted", "rejected"]
+
+
+class ApplySuggestionsOut(BaseModel):
+    task_id: str
+    artifact: ArtifactOut
+    changes: list[dict[str, Any]]
+    applied_suggestion_ids: list[str]
+    skipped: list[dict[str, Any]]
+    reused: bool
+
+
+# --------------------------------------------------------------------- 路由
+
+
+@router.post(
+    "/tasks/{task_id}/suggestions",
+    response_model=SuggestionBatchOut,
+    status_code=201,
+    summary="生成段落润色建议（模型只看到被选中的段落）",
+)
+def create_suggestions(
+    task_id: str,
+    payload: CreateSuggestionsIn,
+    request: Request,
+    session: SessionDep,
+) -> SuggestionBatchOut:
+    store = TaskStore(session)
+    store.require_task(task_id)
+    ir = load_task_ir(session, task_id)
+
+    gateway: ModelGateway = request.app.state.model_gateway
+    batch = generate_suggestions(
+        gateway=gateway,
+        registry=request.app.state.tool_registry,
+        store=store,
+        task_id=task_id,
+        ir=ir,
+        max_paragraphs=payload.max_paragraphs,
+        min_chars=payload.min_chars,
+        paragraph_ids=payload.paragraph_ids,
+        section_ids=payload.section_ids,
+        page_from=payload.page_from,
+        page_to=payload.page_to,
+    )
+    session.commit()
+
+    return SuggestionBatchOut(
+        task_id=task_id,
+        suggestions=[SuggestionOut.model_validate(row) for row in batch.saved],
+        pending=batch.pending,
+        needs_review=batch.needs_review,
+        skipped=batch.skipped,
+        warnings=list(batch.tool_result.warnings),
+        sending_scope=SendingScopeOut(
+            destination=batch.scope.destination,
+            purpose=batch.scope.purpose,
+            external=batch.scope.external,
+            message_count=batch.scope.message_count,
+            prompt_chars=batch.scope.prompt_chars,
+            paragraphs=[item.locator for item in batch.slices],
+        ),
+        degraded=batch.response.degraded,
+    )
+
+
+@router.get(
+    "/tasks/{task_id}/suggestions",
+    response_model=SuggestionListOut,
+    summary="任务下的润色建议（可按状态筛选）",
+)
+def list_suggestions(
+    task_id: str,
+    session: SessionDep,
+    status: Annotated[SuggestionStatus | None, Query()] = None,
+) -> SuggestionListOut:
+    store = TaskStore(session)
+    store.require_task(task_id)
+    rows = store.suggestions(task_id)
+
+    counts = {"pending": 0, "needs_review": 0, "accepted": 0, "rejected": 0}
+    for row in rows:
+        counts[row.status] = counts.get(row.status, 0) + 1
+    if status is not None:
+        rows = [row for row in rows if row.status == status]
+
+    return SuggestionListOut(
+        task_id=task_id,
+        suggestions=[SuggestionOut.model_validate(row) for row in rows],
+        counts=counts,
+    )
+
+
+@router.get(
+    "/tasks/{task_id}/rewrite-candidates",
+    response_model=RewriteCandidatesOut,
+    summary="可润色的正文段落候选（含章节上下文）",
+)
+def list_rewrite_candidates(
+    task_id: str,
+    session: SessionDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    min_chars: Annotated[int, Query(ge=1, le=500)] = 20,
+) -> RewriteCandidatesOut:
+    store = TaskStore(session)
+    store.require_task(task_id)
+    slices = select_paragraphs(
+        load_task_ir(session, task_id), max_paragraphs=limit, min_chars=min_chars
+    )
+
+    sections: dict[str, RewriteSectionOut] = {}
+    for item in slices:
+        if item.section_id is None:
+            continue
+        existing = sections.get(item.section_id)
+        if existing is None:
+            sections[item.section_id] = RewriteSectionOut(
+                id=item.section_id,
+                title=item.section_title,
+                level=item.section_level,
+                paragraph_count=1,
+            )
+        else:
+            existing.paragraph_count += 1
+
+    return RewriteCandidatesOut(
+        task_id=task_id,
+        sections=list(sections.values()),
+        paragraphs=[RewriteCandidateOut(**item.to_dict()) for item in slices],
+    )
+
+
+@router.post(
+    "/tasks/{task_id}/suggestions/apply",
+    response_model=ApplySuggestionsOut,
+    summary="把已接受的润色建议应用到论文副本（只写派生 Artifact）",
+)
+def apply_suggestions(
+    task_id: str,
+    request: Request,
+    session: SessionDep,
+) -> ApplySuggestionsOut:
+    store = TaskStore(session)
+    store.require_task(task_id)
+    ir = load_task_ir(session, task_id)
+
+    result = apply_accepted_suggestions(
+        store=store,
+        storage=request.app.state.artifact_store,
+        task_id=task_id,
+        ir=ir,
+        max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+    )
+    session.commit()
+    return ApplySuggestionsOut(
+        task_id=task_id,
+        artifact=artifact_out(result.artifact),
+        changes=list(result.changes),
+        applied_suggestion_ids=list(result.applied_suggestion_ids),
+        skipped=list(result.skipped),
+        reused=result.reused,
+    )
+
+
+@router.post(
+    "/suggestions/{suggestion_id}/decision",
+    response_model=SuggestionOut,
+    summary="接受或拒绝一条润色建议",
+)
+def decide_suggestion(
+    suggestion_id: str,
+    payload: DecideSuggestionIn,
+    session: SessionDep,
+) -> SuggestionOut:
+    store = TaskStore(session)
+    row = store.decide_suggestion(suggestion_id, decision=payload.decision)
+    session.commit()
+    return SuggestionOut.model_validate(row)
+
+
+__all__ = ["router"]

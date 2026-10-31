@@ -1,0 +1,204 @@
+"""配置与启动前校验。
+
+设计原则（对应计划的 U-001 / Security Gates）：
+
+- 所有键都有安全默认值，缺少外部模型 Key 不得导致启动失败；
+- 配置错误在**构造 Settings 时**就报错，而不是等到第一次请求；
+- 相对路径（尤其是 SQLite）一律锚定到仓库根，避免随 CWD 漂移。
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+# apps/api/app/core/config.py -> 仓库根
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+ALLOWED_DB_SCHEMES = frozenset({"sqlite", "postgresql", "postgresql+psycopg"})
+ALLOWED_REDIS_SCHEMES = frozenset({"redis", "rediss"})
+DEFAULT_SQLITE_URL = "sqlite:///./var/dev.db"
+
+LogLevel = Literal["critical", "error", "warning", "info", "debug"]
+
+
+class AppEnv(StrEnum):
+    local = "local"
+    test = "test"
+    ci = "ci"
+    prod = "prod"
+
+
+class ModelProvider(StrEnum):
+    mock = "mock"
+    openai_compatible = "openai_compatible"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="TSW_",
+        env_file=(".env",),
+        env_file_encoding="utf-8",
+        extra="forbid",
+        case_sensitive=False,
+    )
+
+    app_env: AppEnv = AppEnv.local
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    database_url: str = DEFAULT_SQLITE_URL
+    redis_url: str | None = None
+    libreoffice_path: Path | None = None
+    model_provider: ModelProvider = ModelProvider.mock
+    model_base_url: str | None = None
+    model_api_key: SecretStr | None = None
+    model_name: str | None = None
+    model_timeout_s: float = Field(default=30.0, gt=0, le=300)
+    model_max_attempts: int = Field(default=2, ge=1, le=5)
+    model_backoff_s: float = Field(default=0.2, ge=0, le=10)
+    log_level: LogLevel = "info"
+    short_timeout_s: float = Field(default=2.0, gt=0, le=30)
+    # 文件型 Artifact：原稿只读存放在这里，默认在仓库 var/ 下，不进 git。
+    artifact_root: Path = Field(default_factory=lambda: REPO_ROOT / "var" / "artifacts")
+    max_upload_mb: int = Field(default=50, ge=1, le=500)
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    # ---------------------------------------------------------------- 校验
+
+    @field_validator("database_url")
+    @classmethod
+    def _check_database_url(cls, value: str) -> str:
+        try:
+            url = make_url(value)
+        except ArgumentError as exc:
+            msg = f"database_url 不是合法 SQLAlchemy URL: {exc}"
+            raise ValueError(msg) from exc
+        if url.get_backend_name() not in ALLOWED_DB_SCHEMES:
+            allowed = ", ".join(sorted(ALLOWED_DB_SCHEMES))
+            msg = f"database_url 仅支持 {allowed}，收到 {url.get_backend_name()!r}"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("redis_url")
+    @classmethod
+    def _check_redis_url(cls, value: str | None) -> str | None:
+        if value is None or value.strip() == "":
+            return None
+        try:
+            url = make_url(value)
+        except ArgumentError as exc:
+            msg = f"redis_url 不合法: {exc}"
+            raise ValueError(msg) from exc
+        if url.get_backend_name() not in ALLOWED_REDIS_SCHEMES:
+            msg = f"redis_url 仅支持 redis:// 或 rediss://，收到 {value!r}"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("libreoffice_path")
+    @classmethod
+    def _check_libreoffice_path(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
+        if not value.exists():
+            msg = f"libreoffice_path 指向的文件不存在: {value}"
+            raise ValueError(msg)
+        return value
+
+    @model_validator(mode="after")
+    def _check_model_provider(self) -> Settings:
+        if self.model_provider is ModelProvider.openai_compatible:
+            missing = [name for name in ("model_base_url", "model_name") if not getattr(self, name)]
+            if missing:
+                msg = "model_provider=openai_compatible 时缺少必填配置: " + ", ".join(
+                    f"TSW_{name.upper()}" for name in missing
+                )
+                raise ValueError(msg)
+            if self.model_api_key is None:
+                # 不阻止启动：调用时会明确降级，健康检查可见。
+                pass
+        return self
+
+    # ---------------------------------------------------------------- 派生值
+
+    @property
+    def is_testing(self) -> bool:
+        return self.app_env in {AppEnv.test, AppEnv.ci}
+
+    @property
+    def resolved_database_url(self) -> str:
+        """相对 SQLite 路径锚定到仓库根，保证 CI 与本机一致。
+
+        手工拼接而不是 ``url.set(...)``＋``str(url)``：后者会把 Windows 盘符和中文
+        路径做百分号转义，sqlite 驱动拿到的就成了一个不存在的目录。
+        """
+        url = make_url(self.database_url)
+        if url.get_backend_name() != "sqlite":
+            return str(url)
+        database = url.database
+        if not database or database == ":memory:":
+            return str(url)
+        path = Path(database)
+        if not path.is_absolute():
+            path = (REPO_ROOT / path).resolve()
+        return f"sqlite:///{path.as_posix()}"
+
+    @property
+    def sqlite_file(self) -> Path | None:
+        url = make_url(self.database_url)
+        if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+            return None
+        return Path(make_url(self.resolved_database_url).database or "")
+
+    @property
+    def model_configured(self) -> bool:
+        if self.model_provider is ModelProvider.mock:
+            return True
+        return bool(self.model_base_url and self.model_name)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
+
+
+def reset_settings_cache() -> None:
+    """测试用：清掉进程级缓存，让新环境变量生效。"""
+    get_settings.cache_clear()
+
+
+def unknown_env_keys(environ: Mapping[str, str] | None = None) -> list[str]:
+    """拼错的 TSW_* 变量不会被 pydantic-settings 拒绝，这里显式找出来。
+
+    pydantic-settings 会静默忽略匹配不到字段的环境变量，因此
+    ``TSW_DATABSE_URL`` 这种拼写错误只会表现为“配置没生效”。应用启动时调用本函数
+    并记 warning，让问题可见。
+    """
+    source = os.environ if environ is None else environ
+    known = {f"TSW_{name.upper()}" for name in Settings.model_fields}
+    return sorted(
+        key for key in source if key.upper().startswith("TSW_") and key.upper() not in known
+    )
+
+
+__all__ = [
+    "ALLOWED_DB_SCHEMES",
+    "REPO_ROOT",
+    "AppEnv",
+    "ModelProvider",
+    "Settings",
+    "ValidationError",
+    "get_settings",
+    "reset_settings_cache",
+    "unknown_env_keys",
+]

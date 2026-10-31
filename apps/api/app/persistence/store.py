@@ -1,0 +1,568 @@
+"""仓储层：把领域操作落到 SQLite/PostgreSQL 上。
+
+只做"取/存/追加"，不含业务判断；状态合法性与事件顺序由 ``app/agent/runtime.py`` 负责。
+幂等性靠数据库唯一约束兜底：
+- ``steps.idempotency_key``           同一逻辑步骤只执行一次
+- ``artifacts(task_id, name)``        同一任务不产出两份同名产物
+- ``events(task_id, seq)``            事件序号不可重复（并发写时直接失败而不是静默乱序）
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
+from app.domain.errors import ConflictError, NotFoundError
+from app.domain.events import EVENT_SCHEMA_VERSION, PendingEvent
+from app.domain.task import StepStatus, TaskStatus
+from app.models.agent import (
+    ArtifactRow,
+    ConfirmationRow,
+    EventRow,
+    IdempotencyRow,
+    PatchPlanRow,
+    RulePackRow,
+    StepRow,
+    SuggestionPlanRow,
+    SuggestionRow,
+    TaskRow,
+)
+from rule_engine.models import PackStatus, RulePack, RuleStatus
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:20]}"
+
+
+def canonical_json(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class StepSpec:
+    seq: int
+    name: str
+    kind: str
+
+
+class TaskStore:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    # ------------------------------------------------------------------ 任务
+
+    def create_task(self, goal: str, *, content_review: bool = False) -> TaskRow:
+        timestamp = utcnow()
+        task = TaskRow(
+            id=new_id("task"),
+            status=TaskStatus.created.value,
+            goal=goal,
+            content_review=content_review,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+        self.session.add(task)
+        self.session.flush()
+        return task
+
+    def require_task(self, task_id: str) -> TaskRow:
+        task = self.session.get(TaskRow, task_id)
+        if task is None:
+            raise NotFoundError("任务", task_id)
+        return task
+
+    def touch(self, task: TaskRow) -> None:
+        task.updated_at = utcnow()
+
+    # ------------------------------------------------------------------ 步骤
+
+    def create_steps(self, task: TaskRow, specs: Sequence[StepSpec]) -> list[StepRow]:
+        rows = [
+            StepRow(
+                id=new_id("step"),
+                task_id=task.id,
+                seq=spec.seq,
+                name=spec.name,
+                kind=spec.kind,
+                status=StepStatus.pending.value,
+                idempotency_key=f"{task.id}:step:{spec.seq}",
+            )
+            for spec in specs
+        ]
+        self.session.add_all(rows)
+        self.session.flush()
+        return rows
+
+    def steps(self, task_id: str) -> list[StepRow]:
+        statement = select(StepRow).where(StepRow.task_id == task_id).order_by(StepRow.seq)
+        return list(self.session.execute(statement).scalars())
+
+    def next_pending_step(self, task_id: str) -> StepRow | None:
+        statement = (
+            select(StepRow)
+            .where(StepRow.task_id == task_id, StepRow.status == StepStatus.pending.value)
+            .order_by(StepRow.seq)
+            .limit(1)
+        )
+        return self.session.execute(statement).scalars().first()
+
+    # ------------------------------------------------------------------ 产物
+
+    def artifacts(self, task_id: str) -> list[ArtifactRow]:
+        statement = (
+            select(ArtifactRow)
+            .where(ArtifactRow.task_id == task_id)
+            .order_by(ArtifactRow.created_at, ArtifactRow.name)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    def record_artifact(
+        self,
+        *,
+        task_id: str,
+        step_id: str | None,
+        kind: str,
+        name: str,
+        content: dict[str, Any],
+    ) -> tuple[ArtifactRow, bool]:
+        """返回 (产物, 是否新建)。同名产物已存在时直接复用，保证重放不产生副本。"""
+        existing = self.session.execute(
+            select(ArtifactRow).where(ArtifactRow.task_id == task_id, ArtifactRow.name == name)
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing, False
+
+        serialized = canonical_json(content)
+        artifact = ArtifactRow(
+            id=new_id("art"),
+            task_id=task_id,
+            step_id=step_id,
+            kind=kind,
+            name=name,
+            sha256=sha256_text(serialized),
+            size_bytes=len(serialized.encode("utf-8")),
+            content=content,
+            confirmed=False,
+            created_at=utcnow(),
+        )
+        self.session.add(artifact)
+        self.session.flush()
+        return artifact, True
+
+    # -------------------------------------------------------------- 确认节点
+
+    def create_confirmation(
+        self,
+        *,
+        task_id: str,
+        step_id: str,
+        kind: ConfirmationKind,
+        title: str,
+        summary: str,
+        items: list[dict[str, Any]],
+        payload: dict[str, Any] | None = None,
+        result: dict[str, Any] | None = None,
+    ) -> ConfirmationRow:
+        confirmation = ConfirmationRow(
+            id=new_id("cfm"),
+            task_id=task_id,
+            step_id=step_id,
+            kind=kind.value,
+            status=ConfirmationStatus.pending.value,
+            title=title,
+            summary=summary,
+            items=items,
+            payload=payload,
+            result=result,
+            requested_at=utcnow(),
+        )
+        self.session.add(confirmation)
+        self.session.flush()
+        return confirmation
+
+    def confirmations(self, task_id: str) -> list[ConfirmationRow]:
+        statement = (
+            select(ConfirmationRow)
+            .where(ConfirmationRow.task_id == task_id)
+            .order_by(ConfirmationRow.requested_at, ConfirmationRow.id)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    def pending_confirmation(self, task_id: str) -> ConfirmationRow | None:
+        statement = (
+            select(ConfirmationRow)
+            .where(
+                ConfirmationRow.task_id == task_id,
+                ConfirmationRow.status == ConfirmationStatus.pending.value,
+            )
+            .order_by(ConfirmationRow.requested_at)
+            .limit(1)
+        )
+        return self.session.execute(statement).scalars().first()
+
+    def require_confirmation(self, task_id: str, confirmation_id: str) -> ConfirmationRow:
+        confirmation = self.session.get(ConfirmationRow, confirmation_id)
+        if confirmation is None or confirmation.task_id != task_id:
+            raise NotFoundError("确认单", confirmation_id)
+        return confirmation
+
+    # ------------------------------------------------------------------ 事件
+
+    def next_seq(self, task_id: str) -> int:
+        statement = select(func.coalesce(func.max(EventRow.seq), 0)).where(
+            EventRow.task_id == task_id
+        )
+        current = self.session.execute(statement).scalar_one()
+        return int(current) + 1
+
+    def append_event(self, task_id: str, event: PendingEvent) -> EventRow:
+        row = EventRow(
+            id=new_id("evt"),
+            task_id=task_id,
+            seq=self.next_seq(task_id),
+            type=event.type.value,
+            occurred_at=event.occurred_at,
+            schema_version=EVENT_SCHEMA_VERSION,
+            actor=event.actor.value,
+            payload=event.redacted_payload(),
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def events(self, task_id: str, *, after_seq: int = 0, limit: int = 500) -> list[EventRow]:
+        statement = (
+            select(EventRow)
+            .where(EventRow.task_id == task_id, EventRow.seq > after_seq)
+            .order_by(EventRow.seq)
+            .limit(limit)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    # ---------------------------------------------------------------- 幂等记录
+
+    def idempotency_get(self, key: str) -> IdempotencyRow | None:
+        return self.session.get(IdempotencyRow, key)
+
+    def idempotency_put(
+        self,
+        *,
+        key: str,
+        scope: str,
+        request_hash: str,
+        status_code: int,
+        response: dict[str, Any],
+    ) -> IdempotencyRow:
+        row = IdempotencyRow(
+            key=key,
+            scope=scope,
+            request_hash=request_hash,
+            status_code=status_code,
+            response=response,
+            created_at=utcnow(),
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    # ---------------------------------------------------------------- 规则包
+
+    def current_rule_pack(self, task_id: str) -> RulePackRow | None:
+        statement = (
+            select(RulePackRow)
+            .where(RulePackRow.task_id == task_id)
+            .order_by(RulePackRow.version.desc())
+            .limit(1)
+        )
+        return self.session.execute(statement).scalars().first()
+
+    def save_rule_pack(
+        self,
+        *,
+        task_id: str,
+        pack: RulePack,
+        status: str,
+        version: int,
+        parent_version: int | None,
+    ) -> RulePackRow:
+        payload = replace(pack, version=version, status=PackStatus(status)).to_dict()
+        row = RulePackRow(
+            pack_id=pack.pack_id,
+            version=version,
+            task_id=task_id,
+            status=status,
+            checksum=pack.checksum,
+            content=payload,
+            parent_version=parent_version,
+            created_at=utcnow(),
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def confirm_rule_pack(self, task: TaskRow) -> RulePackRow:
+        row = self.current_rule_pack(task.id)
+        if row is None:
+            raise NotFoundError("规则包", task.id)
+
+        pack = RulePack.from_dict(row.content)
+        confirmed = {
+            path: replace(rule, status=RuleStatus.confirmed)
+            for path, rule in pack.rules.items()
+            if rule.status is not RuleStatus.disabled
+        }
+        pack = replace(pack, rules=confirmed, status=PackStatus.confirmed)
+
+        row.status = PackStatus.confirmed.value
+        row.confirmed_at = utcnow()
+        row.checksum = pack.checksum
+        row.content = pack.to_dict()
+        task.rule_pack_id = row.pack_id
+        task.rule_pack_version = row.version
+        self.touch(task)
+        self.session.flush()
+        return row
+
+    def rule_pack_versions(self, pack_id: str) -> list[RulePackRow]:
+        statement = (
+            select(RulePackRow).where(RulePackRow.pack_id == pack_id).order_by(RulePackRow.version)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    def get_rule_pack(self, pack_id: str, version: int) -> RulePackRow:
+        row = self.session.get(RulePackRow, (pack_id, version))
+        if row is None:
+            raise NotFoundError("规则包版本", f"{pack_id}@{version}")
+        return row
+
+    # ---------------------------------------------------------------- 修复计划
+
+    def create_patch_plan(
+        self,
+        *,
+        task_id: str,
+        base_artifact_id: str,
+        base_sha256: str,
+        operations: list[dict[str, Any]],
+        skipped: list[dict[str, Any]],
+    ) -> PatchPlanRow:
+        row = PatchPlanRow(
+            id=new_id("plan"),
+            task_id=task_id,
+            status="draft",
+            base_artifact_id=base_artifact_id,
+            base_sha256=base_sha256,
+            operations=operations,
+            skipped=skipped,
+            created_at=utcnow(),
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def get_patch_plan(self, plan_id: str) -> PatchPlanRow:
+        row = self.session.get(PatchPlanRow, plan_id)
+        if row is None:
+            raise NotFoundError("修复计划", plan_id)
+        return row
+
+    def patch_plans(self, task_id: str) -> list[PatchPlanRow]:
+        statement = (
+            select(PatchPlanRow)
+            .where(PatchPlanRow.task_id == task_id)
+            .order_by(PatchPlanRow.created_at, PatchPlanRow.id)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    def confirm_patch_plan(self, plan_id: str) -> PatchPlanRow:
+        row = self.get_patch_plan(plan_id)
+        if row.status == "applied":
+            return row
+        row.status = "confirmed"
+        row.confirmed_at = utcnow()
+        self.session.flush()
+        return row
+
+    def mark_patch_plan_applied(
+        self,
+        plan_id: str,
+        *,
+        artifact_id: str,
+        result: dict[str, Any],
+    ) -> PatchPlanRow:
+        row = self.get_patch_plan(plan_id)
+        row.status = "applied"
+        row.applied_artifact_id = artifact_id
+        row.result = result
+        row.applied_at = utcnow()
+        self.session.flush()
+        return row
+
+    # ---------------------------------------------------------------- 润色建议
+
+    def save_suggestion(
+        self,
+        *,
+        task_id: str,
+        paragraph_node_id: str,
+        locator: str,
+        original: str,
+        suggested: str,
+        reason: str,
+        risk: str,
+        violations: list[str],
+        diff: list[dict[str, Any]],
+        model_provider: str | None = None,
+        model_name: str | None = None,
+    ) -> SuggestionRow:
+        row = SuggestionRow(
+            id=new_id("sug"),
+            task_id=task_id,
+            paragraph_node_id=paragraph_node_id,
+            locator=locator,
+            original=original,
+            suggested=suggested,
+            reason=reason,
+            risk=risk,
+            status="needs_review" if violations else "pending",
+            violations=violations,
+            diff=diff,
+            model_provider=model_provider,
+            model_name=model_name,
+            created_at=utcnow(),
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def suggestions(self, task_id: str) -> list[SuggestionRow]:
+        statement = (
+            select(SuggestionRow)
+            .where(SuggestionRow.task_id == task_id)
+            .order_by(SuggestionRow.created_at)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    def get_suggestion(self, suggestion_id: str) -> SuggestionRow:
+        row = self.session.get(SuggestionRow, suggestion_id)
+        if row is None:
+            raise NotFoundError("润色建议", suggestion_id)
+        return row
+
+    def decide_suggestion(self, suggestion_id: str, *, decision: str) -> SuggestionRow:
+        """pending → accepted/rejected；needs_review 只能拒绝；终态重复提交幂等。"""
+        row = self.get_suggestion(suggestion_id)
+        if decision not in {"accepted", "rejected"}:
+            raise ConflictError("decision 只能是 accepted 或 rejected", code="invalid_decision")
+        if row.status == decision:
+            return row
+        if row.status in {"accepted", "rejected"}:
+            raise ConflictError(
+                f"建议已经是 {row.status}，不能再改为 {decision}",
+                code="suggestion_already_decided",
+            )
+        if row.status == "needs_review" and decision == "accepted":
+            raise ConflictError(
+                "这条建议改动了受保护内容，必须先人工确认后再接受",
+                code="suggestion_blocked",
+            )
+        row.status = decision
+        row.decided_at = utcnow()
+        self.session.flush()
+        return row
+
+    # ------------------------------------------------------------ 润色应用计划
+
+    def create_suggestion_plan(
+        self,
+        *,
+        task_id: str,
+        base_artifact_id: str,
+        base_sha256: str,
+        suggestion_ids: list[str],
+        operations: list[dict[str, Any]],
+        skipped: list[dict[str, Any]],
+    ) -> SuggestionPlanRow:
+        row = SuggestionPlanRow(
+            id=new_id("splan"),
+            task_id=task_id,
+            status="draft",
+            base_artifact_id=base_artifact_id,
+            base_sha256=base_sha256,
+            suggestion_ids=suggestion_ids,
+            operations=operations,
+            skipped=skipped,
+            created_at=utcnow(),
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def get_suggestion_plan(self, plan_id: str) -> SuggestionPlanRow:
+        row = self.session.get(SuggestionPlanRow, plan_id)
+        if row is None:
+            raise NotFoundError("润色应用计划", plan_id)
+        return row
+
+    def suggestion_plans(self, task_id: str) -> list[SuggestionPlanRow]:
+        statement = (
+            select(SuggestionPlanRow)
+            .where(SuggestionPlanRow.task_id == task_id)
+            .order_by(SuggestionPlanRow.created_at, SuggestionPlanRow.id)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    def confirm_suggestion_plan(self, plan_id: str) -> SuggestionPlanRow:
+        row = self.get_suggestion_plan(plan_id)
+        if row.status == "applied":
+            return row
+        if row.status == "draft":
+            row.status = "confirmed"
+            row.confirmed_at = utcnow()
+            self.session.flush()
+        return row
+
+    def mark_suggestion_plan_applied(
+        self,
+        plan_id: str,
+        *,
+        artifact_id: str,
+        result: dict[str, Any],
+    ) -> SuggestionPlanRow:
+        row = self.get_suggestion_plan(plan_id)
+        row.status = "applied"
+        row.applied_artifact_id = artifact_id
+        row.result = result
+        row.applied_at = utcnow()
+        self.session.flush()
+        return row
+
+
+__all__ = [
+    "PatchPlanRow",
+    "StepSpec",
+    "SuggestionPlanRow",
+    "SuggestionRow",
+    "TaskStore",
+    "canonical_json",
+    "new_id",
+    "sha256_text",
+    "utcnow",
+]

@@ -1,0 +1,136 @@
+"""关系图与一致性检查：编号、引用、参考文献、确定性。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from document_ir.relations import build_relations, parse_caption
+from docx_engine import parse_docx
+from tests.fixtures.docx_files import build_complex_thesis
+
+
+def _ir(path: Path):
+    return parse_docx(path, filename=path.name, sha256="a" * 64, size_bytes=path.stat().st_size)
+
+
+def test_parse_caption() -> None:
+    assert parse_caption("图 1-2 系统结构") == ("figure", "1-2", 1, 2)
+    assert parse_caption("表 2-1 参数") == ("table", "2-1", 2, 1)
+    assert parse_caption("式（1-3）质能方程") == ("equation", "1-3", 1, 3)
+    assert parse_caption("普通正文") is None
+
+
+def test_report_counts_by_category(tmp_path: Path) -> None:
+    report = build_relations(_ir(build_complex_thesis(tmp_path / "complex.docx")))
+
+    assert report.counts["figures"] == 2
+    assert report.counts["tables"] == 1
+    assert report.counts["equations"] == 2
+    assert report.counts["captions"] == 5
+    assert report.counts["citations"] == 3  # 只数正文引用，不算题注
+    assert report.counts["reference_markers"] == 2
+    assert report.counts["reference_entries"] == 2
+
+
+def test_duplicate_numbering_is_reported(tmp_path: Path) -> None:
+    report = build_relations(_ir(build_complex_thesis(tmp_path / "complex.docx")))
+    duplicates = [issue for issue in report.issues if issue.code == "duplicate_number"]
+
+    assert duplicates, "图 1-1 出现两次必须被检出"
+    assert duplicates[0].severity == "P1"
+    assert duplicates[0].locator.startswith("docx:body/p[")
+
+
+def test_dangling_citations_are_reported(tmp_path: Path) -> None:
+    report = build_relations(_ir(build_complex_thesis(tmp_path / "complex.docx")))
+    dangling = {
+        issue.details.get("number") for issue in report.issues if issue.code == "dangling_citation"
+    }
+
+    assert {"2-3", "1-4"} <= dangling
+
+
+def test_numbering_gap_and_unreferenced(tmp_path: Path) -> None:
+    report = build_relations(_ir(build_complex_thesis(tmp_path / "complex.docx")))
+
+    gaps = [issue for issue in report.issues if issue.code == "numbering_gap"]
+    assert gaps and gaps[0].details["chapter"] == 1 and 2 in gaps[0].details["missing"]
+
+    unreferenced = {
+        issue.details.get("number")
+        for issue in report.issues
+        if issue.code == "unreferenced_object"
+    }
+    assert "2-1" in unreferenced
+    assert "1-3" in unreferenced
+
+
+def test_reference_list_mismatch(tmp_path: Path) -> None:
+    report = build_relations(_ir(build_complex_thesis(tmp_path / "complex.docx")))
+
+    assert any(issue.code == "dangling_reference_marker" for issue in report.issues)
+    assert any(
+        issue.code == "unreferenced_reference_entry" and issue.details.get("entry") == 2
+        for issue in report.issues
+    )
+    assert report.reference_markers == (1, 3)
+    assert report.reference_entries == (1, 2)
+
+
+def test_issues_are_located_and_reproducible(tmp_path: Path) -> None:
+    ir = _ir(build_complex_thesis(tmp_path / "complex.docx"))
+    first = build_relations(ir)
+    second = build_relations(ir)
+
+    assert first.checksum == second.checksum
+    assert [issue.code for issue in first.issues] == [issue.code for issue in second.issues]
+    for issue in first.issues:
+        assert issue.locator.startswith("docx:")
+        if issue.node_id is not None:
+            assert ir.by_id(issue.node_id) is not None
+
+
+def test_clean_document_has_no_relation_issues(tmp_path: Path) -> None:
+    from tests.fixtures.docx_files import build_good_thesis
+
+    report = build_relations(_ir(build_good_thesis(tmp_path / "good.docx")))
+    assert all(issue.code != "duplicate_number" for issue in report.issues)
+
+
+def test_image_formula_is_flagged_for_manual_review(tmp_path: Path) -> None:
+    from tests.fixtures.docx_files import build_image_equation_thesis
+
+    report = build_relations(_ir(build_image_equation_thesis(tmp_path / "image.docx")))
+
+    equations = [item for item in report.objects if item.kind == "equation"]
+    assert len(equations) == 1
+    assert equations[0].image_formula is True
+    assert equations[0].number == "2-1"
+    assert report.counts["figures"] == 0, "图片公式不应再被算作普通插图"
+    assert report.counts["image_equations"] == 1
+
+    issue = next(item for item in report.issues if item.code == "image_equation_needs_review")
+    assert issue.severity == "P2"
+    assert issue.details["needs_review"] is True
+    assert issue.locator.startswith("docx:body/p[")
+    assert all(item.code != "caption_without_object" for item in report.issues)
+
+
+def test_long_table_is_a_cross_page_candidate(tmp_path: Path) -> None:
+    from tests.fixtures.docx_files import build_long_table_thesis
+
+    report = build_relations(_ir(build_long_table_thesis(tmp_path / "long-table.docx")))
+
+    issue = next(item for item in report.issues if item.code == "table_cross_page")
+    assert issue.severity == "P2"
+    assert issue.details["estimated"] is True
+    assert issue.details["needs_review"] is True
+    assert issue.details["height_mm"] >= issue.details["usable_height_mm"] * 0.8
+    assert report.counts["cross_page_candidates"] >= 1
+
+
+def test_normal_table_is_not_flagged_as_cross_page(tmp_path: Path) -> None:
+    from tests.fixtures.docx_files import build_good_thesis
+
+    report = build_relations(_ir(build_good_thesis(tmp_path / "good.docx")))
+    assert all(item.code != "table_cross_page" for item in report.issues)

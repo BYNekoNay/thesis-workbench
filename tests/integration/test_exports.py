@@ -1,0 +1,260 @@
+"""导出打包（Flow G）：预览、风险确认、ZIP 内容与可追溯性。"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from render_engine import find_soffice
+from tests.fixtures.docx_files import build_bad_thesis, build_template_docx
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+# ------------------------------------------------------------------ 辅助
+
+
+def _create(client: TestClient) -> str:
+    response = client.post("/api/v1/tasks", json={"goal": "检查并导出论文"})
+    assert response.status_code == 201, response.text
+    return response.json()["task"]["id"]
+
+
+def _upload(client: TestClient, task_id: str, path: Path, role: str) -> dict[str, Any]:
+    with path.open("rb") as handle:
+        response = client.post(
+            f"/api/v1/tasks/{task_id}/artifacts",
+            files={"file": (path.name, handle, DOCX_MIME)},
+            data={"role": role},
+        )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _pending(client: TestClient, task_id: str) -> dict[str, Any]:
+    body = client.get(f"/api/v1/tasks/{task_id}").json()
+    assert body["pending_confirmation"] is not None, body
+    return body["pending_confirmation"]
+
+
+def _approve(client: TestClient, task_id: str) -> dict[str, Any]:
+    pending = _pending(client, task_id)
+    response = client.post(
+        f"/api/v1/tasks/{task_id}/confirmations/{pending['id']}",
+        json={"decision": "approved"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _prepare_rules_task(client: TestClient, tmp_path: Path) -> str:
+    task_id = _create(client)
+    _upload(client, task_id, build_template_docx(tmp_path / "template.docx"), "template")
+    _upload(client, task_id, build_bad_thesis(tmp_path / "thesis.docx"), "thesis")
+    _approve(client, task_id)  # task_plan
+    _approve(client, task_id)  # inspection_review
+    assert _pending(client, task_id)["kind"] == "rule_batch"
+    _approve(client, task_id)  # rule_batch → audit_review
+    return task_id
+
+
+def _download(client: TestClient, artifact_id: str) -> bytes:
+    response = client.get(f"/api/v1/artifacts/{artifact_id}/download")
+    assert response.status_code == 200, response.text
+    return response.content
+
+
+def _zip_names(data: bytes) -> set[str]:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return set(archive.namelist())
+
+
+# ------------------------------------------------------------------ 用例
+
+
+def test_export_preview_reports_scope_and_risks(agent_client: TestClient, tmp_path: Path) -> None:
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+    audit = agent_client.get(f"/api/v1/tasks/{task_id}/audit").json()
+
+    preview = agent_client.get(f"/api/v1/tasks/{task_id}/export-preview")
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+
+    assert body["audit_checksum"]
+    assert body["audit_counts"] == audit["counts"]
+    assert body["source"]["name"] == "thesis.docx"
+    assert body["derived"] is None
+    assert body["pending_confirmation"]["kind"] == "audit_review"
+    assert body["requires_acknowledgement"] is True
+    assert any("原稿相同" in warning for warning in body["warnings"])
+
+
+def test_export_requires_acknowledgement_then_bundles_audit(
+    agent_client: TestClient, tmp_path: Path
+) -> None:
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+
+    refused = agent_client.post(f"/api/v1/tasks/{task_id}/exports", json={})
+    assert refused.status_code == 409
+    error = refused.json()["error"]
+    assert error["code"] == "export_requires_acknowledgement"
+    assert error["details"]["preview"]["pending_confirmation"]["kind"] == "audit_review"
+
+    created = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports",
+        json={"acknowledged_risks": True},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    artifact = body["artifact"]
+    assert artifact["kind"] == "export_bundle"
+    assert artifact["origin"] == "export"
+    assert artifact["media_type"] == "application/zip"
+    assert artifact["download_path"]
+
+    data = _download(agent_client, artifact["id"])
+    assert _zip_names(data) == {
+        "manifest.json",
+        "audit.json",
+        "changes.json",
+        "changes.md",
+        "documents/source.docx",
+        "documents/result.docx",
+    }
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        audit_json = json.loads(archive.read("audit.json"))
+        changes = json.loads(archive.read("changes.json"))
+        markdown = archive.read("changes.md").decode()
+        source = archive.read("documents/source.docx")
+        result = archive.read("documents/result.docx")
+        for entry in manifest["contents"]:
+            assert entry["sha256"] == hashlib.sha256(archive.read(entry["name"])).hexdigest()
+
+    assert manifest["audit_checksum"] == audit_json["checksum"]
+    assert manifest["acknowledged_risks"] is True
+    assert manifest["rule_pack"]["version"] == 1
+    assert changes["patch_plans"] == []
+    assert "没有修复计划。" in markdown
+    assert source == result, "没有派生稿时 result.docx 应与原稿相同"
+    assert body["warnings"]
+
+
+def test_export_includes_derived_document_and_changes(
+    agent_client: TestClient, tmp_path: Path
+) -> None:
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+    plan = agent_client.post(f"/api/v1/tasks/{task_id}/patch-plans", json={})
+    assert plan.status_code == 201, plan.text
+    plan_id = plan.json()["id"]
+    agent_client.post(f"/api/v1/patch-plans/{plan_id}/confirm")
+    applied = agent_client.post(f"/api/v1/patch-plans/{plan_id}/apply")
+    assert applied.status_code == 200, applied.text
+    derived = applied.json()["artifact"]
+
+    created = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports",
+        json={"acknowledged_risks": True},
+    )
+    assert created.status_code == 201, created.text
+    data = _download(agent_client, created.json()["artifact"]["id"])
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        result = archive.read("documents/result.docx")
+        changes = json.loads(archive.read("changes.json"))
+        manifest = json.loads(archive.read("manifest.json"))
+
+    assert result == _download(agent_client, derived["id"]), "导出必须使用最新派生稿"
+    result_entry = next(
+        item for item in manifest["contents"] if item["name"] == "documents/result.docx"
+    )
+    assert result_entry["sha256"] == derived["sha256"]
+    assert len(changes["patch_plans"]) == 1
+    assert changes["patch_plans"][0]["status"] == "applied"
+    assert changes["patch_plans"][0]["changes"], "变更日志不能只有计划没有实际变更"
+
+
+def test_export_without_thesis_still_produces_audit_bundle(
+    agent_client: TestClient,
+) -> None:
+    task_id = _create(agent_client)
+
+    created = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports",
+        json={"acknowledged_risks": True},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert any("没有论文原稿" in warning for warning in body["warnings"])
+
+    data = _download(agent_client, body["artifact"]["id"])
+    assert _zip_names(data) == {
+        "manifest.json",
+        "audit.json",
+        "changes.json",
+        "changes.md",
+    }
+
+
+def test_export_pdf_reports_render_unavailable(agent_client: TestClient, tmp_path: Path) -> None:
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+
+    response = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports",
+        json={"acknowledged_risks": True, "include_pdf": True},
+    )
+
+    if find_soffice() is None:
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "render_unavailable"
+    else:  # pragma: no cover - 依赖本机 LibreOffice
+        assert response.status_code == 201
+        data = _download(agent_client, response.json()["artifact"]["id"])
+        assert "documents/result.pdf" in _zip_names(data)
+
+
+def test_export_packaging_includes_pdf_and_page_images(
+    agent_client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    from render_engine import RenderResult
+
+    def fake_render(source: Path, out_dir: Path, **kwargs: Any) -> RenderResult:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        pdf = out_dir / f"{source.stem}.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        pages = out_dir / "pages"
+        pages.mkdir()
+        first = pages / "page-001.png"
+        second = pages / "page-002.png"
+        first.write_bytes(b"\x89PNG\r\n\x1a\npage-1")
+        second.write_bytes(b"\x89PNG\r\n\x1a\npage-2")
+        return RenderResult(pdf_path=pdf, page_images=(first, second), page_count=2)
+
+    monkeypatch.setattr("app.api.exports.render_docx", fake_render)
+
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+    created = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports",
+        json={"acknowledged_risks": True, "include_pdf": True},
+    )
+    assert created.status_code == 201, created.text
+    data = _download(agent_client, created.json()["artifact"]["id"])
+
+    names = _zip_names(data)
+    assert {
+        "documents/result.pdf",
+        "documents/pages/page-001.png",
+        "documents/pages/page-002.png",
+    } <= names
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        for entry in manifest["contents"]:
+            assert entry["sha256"] == hashlib.sha256(archive.read(entry["name"])).hexdigest()

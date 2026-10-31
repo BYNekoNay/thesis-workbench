@@ -1,0 +1,90 @@
+"""模型调用审计的落库实现。
+
+网关只认 ``ModelCallRecorder`` 协议，这里把它接到 SQLite/PostgreSQL。
+记录失败不影响调用本身（审计不该让模型变成不可用），但会留下 warning。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.models.agent import ModelCallRow
+from app.persistence.store import new_id, utcnow
+from model_gateway.types import ModelCallRecord
+
+logger = logging.getLogger(__name__)
+
+
+class SqlModelCallRecorder:
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+
+    def record(self, call: ModelCallRecord) -> None:
+        try:
+            with self._session_factory() as session:
+                session.add(
+                    ModelCallRow(
+                        id=new_id("mcall"),
+                        task_id=call.task_id,
+                        step_id=call.step_id,
+                        provider=call.provider,
+                        model=call.model,
+                        model_version=call.model_version,
+                        prompt_template=call.prompt_template,
+                        purpose=call.purpose,
+                        status=call.status,
+                        error_code=call.error_code,
+                        attempts=call.attempts,
+                        latency_ms=call.latency_ms,
+                        prompt_chars=call.prompt_chars,
+                        response_chars=call.response_chars,
+                        prompt_sha256=call.prompt_sha256,
+                        response_sha256=call.response_sha256,
+                        prompt_tokens=call.prompt_tokens,
+                        completion_tokens=call.completion_tokens,
+                        cost_usd=call.cost_usd,
+                        destination=call.destination,
+                        created_at=utcnow(),
+                    )
+                )
+                session.commit()
+        except Exception as exc:
+            logger.warning("model_call.persist_failed", extra={"check": type(exc).__name__})
+
+
+def model_calls_for_task(session: Session, task_id: str) -> list[ModelCallRow]:
+    statement = (
+        select(ModelCallRow)
+        .where(ModelCallRow.task_id == task_id)
+        .order_by(ModelCallRow.created_at)
+    )
+    return list(session.execute(statement).scalars())
+
+
+def model_call_count(session: Session) -> int:
+    return len(list(session.execute(select(ModelCallRow.id)).scalars()))
+
+
+def call_row_to_dict(row: ModelCallRow) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "provider": row.provider,
+        "model": row.model,
+        "status": row.status,
+        "attempts": row.attempts,
+        "latency_ms": row.latency_ms,
+        "error_code": row.error_code,
+        "prompt_chars": row.prompt_chars,
+        "response_chars": row.response_chars,
+        "prompt_tokens": row.prompt_tokens,
+        "completion_tokens": row.completion_tokens,
+        "cost_usd": row.cost_usd,
+        "destination": row.destination,
+    }
+
+
+__all__ = ["SqlModelCallRecorder", "call_row_to_dict", "model_call_count", "model_calls_for_task"]

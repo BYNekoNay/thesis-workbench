@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thesis-workbench.local/contracts/agent-event.schema.json",
+  "title": "AgentEvent",
+  "description": "append-only 事件信封。type 枚举与 app.domain.events.EventType 由测试互相锁定；新增事件类型必须同时改这里。",
+  "type": "object",
+  "required": ["id", "seq", "type", "occurred_at", "schema_version", "actor", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "enum": [
+        "task.created",
+        "task.status_changed",
+        "task.paused",
+        "task.resumed",
+        "task.completed",
+        "task.failed",
+        "step.started",
+        "step.completed",
+        "step.failed",
+        "confirmation.requested",
+        "confirmation.resolved",
+        "artifact.created",
+        "tool.called",
+        "audit.updated"
+      ]
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "schema_version": {
+      "const": "agent-event/v1"
+    },
+    "actor": {
+      "enum": ["user", "agent", "system"]
+    },
+    "payload": {
+      "type": "object"
+    }
+  }
+}

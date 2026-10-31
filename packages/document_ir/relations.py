@@ -1,0 +1,504 @@
+"""图表/公式/题注/引用的关系图与一致性检查。
+
+纯逻辑：消耗 DocumentIR，产出对象、题注、正文引用、参考文献标记之间的关系，
+以及可定位的问题（编号重复/缺失/乱序、引用悬空、对象未被引用、公式未编号）。
+
+**不猜测**：题注与对象配不上、公式可能是图片时，产出的问题带 ``needs_review``，
+交由用户确认，绝不静默改写。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from itertools import pairwise
+from typing import Any
+
+from document_ir import DocumentIR, NodeKind
+from document_ir.layout import CROSS_PAGE_TABLE_RATIO, estimate_layout
+
+CAPTION_RE = re.compile(r"^\s*(图|表|式)\s*[（(]?(\d+)\s*[-–—.]\s*(\d+)[）)]?")
+CITE_FIG_RE = re.compile(r"图\s*(\d+)\s*[-–—.]\s*(\d+)")
+CITE_TAB_RE = re.compile(r"表\s*(\d+)\s*[-–—.]\s*(\d+)")
+CITE_EQ_RE = re.compile(r"式\s*[（(](\d+)\s*[-–—.]\s*(\d+)[）)]")
+REF_MARK_RE = re.compile(r"\[(\d+)(?:\s*[-–,，]\s*\d+)*\]")
+REF_ENTRY_RE = re.compile(r"^\s*\[(\d+)\]\s*\S")
+
+KIND_OF_PREFIX = {"图": "figure", "表": "table", "式": "equation"}
+OBJECT_KIND = {"figure": NodeKind.figure, "table": NodeKind.table, "equation": NodeKind.equation}
+SEVERITY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+
+
+@dataclass(frozen=True, slots=True)
+class SourceObject:
+    kind: str
+    node_id: str
+    locator: str
+    number: str | None = None
+    chapter: int | None = None
+    seq: int | None = None
+    caption_locator: str | None = None
+    # 图片承载的公式：没有 OMML，内容无法机器校验，必须人工复核。
+    image_formula: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "node_id": self.node_id,
+            "locator": self.locator,
+            "number": self.number,
+            "chapter": self.chapter,
+            "seq": self.seq,
+            "caption_locator": self.caption_locator,
+            "image_formula": self.image_formula,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Citation:
+    kind: str
+    number: str
+    node_id: str
+    locator: str
+    text: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "number": self.number,
+            "node_id": self.node_id,
+            "locator": self.locator,
+            "text": self.text,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Caption:
+    """被识别出的题注段落（无论是否配对到对象）。"""
+
+    kind: str
+    number: str
+    node_id: str
+    locator: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "number": self.number,
+            "node_id": self.node_id,
+            "locator": self.locator,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RelationIssue:
+    code: str
+    severity: str
+    message: str
+    locator: str
+    node_id: str | None = None
+    details: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "severity": self.severity,
+            "message": self.message,
+            "locator": self.locator,
+            "node_id": self.node_id,
+            "details": self.details,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RelationsReport:
+    objects: tuple[SourceObject, ...]
+    captions: tuple[Caption, ...]
+    citations: tuple[Citation, ...]
+    reference_markers: tuple[int, ...]
+    reference_entries: tuple[int, ...]
+    issues: tuple[RelationIssue, ...]
+    counts: dict[str, int]
+    checksum: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "counts": self.counts,
+            "objects": [item.to_dict() for item in self.objects],
+            "captions": [item.to_dict() for item in self.captions],
+            "citations": [item.to_dict() for item in self.citations],
+            "reference_markers": list(self.reference_markers),
+            "reference_entries": list(self.reference_entries),
+            "issues": [item.to_dict() for item in self.issues],
+            "checksum": self.checksum,
+        }
+
+
+def parse_caption(text: str | None) -> tuple[str, str, int, int] | None:
+    """'图 1-2 系统结构' → ('figure', '1-2', 1, 2)。"""
+    if not text:
+        return None
+    match = CAPTION_RE.match(text)
+    if match is None:
+        return None
+    prefix, chapter, seq = match.group(1), int(match.group(2)), int(match.group(3))
+    return KIND_OF_PREFIX[prefix], f"{chapter}-{seq}", chapter, seq
+
+
+def _nearest_object(ir: DocumentIR, index: int) -> tuple[int, str] | None:
+    for distance in (1, 2):
+        for candidate_index in (index - distance, index + distance):
+            if not 0 <= candidate_index < len(ir.nodes):
+                continue
+            node = ir.nodes[candidate_index]
+            for kind, node_kind in OBJECT_KIND.items():
+                if node.kind is node_kind:
+                    return candidate_index, kind
+    return None
+
+
+def _object_at(ir: DocumentIR, objects: list[SourceObject], index: int) -> SourceObject | None:
+    locator = ir.nodes[index].locator.uri
+    return next((item for item in objects if item.locator == locator), None)
+
+
+def build_relations(ir: DocumentIR) -> RelationsReport:
+    objects: list[SourceObject] = []
+    captions: dict[int, tuple[str, str, int, int]] = {}
+    caption_items: list[Caption] = []
+    citations: list[Citation] = []
+    markers: list[int] = []
+    entries: list[int] = []
+    issues: list[RelationIssue] = []
+
+    for index, node in enumerate(ir.nodes):
+        if node.kind is NodeKind.paragraph:
+            text = node.text or ""
+            parsed = parse_caption(text) if node.meta.get("caption_candidate") else None
+            if parsed is not None:
+                # 题注自身不是"正文引用"，登记后跳过引用/标记提取
+                captions[index] = parsed
+                caption_items.append(
+                    Caption(
+                        kind=parsed[0],
+                        number=parsed[1],
+                        node_id=node.id,
+                        locator=node.locator.uri,
+                    )
+                )
+                continue
+            for kind, pattern in (
+                ("figure", CITE_FIG_RE),
+                ("table", CITE_TAB_RE),
+                ("equation", CITE_EQ_RE),
+            ):
+                for match in pattern.finditer(text):
+                    number = f"{int(match.group(1))}-{int(match.group(2))}"
+                    citations.append(
+                        Citation(
+                            kind=kind,
+                            number=number,
+                            node_id=node.id,
+                            locator=node.locator.uri,
+                            text=match.group(0),
+                        )
+                    )
+            entry = REF_ENTRY_RE.match(text)
+            if entry is not None:
+                # 参考文献条目本身不是正文引用标记，先归类再跳过
+                entries.append(int(entry.group(1)))
+                continue
+            markers.extend(int(value) for value in REF_MARK_RE.findall(text))
+
+        for kind, node_kind in OBJECT_KIND.items():
+            if node.kind is node_kind:
+                objects.append(SourceObject(kind=kind, node_id=node.id, locator=node.locator.uri))
+                break
+
+    # 题注与对象配对：按节点顺序找最近的图/表/公式
+    for index, (kind, number, chapter, seq) in captions.items():
+        caption_locator = ir.nodes[index].locator.uri
+        nearest = _nearest_object(ir, index)
+
+        if nearest is not None and kind == "equation" and nearest[1] == "figure":
+            # 图片公式：题注写的是"式"，对象却是图片。登记为公式候选并标记人工复核，
+            # 既不算作图，也不静默丢弃——这是 0.5 要求的"图片公式人工复核状态"。
+            image = _object_at(ir, objects, nearest[0])
+            if image is not None:
+                objects = [
+                    SourceObject(
+                        kind="equation",
+                        node_id=image.node_id,
+                        locator=image.locator,
+                        number=number,
+                        chapter=chapter,
+                        seq=seq,
+                        caption_locator=caption_locator,
+                        image_formula=True,
+                    )
+                    if item is image
+                    else item
+                    for item in objects
+                ]
+                issues.append(
+                    RelationIssue(
+                        code="image_equation_needs_review",
+                        severity="P2",
+                        message=f"式 {number} 由图片承载，没有 OMML；公式内容需人工复核",
+                        locator=caption_locator,
+                        node_id=ir.nodes[index].id,
+                        details={"number": number, "needs_review": True},
+                    )
+                )
+                continue
+
+        if nearest is None or nearest[1] != kind:
+            issues.append(
+                RelationIssue(
+                    code="caption_without_object",
+                    severity="P2",
+                    message=f"题注「{kind} {number}」附近没有对应对象，可能是图片公式或浮动对象",
+                    locator=caption_locator,
+                    node_id=ir.nodes[index].id,
+                    details={"needs_review": True},
+                )
+            )
+            continue
+        target = _object_at(ir, objects, nearest[0])
+        if target is None:
+            continue
+        replacement = SourceObject(
+            kind=target.kind,
+            node_id=target.node_id,
+            locator=target.locator,
+            number=number,
+            chapter=chapter,
+            seq=seq,
+            caption_locator=caption_locator,
+        )
+        objects = [replacement if item is target else item for item in objects]
+
+    numbered = [item for item in objects if item.number is not None]
+    issues.extend(_numbering_issues(numbered))
+
+    cited_numbers = {(item.kind, item.number) for item in citations}
+    for item in numbered:
+        if (item.kind, item.number) not in cited_numbers:
+            issues.append(
+                RelationIssue(
+                    code="unreferenced_object",
+                    severity="P3",
+                    message=f"{item.kind} {item.number} 没有被正文引用",
+                    locator=item.locator,
+                    node_id=item.node_id,
+                    details={"number": item.number},
+                )
+            )
+
+    known_numbers = {(item.kind, item.number) for item in numbered}
+    for citation in citations:
+        if (citation.kind, citation.number) not in known_numbers:
+            issues.append(
+                RelationIssue(
+                    code="dangling_citation",
+                    severity="P1",
+                    message=f"正文引用了不存在的 {citation.kind} {citation.number}",
+                    locator=citation.locator,
+                    node_id=citation.node_id,
+                    details={"number": citation.number},
+                )
+            )
+
+    for item in objects:
+        if item.kind == "equation" and item.number is None:
+            issues.append(
+                RelationIssue(
+                    code="unnumbered_equation",
+                    severity="P3",
+                    message="公式没有编号，无法与正文引用对应",
+                    locator=item.locator,
+                    node_id=item.node_id,
+                )
+            )
+
+    marker_set = set(markers)
+    entry_set = set(entries)
+    for marker in sorted(marker_set - entry_set):
+        issues.append(
+            RelationIssue(
+                code="dangling_reference_marker",
+                severity="P1",
+                message=f"正文引用标记 [{marker}] 在参考文献列表里不存在",
+                locator="docx:references",
+                details={"marker": marker},
+            )
+        )
+    for entry in sorted(entry_set - marker_set):
+        issues.append(
+            RelationIssue(
+                code="unreferenced_reference_entry",
+                severity="P3",
+                message=f"参考文献 [{entry}] 没有被正文引用",
+                locator="docx:references",
+                details={"entry": entry},
+            )
+        )
+
+    # 版式估算：只把"可能跨页"标成 needs_review，不冒充精确分页。
+    layout = estimate_layout(ir)
+    cross_page = 0
+    if layout.estimated:
+        for item in objects:
+            height = layout.height_of(item.node_id)
+            if item.kind == "table" and height >= layout.usable_height_mm * CROSS_PAGE_TABLE_RATIO:
+                cross_page += 1
+                label = f"表 {item.number}" if item.number else "表"
+                issues.append(
+                    RelationIssue(
+                        code="table_cross_page",
+                        severity="P2",
+                        message=f"{label}估算高度超过页面可用高度，可能跨页，需要人工复核",
+                        locator=item.caption_locator or item.locator,
+                        node_id=item.node_id,
+                        details={
+                            "estimated": True,
+                            "needs_review": True,
+                            "height_mm": round(height, 1),
+                            "usable_height_mm": round(layout.usable_height_mm, 1),
+                        },
+                    )
+                )
+            if item.caption_locator:
+                caption_node = next(
+                    (node for node in ir.nodes if node.locator.uri == item.caption_locator),
+                    None,
+                )
+                if caption_node is None:
+                    continue
+                object_page = layout.page_of(item.node_id)
+                caption_page = layout.page_of(caption_node.id)
+                if object_page != caption_page:
+                    cross_page += 1
+                    label = f"{item.kind} {item.number}" if item.number else item.kind
+                    issues.append(
+                        RelationIssue(
+                            code="caption_cross_page",
+                            severity="P2",
+                            message=f"{label} 的题注与对象估算在不同页，需要人工复核",
+                            locator=item.caption_locator,
+                            node_id=caption_node.id,
+                            details={
+                                "estimated": True,
+                                "needs_review": True,
+                                "object_page": object_page,
+                                "caption_page": caption_page,
+                            },
+                        )
+                    )
+
+    issues.sort(key=lambda item: (SEVERITY_RANK[item.severity], item.locator, item.code))
+    counts = {
+        "figures": sum(1 for item in objects if item.kind == "figure"),
+        "tables": sum(1 for item in objects if item.kind == "table"),
+        "equations": sum(1 for item in objects if item.kind == "equation"),
+        "image_equations": sum(
+            1 for item in objects if item.kind == "equation" and item.image_formula
+        ),
+        "captions": len(captions),
+        "citations": len(citations),
+        "reference_markers": len(marker_set),
+        "reference_entries": len(entry_set),
+        "cross_page_candidates": cross_page,
+        "issues": len(issues),
+        "needs_review": sum(1 for issue in issues if issue.details.get("needs_review")),
+    }
+    for severity in ("P0", "P1", "P2", "P3"):
+        counts[severity] = sum(1 for issue in issues if issue.severity == severity)
+
+    checksum = hashlib.sha256(
+        json.dumps(
+            [[issue.code, issue.locator, issue.details] for issue in issues],
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+    return RelationsReport(
+        objects=tuple(objects),
+        captions=tuple(caption_items),
+        citations=tuple(citations),
+        reference_markers=tuple(sorted(marker_set)),
+        reference_entries=tuple(sorted(entry_set)),
+        issues=tuple(issues),
+        counts=counts,
+        checksum=checksum,
+    )
+
+
+def _numbering_issues(objects: list[SourceObject]) -> list[RelationIssue]:
+    issues: list[RelationIssue] = []
+    seen: dict[tuple[str, str], SourceObject] = {}
+    by_kind_chapter: dict[tuple[str, int], list[SourceObject]] = {}
+    for item in objects:
+        key = (item.kind, item.number or "")
+        if key in seen:
+            issues.append(
+                RelationIssue(
+                    code="duplicate_number",
+                    severity="P1",
+                    message=f"{item.kind} 编号 {item.number} 重复",
+                    locator=item.caption_locator or item.locator,
+                    node_id=item.node_id,
+                    details={"number": item.number, "first_seen": seen[key].locator},
+                )
+            )
+        else:
+            seen[key] = item
+        if item.chapter is not None and item.seq is not None:
+            by_kind_chapter.setdefault((item.kind, item.chapter), []).append(item)
+
+    for (kind, chapter), items in sorted(by_kind_chapter.items()):
+        ordered = sorted(items, key=lambda item: item.seq or 0)
+        sequences = [item.seq for item in ordered if item.seq is not None]
+        expected = list(range(min(sequences), max(sequences) + 1)) if sequences else []
+        missing = sorted(set(expected) - set(sequences))
+        if missing:
+            issues.append(
+                RelationIssue(
+                    code="numbering_gap",
+                    severity="P2",
+                    message=f"{kind} 第 {chapter} 章编号不连续，缺 {missing}",
+                    locator=ordered[-1].caption_locator or ordered[-1].locator,
+                    node_id=ordered[-1].node_id,
+                    details={"chapter": chapter, "missing": missing},
+                )
+            )
+        positions = [(item.seq, item) for item in items if item.seq is not None]
+        for previous, current in pairwise(positions):
+            if current[0] < previous[0]:
+                issues.append(
+                    RelationIssue(
+                        code="out_of_order",
+                        severity="P2",
+                        message=(
+                            f"{kind} 编号顺序错误：{current[1].number} 在 {previous[1].number} 之后"
+                        ),
+                        locator=current[1].caption_locator or current[1].locator,
+                        node_id=current[1].node_id,
+                        details={"number": current[1].number},
+                    )
+                )
+    return issues
+
+
+__all__ = [
+    "Caption",
+    "Citation",
+    "RelationIssue",
+    "RelationsReport",
+    "SourceObject",
+    "build_relations",
+    "parse_caption",
+]

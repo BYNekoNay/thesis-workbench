@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thesis-workbench.local/contracts/health.schema.json",
+  "title": "HealthReport",
+  "description": "GET /api/v1/health 的响应契约。字段新增必须同步 Pydantic 模型与前端类型。",
+  "type": "object",
+  "required": ["status", "version", "app_env", "checked_at", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "enum": ["ok", "degraded", "unavailable"]
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "app_env": {
+      "type": "string",
+      "minLength": 1
+    },
+    "checked_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "checks": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/check"
+      }
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "required": ["status", "detail", "required", "latency_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": ["ok", "unavailable", "disabled", "error"]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "latency_ms": {
+          "type": ["number", "null"]
+        }
+      }
+    }
+  }
+}

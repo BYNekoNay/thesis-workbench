@@ -1,0 +1,12 @@
+{
+  "name": "thesis-workbench",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@11.5.2",
+  "scripts": {
+    "dev": "pnpm --filter @tsw/web dev",
+    "build": "pnpm --filter @tsw/web build",
+    "lint": "pnpm --filter @tsw/web lint",
+    "typecheck": "pnpm --filter @tsw/web typecheck"
+  }
+}

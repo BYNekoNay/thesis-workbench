@@ -1,0 +1,114 @@
+"""确定性 mock provider：不联网、不花钱、可注入故障。
+
+它是 0.1 阶段唯一默认启用的 provider，也是外部模型失败后的降级目标。
+结构化输出由调用方给的 JSON Schema 反推一个合法样例——这样契约测试
+校验的仍是真的 schema，而不是绕过校验的假数据。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Sequence
+from typing import Any
+
+from model_gateway.errors import ModelGatewayError
+from model_gateway.types import ModelRequest, ModelResponse, Usage
+
+MOCK_MODEL = "mock-echo-1"
+
+
+def build_placeholder(schema: dict[str, Any]) -> Any:
+    """按 JSON Schema 递归造一个满足 required 的占位值。"""
+    enum = schema.get("enum")
+    if enum:
+        return enum[0]
+
+    declared = schema.get("type")
+    if isinstance(declared, list):
+        declared = next((item for item in declared if item != "null"), "string")
+
+    if declared == "object" or "properties" in schema:
+        properties = schema.get("properties") or {}
+        required = schema.get("required") or list(properties)
+        return {
+            name: build_placeholder(properties[name]) for name in required if name in properties
+        }
+    if declared == "array":
+        items = schema.get("items")
+        return [build_placeholder(items)] if isinstance(items, dict) else []
+    if declared == "integer":
+        return 0
+    if declared == "number":
+        return 0.0
+    if declared == "boolean":
+        return False
+    if declared == "null":
+        return None
+    return "mock"
+
+
+class MockProvider:
+    name = "mock"
+    destination = "local://mock"
+    external = False
+    requires_credentials = False
+
+    def __init__(
+        self,
+        *,
+        payload: dict[str, Any] | None = None,
+        latency_s: float = 0.0,
+        failures: Sequence[ModelGatewayError] = (),
+        invalid_json: int = 0,
+        model: str = MOCK_MODEL,
+    ) -> None:
+        self.model = model
+        self._payload = payload
+        self._latency_s = latency_s
+        self._failures = list(failures)
+        self._invalid_json = invalid_json
+        self.calls = 0
+
+    def has_credentials(self) -> bool:
+        return True
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        self.calls += 1
+        if self._latency_s:
+            time.sleep(self._latency_s)
+        if self._failures:
+            raise self._failures.pop(0)
+
+        prompt_chars = sum(len(message.content) for message in request.messages)
+        data: dict[str, Any] | None = None
+
+        if request.response_schema is not None:
+            if self._invalid_json > 0:
+                self._invalid_json -= 1
+                text = '{"unterminated": '
+            else:
+                data = (
+                    self._payload
+                    if self._payload is not None
+                    else build_placeholder(request.response_schema)
+                )
+                text = json.dumps(data, ensure_ascii=False)
+        else:
+            text = f"[mock:{request.purpose}] 已收到 {prompt_chars} 个字符；本适配器不联网。"
+
+        return ModelResponse(
+            text=text,
+            provider=self.name,
+            model=request.model or self.model,
+            model_version=self.model,
+            usage=Usage(
+                prompt_tokens=max(1, prompt_chars // 4),
+                completion_tokens=max(1, len(text) // 4),
+            ),
+            cost_usd=0.0,
+            destination=self.destination,
+        )
+
+
+__all__ = ["MOCK_MODEL", "MockProvider", "build_placeholder"]

@@ -1,0 +1,143 @@
+"""FastAPI 应用装配。
+
+启动只做三件事：读配置、建 Engine（懒连接）、注册中间件与路由。
+数据库/LibreOffice 不可用时**不阻止启动**，而是通过 /api/v1/health 如实暴露。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import Response
+
+from app import __version__
+from app.api.artifacts import router as artifacts_router
+from app.api.audit_export import router as audit_export_router
+from app.api.catalog import router as catalog_router
+from app.api.exports import router as exports_router
+from app.api.health import router as health_router
+from app.api.patches import router as patches_router
+from app.api.relations import router as relations_router
+from app.api.rules import router as rules_router
+from app.api.suggestion_plans import router as suggestion_plans_router
+from app.api.suggestions import router as suggestions_router
+from app.api.tasks import router as tasks_router
+from app.core.config import Settings, get_settings, unknown_env_keys
+from app.core.errors import install_error_handlers
+from app.core.logging import configure_logging
+from app.persistence.db import create_engine_from_settings, make_session_factory
+from app.persistence.model_calls import SqlModelCallRecorder
+from app.storage.local import LocalArtifactStore
+from app.wiring import build_model_gateway, build_tool_registry
+
+logger = logging.getLogger("app.request")
+
+
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    """request_id + 耗时 + 一条结构化访问日志。"""
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+        request.state.request_id = request_id
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception(
+                "http.request.failed",
+                extra={
+                    "request_id": request_id,
+                    "status": 500,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                },
+            )
+            raise
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        logger.info(
+            "http.request",
+            extra={
+                "request_id": request_id,
+                "status": response.status_code,
+                "duration_ms": duration_ms,
+                "check": request.url.path,
+            },
+        )
+        response.headers["x-request-id"] = request_id
+        return response
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    resolved = settings or get_settings()
+    configure_logging(resolved.log_level)
+
+    for key in unknown_env_keys():
+        logger.warning("配置项未被识别，检查拼写：%s", key)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        logger.info("app.startup", extra={"status": resolved.app_env.value})
+        try:
+            yield
+        finally:
+            app.state.engine.dispose()
+            logger.info("app.shutdown", extra={"status": resolved.app_env.value})
+
+    app = FastAPI(
+        title="论文规范工作台 API",
+        description="把学校规范变成带证据的规则，把论文变成可审计的任务。",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    app.state.settings = resolved
+    app.state.engine = create_engine_from_settings(resolved)
+    app.state.session_factory = make_session_factory(app.state.engine)
+    app.state.tool_registry = build_tool_registry()
+    app.state.artifact_store = LocalArtifactStore(resolved.artifact_root)
+    app.state.model_gateway = build_model_gateway(
+        resolved, SqlModelCallRecorder(app.state.session_factory)
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["content-type", "x-request-id", "authorization"],
+        expose_headers=["x-request-id"],
+    )
+    app.add_middleware(RequestContextMiddleware)
+    install_error_handlers(app)
+
+    app.include_router(health_router)
+    app.include_router(tasks_router)
+    app.include_router(artifacts_router)
+    app.include_router(rules_router)
+    app.include_router(patches_router)
+    app.include_router(relations_router)
+    app.include_router(suggestions_router)
+    app.include_router(suggestion_plans_router)
+    app.include_router(audit_export_router)
+    app.include_router(exports_router)
+    app.include_router(catalog_router)
+
+    @app.get("/", include_in_schema=False)
+    def index() -> dict[str, str]:
+        return {
+            "name": "thesis-workbench",
+            "version": __version__,
+            "app_env": resolved.app_env.value,
+            "docs": "/docs",
+            "health": "/api/v1/health",
+        }
+
+    return app
+
+
+app = create_app()

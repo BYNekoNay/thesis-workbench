@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thesis-workbench.local/contracts/document-ir.schema.json",
+  "title": "DocumentIR",
+  "description": "document-ir/v1：解析器输出的版本化中间模型。节点 ID 由 locator 派生，重复解析必须稳定。",
+  "type": "object",
+  "required": ["schema_version", "source", "sections", "styles", "styles_detail", "nodes", "warnings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "document-ir/v2"
+    },
+    "source": {
+      "$ref": "#/$defs/source"
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/section"
+      }
+    },
+    "styles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "styles_detail": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": [
+        "filename",
+        "sha256",
+        "size_bytes",
+        "media_type",
+        "parser",
+        "parser_version",
+        "parsed_at",
+        "page_count"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "filename": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+        "size_bytes": {"type": "integer", "minimum": 0},
+        "media_type": {"type": "string", "minLength": 1},
+        "parser": {"type": "string", "minLength": 1},
+        "parser_version": {"type": "string", "minLength": 1},
+        "parsed_at": {"type": "string", "format": "date-time"},
+        "page_count": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "section": {
+      "type": "object",
+      "required": [
+        "index",
+        "locator",
+        "page_width_mm",
+        "page_height_mm",
+        "margins_mm",
+        "header_text",
+        "footer_text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "locator": {"$ref": "#/$defs/locator"},
+        "page_width_mm": {"type": ["number", "null"]},
+        "page_height_mm": {"type": ["number", "null"]},
+        "margins_mm": {"type": "object"},
+        "header_text": {"type": ["string", "null"]},
+        "footer_text": {"type": ["string", "null"]}
+      }
+    },
+    "locator": {
+      "type": "object",
+      "required": ["format", "path", "page"],
+      "additionalProperties": false,
+      "properties": {
+        "format": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "page": {"type": ["integer", "null"], "minimum": 1}
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "kind", "locator", "text", "style", "level", "meta"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z_]+-[0-9a-f]{12}$"},
+        "kind": {
+          "enum": [
+            "section",
+            "paragraph",
+            "table",
+            "figure",
+            "equation",
+            "header",
+            "footer",
+            "page",
+            "text_block"
+          ]
+        },
+        "locator": {"$ref": "#/$defs/locator"},
+        "text": {"type": ["string", "null"]},
+        "style": {"type": ["string", "null"]},
+        "level": {"type": ["integer", "null"], "minimum": 1},
+        "meta": {"type": "object"}
+      }
+    }
+  }
+}
