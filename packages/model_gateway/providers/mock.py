@@ -18,6 +18,49 @@ from model_gateway.types import ModelRequest, ModelResponse, Usage
 MOCK_MODEL = "mock-echo-1"
 
 
+def _rewrite_payload(request: ModelRequest) -> dict[str, Any] | None:
+    """离线演示用：从 rewrite prompt 里读出段落，逐段追加一个占位润色。
+
+    只在 ``purpose=rewrite`` 时生效；语义上等价于"模型返回了合法建议"，但仍要经过
+    调用方的保护项校验，不能被当成真实模型能力。
+    """
+    if request.purpose != "rewrite":
+        return None
+    for message in reversed(request.messages):
+        if message.role != "user":
+            continue
+        start = message.content.find("[")
+        if start < 0:
+            continue
+        try:
+            parsed = json.loads(message.content[start:])
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(parsed, list):
+            continue
+        suggestions: list[dict[str, Any]] = []
+        for item in parsed[:5]:
+            if not isinstance(item, dict):
+                continue
+            paragraph_id = item.get("id")
+            text = item.get("text")
+            if not isinstance(paragraph_id, str) or not isinstance(text, str):
+                continue
+            if not paragraph_id.strip() or not text.strip():
+                continue
+            suggestions.append(
+                {
+                    "paragraph_id": paragraph_id,
+                    "suggested": text.strip() + "（模拟润色）",
+                    "reason": "离线 mock 只追加占位文本，用来演示完整流程",
+                    "risk": "low",
+                }
+            )
+        if suggestions:
+            return {"suggestions": suggestions}
+    return None
+
+
 def build_placeholder(schema: dict[str, Any]) -> Any:
     """按 JSON Schema 递归造一个满足 required 的占位值。"""
     enum = schema.get("enum")
@@ -91,7 +134,7 @@ class MockProvider:
                 data = (
                     self._payload
                     if self._payload is not None
-                    else build_placeholder(request.response_schema)
+                    else (_rewrite_payload(request) or build_placeholder(request.response_schema))
                 )
                 text = json.dumps(data, ensure_ascii=False)
         else:

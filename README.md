@@ -15,6 +15,7 @@
 > 润色步骤通过创建任务时的 `content_review=true` 显式开启，且必须先确认发送范围才会调用模型。
 > 应用建议与导出都只读原稿、只写新的 Artifact；应用还支持 draft → confirm → apply 计划门禁。
 > 核心链路只依赖 Python 包；LibreOffice / OCR 都是可选增强，跨页与页码先用纯 Python 版式估算。
+> Web 端已有**最小工作台闭环**：上传 → 确认 → 审计/关系 → 润色决策/应用 → 导出 ZIP。
 > 页面渲染在没装 LibreOffice 的机器上会明确报不可用。
 
 ## 快速开始（Windows）
@@ -35,7 +36,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke.ps1
 
 - 装了 PowerShell 7 可以把 `powershell -NoProfile -ExecutionPolicy Bypass` 换成 `pwsh`。
 - 装了 `make` 的机器可以用 `make bootstrap` / `make dev` / `make test` / `make smoke`，等价转发。
-- 打开 <http://127.0.0.1:8000/docs> 直接在 Swagger 里点完整流程；<http://127.0.0.1:3000> 是能力面板。
+- 打开 <http://127.0.0.1:8000/docs> 直接在 Swagger 里点完整流程；<http://127.0.0.1:3000> 是最小工作台。
+
+## 最小前端工作台
+
+`apps/web` 现在是可操作的单页工作台（客户端组件，调用同一套 REST API）：
+
+- 创建任务（可选 `content_review`）、上传模板/论文；
+- 处理确认卡片（批准/拒绝）、推进/暂停任务、查看步骤与事件；
+- 读取审计报告、图表/引用关系；
+- 生成润色建议、看逐段 diff、逐条接受/拒绝、应用已接受建议；
+- 导出 ZIP 并直接下载（含派生 DOCX 与审计记录）。
+
+启动：`scripts/dev.ps1` 会同时起 API(8000) 与 Web(3000)；单独启动 Web 用 `pnpm dev`。
+浏览器侧 API 地址由 `NEXT_PUBLIC_TSW_API_BASE_URL` 控制（默认 `http://127.0.0.1:8000`），
+后端 CORS 默认允许 `localhost:3000` / `127.0.0.1:3000`。
+
+默认 `mock` provider 现在会在 `purpose=rewrite` 时按 prompt 里的段落追加"（模拟润色）"，
+因此不配置任何 Key 也能把"生成建议 → 接受 → 应用 → 导出"整条链路走完；它仍然只是占位文本，
+会经过同一套保护项校验。
 
 ## 外部依赖策略
 
@@ -553,7 +572,7 @@ manifest.json         每个文件的 sha256/大小、规则包版本、审计 c
 | 工具注册表 | `apps/api/app/tools/` | JSON Schema 校验、ToolResult 契约、幂等调用、内置 mock 工具 |
 | 模型调用审计 | `apps/api/app/persistence/model_calls.py` | `model_calls` 表：只存哈希与长度，不存正文/Key |
 | 契约 | `packages/contracts/schemas/` | 健康报告、事件信封、工具结果、DocumentIR 四份 JSON Schema |
-| 前端空状态页 | `apps/web/app/page.tsx` | 服务端读取健康报告；读不到就显示"未连接"，不编造状态 |
+| 最小工作台 | `apps/web/app/page.tsx` + `lib/workbench.ts` | 创建/上传/确认/审计/关系/建议 diff/应用/导出 ZIP；客户端调 API |
 | worker 入口 | `workers/main.py` | 探测队列后端；当前任务同步执行，**不假装**有消费者 |
 | 脚本 | `scripts/*.ps1` | PowerShell 5.1 兼容，UTF-8 with BOM |
 
@@ -615,9 +634,10 @@ docker compose up --build
 **没有实际起过容器**。容器镜像不含 LibreOffice，因此容器里的健康报告同样是 `libreoffice: unavailable`。
 在没有 Docker 的机器上，`.ps1` 脚本 + SQLite + mock provider 是完全离线可用的路径。
 
-## 已知限制（0.1/0.2 阶段）
+## 已知限制
 
-- **没有前端对话界面**：目前只能用 Swagger (`/docs`) 或 HTTP 客户端驱动；确认卡片与时间线 UI 尚未开始。
+- **前端是最小闭环，不是完整产品**：只有单页工作台，没有登录/多用户/项目列表、没有实时 SSE
+  推送（靠手动刷新）、没有页面截图预览与移动端精修；确认卡片和 diff 已可用，但离成品 UI 还有距离。
 - **IR 存在 JSON 列里**：几百页论文的 IR 会明显膨胀 SQLite；文件型 IR 存储随对象存储适配器一起改。
 - **DOCX 读不到文本框/域/浮动锚点**：python-docx 只覆盖主文档流；这些要靠直接读 OOXML，属于后续单元。
 - **PDF 只做结构**：不识别表格结构、公式语义，扫描页只给警告不做 OCR（MinerU 适配器在后续接入）。
@@ -672,8 +692,10 @@ docker compose up --build
 
 U-007 的验收面（分类 precision/recall、保护项 diff、模型故障可恢复、审计记录完整、
 关系检查与发送范围确认进入步骤流、接受后只写派生副本、应用计划门禁、导出可打包、
-导出确认节点、跨页估算）现在都有自动化证据，且核心链路不依赖 LibreOffice/OCR。剩余都是可选增强：
+导出确认节点、跨页估算、最小前端闭环）现在都有自动化证据或可运行页面，
+且核心链路不依赖 LibreOffice/OCR。剩余都是增强：
 
-1. **扩充评测语料**：长表/跨页样例、扫描 PDF、需要 OCR 的图片公式，避免 5 份 DOCX 的指标过于乐观；
-2. **可选 OCR 适配器**：扫描页目前只标 `needs_review`，接入 OCR 后应保留证据与人工复核；
-3. **可选真实渲染**：在装有 LibreOffice 的环境补跑页面截图；不可用时导出仍可完成。
+1. **前端体验**：接入 SSE 实时进度、任务列表/登录、导出包内页面预览与移动端适配；
+2. **扩充评测语料**：长表/跨页样例、扫描 PDF、需要 OCR 的图片公式，避免 5 份 DOCX 的指标过于乐观；
+3. **可选 OCR 适配器**：扫描页目前只标 `needs_review`，接入 OCR 后应保留证据与人工复核；
+4. **可选真实渲染 / 异步队列**：LibreOffice 截图与长任务后台执行都不影响当前同步闭环。

@@ -237,3 +237,50 @@ def test_default_task_does_not_get_rewrite_steps(agent_client: TestClient, tmp_p
     kinds = [step["kind"] for step in detail["steps"]]
     assert kinds == ["plan", "inspect", "rules", "audit", "relations", "summarize"]
     assert detail["task"]["content_review"] is False
+
+
+def test_default_mock_runs_the_whole_loop_to_export(
+    agent_client: TestClient, tmp_path: Path
+) -> None:
+    """不注入任何 payload：默认 mock 也能产出合法建议，走通 apply 与导出。"""
+    task_id = _prepare(agent_client, tmp_path, content_review=True)
+
+    kinds: list[str] = []
+    for _ in range(12):
+        body = agent_client.get(f"/api/v1/tasks/{task_id}").json()
+        pending = body["pending_confirmation"]
+        if pending is None:
+            break
+        kinds.append(pending["kind"])
+        response = agent_client.post(
+            f"/api/v1/tasks/{task_id}/confirmations/{pending['id']}",
+            json={"decision": "approved"},
+        )
+        assert response.status_code == 200, response.text
+    else:  # pragma: no cover - 正常流程不应走到这里
+        raise AssertionError("确认节点过多")
+
+    assert {"rewrite_scope", "suggestion_review"} <= set(kinds)
+    final = agent_client.get(f"/api/v1/tasks/{task_id}").json()
+    assert final["task"]["status"] == "completed"
+
+    listed = agent_client.get(f"/api/v1/tasks/{task_id}/suggestions").json()
+    assert listed["suggestions"], "默认 mock 应生成建议"
+    suggestion = next(item for item in listed["suggestions"] if item["status"] == "pending")
+    assert "（模拟润色）" in suggestion["suggested"]
+    accepted = agent_client.post(
+        f"/api/v1/suggestions/{suggestion['id']}/decision",
+        json={"decision": "accepted"},
+    )
+    assert accepted.status_code == 200
+
+    applied = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["artifact"]["kind"] == "rewritten_docx"
+
+    exported = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports",
+        json={"acknowledged_risks": True},
+    )
+    assert exported.status_code == 201, exported.text
+    assert exported.json()["artifact"]["kind"] == "export_bundle"
