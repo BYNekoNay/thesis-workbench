@@ -312,6 +312,30 @@ def build_long_table_thesis(path: Path) -> Path:
     return path
 
 
+def build_caption_split_thesis(path: Path) -> Path:
+    """版式估算样例：题注留在页尾，表格被整体推到下一页。
+
+    表前约 206.7mm（可用 247mm）→ 题注稳定在第 1 页；
+    12 行表约 96mm 装不下剩余空间 → 整表换页到第 2 页，稳定触发 caption_cross_page；
+    96 / 247 ≈ 0.39 远低于跨页阈值，不会混进 table_cross_page。
+    """
+    document = Document()
+    _configure_styles(document)
+    _apply_margins(document, _GOOD_MARGINS)
+
+    document.add_heading("第一章 绪论", level=1)
+    for index in range(1, 25):
+        document.add_paragraph(f"第{index}段：参数对照说明见下表，正文不参与分页校验。")
+    document.add_paragraph("表 1-1 参数对照表")
+    table = document.add_table(rows=12, cols=2)
+    for row_index in range(12):
+        table.cell(row_index, 0).text = f"参数 {row_index + 1}"
+        table.cell(row_index, 1).text = "取值说明"
+
+    document.save(str(path))
+    return path
+
+
 def build_long_paragraph_thesis(path: Path) -> Path:
     """版式估算样例：30 个长正文段落，估算页数应大于 1。"""
     document = Document()

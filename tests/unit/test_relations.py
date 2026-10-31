@@ -4,9 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from document_ir.relations import build_relations, parse_caption
 from docx_engine import parse_docx
-from tests.fixtures.docx_files import build_complex_thesis
+from tests.fixtures.docx_files import (
+    build_caption_split_thesis,
+    build_complex_thesis,
+    build_good_thesis,
+    build_image_equation_thesis,
+    build_long_table_thesis,
+)
 
 
 def _ir(path: Path):
@@ -91,15 +99,11 @@ def test_issues_are_located_and_reproducible(tmp_path: Path) -> None:
 
 
 def test_clean_document_has_no_relation_issues(tmp_path: Path) -> None:
-    from tests.fixtures.docx_files import build_good_thesis
-
     report = build_relations(_ir(build_good_thesis(tmp_path / "good.docx")))
     assert all(issue.code != "duplicate_number" for issue in report.issues)
 
 
 def test_image_formula_is_flagged_for_manual_review(tmp_path: Path) -> None:
-    from tests.fixtures.docx_files import build_image_equation_thesis
-
     report = build_relations(_ir(build_image_equation_thesis(tmp_path / "image.docx")))
 
     equations = [item for item in report.objects if item.kind == "equation"]
@@ -117,20 +121,50 @@ def test_image_formula_is_flagged_for_manual_review(tmp_path: Path) -> None:
 
 
 def test_long_table_is_a_cross_page_candidate(tmp_path: Path) -> None:
-    from tests.fixtures.docx_files import build_long_table_thesis
-
     report = build_relations(_ir(build_long_table_thesis(tmp_path / "long-table.docx")))
 
     issue = next(item for item in report.issues if item.code == "table_cross_page")
     assert issue.severity == "P2"
     assert issue.details["estimated"] is True
     assert issue.details["needs_review"] is True
-    assert issue.details["height_mm"] >= issue.details["usable_height_mm"] * 0.8
+    # 这张 30 行表本身不足一页（240 < 247），报警完全来自占页比阈值。
+    # 这里不复述 height >= usable * RATIO —— 那是把实现抄进测试，常量改成任何值都不会红；
+    # 阈值若被调到 >= 0.9717，上面的 next() 会直接失败；数值口径由 test_layout.py 看住。
+    assert issue.details["height_mm"] < issue.details["usable_height_mm"]
     assert report.counts["cross_page_candidates"] >= 1
 
 
 def test_normal_table_is_not_flagged_as_cross_page(tmp_path: Path) -> None:
-    from tests.fixtures.docx_files import build_good_thesis
-
     report = build_relations(_ir(build_good_thesis(tmp_path / "good.docx")))
     assert all(item.code != "table_cross_page" for item in report.issues)
+
+
+def test_caption_split_from_table_is_flagged(tmp_path: Path) -> None:
+    report = build_relations(_ir(build_caption_split_thesis(tmp_path / "caption-split.docx")))
+
+    issue = next(item for item in report.issues if item.code == "caption_cross_page")
+    assert issue.severity == "P2"
+    assert issue.details["needs_review"] is True
+    assert issue.details["caption_page"] == 1
+    assert issue.details["object_page"] == 2
+    assert issue.locator.startswith("docx:body/p[")
+    # 隔离性：该表远低于跨页阈值，本用例不应混进 table_cross_page。
+    assert [item.code for item in report.issues if item.code == "table_cross_page"] == []
+    assert report.counts["cross_page_candidates"] == 1
+
+
+def test_cross_page_ratio_is_consumed_in_the_right_direction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ratio 越小越容易判跨页：确认这条语义确实被判定分支消费。
+
+    relations.py 用的是 ``from document_ir.layout import CROSS_PAGE_TABLE_RATIO``，
+    名字已绑定在 document_ir.relations 命名空间上，所以 patch 必须打在这里。
+    """
+    ir = _ir(build_long_table_thesis(tmp_path / "long-table.docx"))
+
+    monkeypatch.setattr("document_ir.relations.CROSS_PAGE_TABLE_RATIO", 0.99)
+    assert not [item for item in build_relations(ir).issues if item.code == "table_cross_page"]
+
+    monkeypatch.setattr("document_ir.relations.CROSS_PAGE_TABLE_RATIO", 0.5)
+    assert [item for item in build_relations(ir).issues if item.code == "table_cross_page"]
