@@ -24,10 +24,12 @@ from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
+from app.agent.suggestion_flow import DEFAULT_MAX_PARAGRAPHS, generate_suggestions
 from app.persistence.artifacts import load_task_ir
 from app.persistence.store import TaskStore
 from document_ir import DocumentIR
 from document_ir.relations import build_relations
+from model_gateway.errors import ModelGatewayError
 from rule_engine import RulePack, Severity, audit_document
 
 Access = Literal["read", "external", "write"]
@@ -43,6 +45,9 @@ class AgentToolContext:
     session: Session
     store: TaskStore
     task_id: str
+    # 只有 external/write 类工具会用到；只读工具不需要，测试里也可以不传。
+    gateway: Any = None
+    registry: Any = None
 
     def ir(self) -> DocumentIR:
         return load_task_ir(self.session, self.task_id)
@@ -244,8 +249,61 @@ def _paragraphs(ctx: AgentToolContext, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _propose_rewrites(ctx: AgentToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    """生成润色建议。会真实调用外部模型，因此 access=external。
+
+    编排层在未获授权时**不会执行到这里**；能走到这里就说明人已经批准了本次发送。
+    参数里刻意没有"发给谁""是否授权"——模型无权决定这些。
+    """
+    if ctx.gateway is None or ctx.registry is None:
+        return _error("model_unavailable", "本轮没有可用的模型网关，无法生成润色建议")
+
+    try:
+        ir = ctx.ir()
+    except Exception as exc:
+        return _error("document_not_ready", str(exc))
+
+    limit = int(args.get("max_paragraphs") or DEFAULT_MAX_PARAGRAPHS)
+    limit = max(1, min(limit, DEFAULT_MAX_PARAGRAPHS * 2))
+
+    try:
+        batch = generate_suggestions(
+            gateway=ctx.gateway,
+            registry=ctx.registry,
+            store=ctx.store,
+            task_id=ctx.task_id,
+            ir=ir,
+            max_paragraphs=limit,
+        )
+    except ModelGatewayError as exc:
+        return _error("model_failed", exc.message)
+
+    return {
+        "generated": len(batch.saved),
+        "pending": batch.pending,
+        "sending_scope": {
+            "destination": batch.scope.destination,
+            "external": batch.scope.external,
+            "paragraph_count": len(batch.slices),
+            "prompt_chars": batch.scope.prompt_chars,
+        },
+        "suggestions": [
+            {
+                "id": row.id,
+                "paragraph_node_id": row.paragraph_node_id,
+                "original": _clip(row.original),
+                "suggested": _clip(row.suggested),
+                "reason": row.reason,
+                "risk": row.risk,
+                "status": row.status,
+            }
+            for row in batch.saved[:MAX_LISTED]
+        ],
+        "note": "建议已落库但仍需用户逐条接受；本工具不改动原稿。",
+    }
+
+
 def build_agent_tools() -> tuple[AgentToolSpec, ...]:
-    """对话可用的一期工具集。全部是只读。"""
     return (
         AgentToolSpec(
             name="get_document_overview",
@@ -308,6 +366,24 @@ def build_agent_tools() -> tuple[AgentToolSpec, ...]:
             ),
             access="read",
             handler=_paragraphs,
+        ),
+        AgentToolSpec(
+            name="propose_rewrites",
+            description=(
+                "为正文段落生成学术表达润色建议。"
+                "该工具会把选中段落发送到外部模型，因此必须先获得用户授权；"
+                "生成的只是建议，不会修改原稿，需要用户逐条接受。"
+            ),
+            parameters=_object(
+                {
+                    "max_paragraphs": {
+                        "type": "integer",
+                        "description": "最多处理多少段，默认 5，上限 10",
+                    }
+                }
+            ),
+            access="external",
+            handler=_propose_rewrites,
         ),
     )
 

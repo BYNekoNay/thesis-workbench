@@ -114,6 +114,9 @@ class ConfirmationRow(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
     decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 授权单被"用掉"的时刻。单独一列而不是塞进 result：JSON 列把 None 存成
+    # 字符串 'null'，`result IS NULL` 永远匹配不到，条件更新会静默失效。
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 Index("ix_confirmations_task_status", ConfirmationRow.task_id, ConfirmationRow.status)

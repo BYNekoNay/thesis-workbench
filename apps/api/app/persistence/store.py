@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -258,6 +258,23 @@ class TaskStore:
             .limit(limit)
         )
         return list(self.session.execute(statement).scalars())
+
+    def consume_confirmation(self, confirmation_id: str, *, marker: dict[str, Any]) -> bool:
+        """把确认单标记为"已用掉"。
+
+        条件更新（``consumed_at IS NULL``）保证同一张单只能被消费一次：
+        并发或重放时第二个调用拿到 rowcount=0，调用方应据此拒绝。
+        """
+        execution = self.session.execute(
+            update(ConfirmationRow)
+            .where(
+                ConfirmationRow.id == confirmation_id,
+                ConfirmationRow.consumed_at.is_(None),
+            )
+            .values(consumed_at=utcnow(), result=marker)
+        )
+        # DML 的 CursorResult 有 rowcount，但类型标注给的是 Result，取不到这个属性。
+        return bool(getattr(execution, "rowcount", 0))
 
     # ---------------------------------------------------------------- 对话
 

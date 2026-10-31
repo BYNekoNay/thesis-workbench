@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.agent.agent_tools import AgentToolSpec
 from model_gateway.gateway import ModelGateway
 from model_gateway.providers.mock import MockProvider
 from model_gateway.types import ToolCall
@@ -91,3 +93,127 @@ def test_tool_calls_are_traced_even_when_the_tool_fails(agent_client: TestClient
     listed = agent_client.get(f"/api/v1/tasks/{task_id}/messages").json()
     reply = next(item for item in listed["messages"] if item["role"] == "assistant")
     assert reply["tool_traces"][0]["name"] == "get_document_overview"
+
+
+class _ExternalProbe:
+    """假的外部工具：验证"中断-授权-恢复"机制本身，不必真调模型。"""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def tools(self) -> dict[str, AgentToolSpec]:
+        spec = AgentToolSpec(
+            name="propose_rewrites",
+            description="测试用外部工具",
+            parameters={
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": False,
+            },
+            access="external",
+            handler=self._handle,
+        )
+        return {spec.name: spec}
+
+    def _handle(self, _ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(args)
+        return {"generated": 1, "note": "已生成建议"}
+
+
+def _stop_at_external(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> tuple[_ExternalProbe, str, dict[str, Any]]:
+    probe = _ExternalProbe()
+    monkeypatch.setattr("app.api.conversations.build_agent_tool_map", probe.tools)
+    _script(
+        client,
+        [[ToolCall(id="c1", name="propose_rewrites", arguments={"max_paragraphs": 2})]],
+    )
+    task_id = _task(client)
+    return probe, task_id, _send(client, task_id, "帮我润色一下")
+
+
+def test_external_tool_stops_and_raises_a_confirmation(
+    agent_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe, task_id, body = _stop_at_external(agent_client, monkeypatch)
+
+    assert body["stopped_reason"] == "needs_confirmation"
+    assert body["pending_tool"] == "propose_rewrites"
+    assert body["pending_confirmation_id"]
+    assert probe.calls == [], "未授权时绝不能真的执行工具"
+
+    detail = agent_client.get(f"/api/v1/tasks/{task_id}").json()
+    confirmation = next(
+        item for item in detail["confirmations"] if item["id"] == body["pending_confirmation_id"]
+    )
+    assert confirmation["kind"] == "agent_external_call"
+    assert confirmation["status"] == "pending"
+
+
+def test_resume_requires_an_approved_confirmation(
+    agent_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe, task_id, body = _stop_at_external(agent_client, monkeypatch)
+
+    response = agent_client.post(
+        f"/api/v1/tasks/{task_id}/messages/{body['reply']['id']}/resume",
+        json={"confirmation_id": body["pending_confirmation_id"]},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "confirmation_not_approved"
+    assert probe.calls == []
+
+
+def test_resume_runs_the_authorized_call_exactly_once(
+    agent_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe, task_id, body = _stop_at_external(agent_client, monkeypatch)
+    confirmation_id = body["pending_confirmation_id"]
+    message_id = body["reply"]["id"]
+
+    approved = agent_client.post(
+        f"/api/v1/tasks/{task_id}/confirmations/{confirmation_id}",
+        json={"decision": "approved"},
+    )
+    assert approved.status_code == 200, approved.text
+
+    resumed = agent_client.post(
+        f"/api/v1/tasks/{task_id}/messages/{message_id}/resume",
+        json={"confirmation_id": confirmation_id},
+    )
+
+    assert resumed.status_code == 200, resumed.text
+    assert probe.calls == [{"max_paragraphs": 2}], "参数必须来自确认单，而不是请求体"
+    assert resumed.json()["reply"]["content"]
+    assert resumed.json()["stopped_reason"] == "answered"
+
+    replay = agent_client.post(
+        f"/api/v1/tasks/{task_id}/messages/{message_id}/resume",
+        json={"confirmation_id": confirmation_id},
+    )
+    assert replay.status_code == 409
+    assert replay.json()["error"]["code"] == "confirmation_already_consumed"
+    assert len(probe.calls) == 1, "同一张确认单不能被用第二次"
+
+
+def test_resume_rejects_a_confirmation_from_another_message(
+    agent_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe, task_id, body = _stop_at_external(agent_client, monkeypatch)
+    confirmation_id = body["pending_confirmation_id"]
+    agent_client.post(
+        f"/api/v1/tasks/{task_id}/confirmations/{confirmation_id}",
+        json={"decision": "approved"},
+    )
+
+    response = agent_client.post(
+        f"/api/v1/tasks/{task_id}/messages/msg_wrong/resume",
+        json={"confirmation_id": confirmation_id},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "confirmation_message_mismatch"
+    assert probe.calls == []
