@@ -66,7 +66,8 @@
         "parser": {"type": "string", "minLength": 1},
         "parser_version": {"type": "string", "minLength": 1},
         "parsed_at": {"type": "string", "format": "date-time"},
-        "page_count": {"type": ["integer", "null"], "minimum": 0}
+        "page_count": {"type": ["integer", "null"], "minimum": 0},
+        "has_toc": {"type": ["boolean", "null"]}
       }
     },
     "section": {
@@ -88,7 +89,12 @@
         "page_height_mm": {"type": ["number", "null"]},
         "margins_mm": {"type": "object"},
         "header_text": {"type": ["string", "null"]},
-        "footer_text": {"type": ["string", "null"]}
+        "footer_text": {"type": ["string", "null"]},
+        "start_type": {"type": ["string", "null"]},
+        "header_distance_mm": {"type": ["number", "null"]},
+        "footer_distance_mm": {"type": ["number", "null"]},
+        "has_page_number": {"type": ["boolean", "null"]},
+        "page_number_format": {"type": ["string", "null"]}
       }
     },
     "locator": {

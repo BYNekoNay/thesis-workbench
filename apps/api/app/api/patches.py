@@ -19,12 +19,14 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from app.agent.guards import PATCH_PLAN_APPROVAL, require_approval
+from app.agent.layout_plan import build_layout_operations
 from app.api.tasks import ArtifactOut, SessionDep, artifact_out
 from app.core.errors import ApiError
 from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.domain.errors import ConflictError, NotFoundError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.models.agent import ArtifactRow, PatchPlanRow
+from app.persistence.artifacts import load_task_ir
 from app.persistence.store import TaskStore, new_id, utcnow
 from docx_engine import parse_docx
 from docx_engine.patches import PatchError, PatchOperation, apply_patch
@@ -32,13 +34,6 @@ from render_engine import RenderUnavailable, render_docx
 from rule_engine import AuditReport, RulePack, audit_document
 
 router = APIRouter(prefix="/api/v1", tags=["patches"])
-
-FIXABLE_PREFIXES = (
-    "page.margins.",
-    "styles.body.size_pt",
-    "styles.body.font_cn",
-    "styles.heading_1.size_pt",
-)
 
 
 class PatchPlanOut(BaseModel):
@@ -122,77 +117,18 @@ def _context(session, task_id: str) -> tuple[Any, ArtifactRow, dict[str, Any], R
     )
     if thesis is None:
         raise ConflictError("没有可修复的论文原稿", code="no_thesis_artifact")
-    audit_row = _artifact_by_name(store, task_id, "audit.json")
-    if audit_row is None or audit_row.content.get("skipped"):
-        raise ConflictError("还没有可用的审计报告", code="audit_missing")
     pack_row = store.current_rule_pack(task_id)
     if pack_row is None or pack_row.status != "confirmed":
         raise ConflictError("规则包尚未确认", code="rule_pack_not_confirmed")
-    return task, thesis, audit_row.content, RulePack.from_dict(pack_row.content)
+    pack = RulePack.from_dict(pack_row.content)
 
-
-def _build_operations(
-    findings: list[dict[str, Any]], selected: set[str]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    ops: dict[tuple[str, str], dict[str, Any]] = {}
-    skipped: list[dict[str, Any]] = []
-    for finding in findings:
-        path = finding["rule_path"]
-        if not finding.get("fixable") or not path.startswith(FIXABLE_PREFIXES):
-            skipped.append(
-                {
-                    "rule_path": path,
-                    "locator": finding.get("locator"),
-                    "message": finding.get("message"),
-                    "reason": "该问题不支持自动修复，需要人工处理",
-                }
-            )
-            continue
-        if selected and path not in selected:
-            skipped.append(
-                {
-                    "rule_path": path,
-                    "locator": finding.get("locator"),
-                    "message": finding.get("message"),
-                    "reason": "未在本计划中选择",
-                }
-            )
-            continue
-
-        locator = str(finding["locator"])
-        if path.startswith("page.margins."):
-            side = path.removeprefix("page.margins.").removesuffix("_mm")
-            key = ("set_margins", locator)
-            existing = ops.get(key)
-            value = dict(existing["new_value"]) if existing else {}
-            value[side] = finding["expected"]
-            ops[key] = {
-                "op": "set_margins",
-                "target_locator": locator,
-                "old_value": existing["old_value"] if existing else {},
-                "new_value": value,
-                "rule_id": path,
-                "confidence": 1.0,
-            }
-            continue
-
-        spec = (
-            {"size_pt": finding["expected"]}
-            if path.endswith("size_pt")
-            else {"font_cn": finding["expected"]}
-        )
-        key = ("set_run_font", locator)
-        existing = ops.get(key)
-        merged = {**(existing["new_value"] if existing else {}), **spec}
-        ops[key] = {
-            "op": "set_run_font",
-            "target_locator": locator,
-            "old_value": existing["old_value"] if existing else finding.get("current"),
-            "new_value": merged,
-            "rule_id": existing["rule_id"] if existing else path,
-            "confidence": 1.0,
-        }
-    return list(ops.values()), skipped
+    audit_row = _artifact_by_name(store, task_id, "audit.json")
+    if audit_row is not None and not audit_row.content.get("skipped"):
+        audit = audit_row.content
+    else:
+        # 批处理/脚本路径没有步骤流产出的 audit.json：用同一套纯函数现场算。
+        audit = audit_document(load_task_ir(session, task_id), pack).to_dict()
+    return task, thesis, audit, pack
 
 
 @router.post(
@@ -205,7 +141,7 @@ def create_patch_plan(
     task_id: str, payload: CreatePatchPlanIn, session: SessionDep
 ) -> PatchPlanOut:
     task, thesis, audit, _pack = _context(session, task_id)
-    operations, skipped = _build_operations(
+    operations, skipped = build_layout_operations(
         list(audit.get("findings") or []), set(payload.rule_paths)
     )
     if not operations:
@@ -353,10 +289,12 @@ def apply_patch_plan(plan_id: str, request: Request, session: SessionDep) -> App
         media_type=stored.media_type,
         storage_path=stored.relative_path,
         origin="derived",
+        parent_artifact_id=base.id,
         created_at=utcnow(),
     )
     session.add(artifact)
     session.flush()
+    store.set_active_artifact(row.task_id, artifact.id)
     store.mark_patch_plan_applied(
         row.id,
         artifact_id=artifact.id,

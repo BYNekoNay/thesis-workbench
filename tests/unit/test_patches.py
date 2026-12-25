@@ -81,6 +81,111 @@ def test_patch_only_changes_planned_nodes(tmp_path: Path) -> None:
     assert captions, "题注不应被删除"
 
 
+def test_set_paragraph_format_changes_layout_only(tmp_path: Path) -> None:
+    source = build_bad_thesis(tmp_path / "source.docx")
+    target = tmp_path / "formatted.docx"
+    before = hashlib.sha256(source.read_bytes()).hexdigest()
+    operation = PatchOperation(
+        op="set_paragraph_format",
+        target_locator="docx:body/p[1]",
+        old_value={"alignment": "left"},
+        new_value={
+            "alignment": "justify",
+            "space_before_pt": 0,
+            "space_after_pt": 0,
+            "first_line_indent_pt": 24,
+            "keep_with_next": True,
+        },
+        rule_id="styles.body.alignment",
+    )
+
+    apply_patch(source=source, target=target, operations=[operation])
+
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == before, "原稿不能变"
+    patched = _parse(target)
+    node = next(
+        item for item in patched.of_kind(NodeKind.paragraph) if item.locator.uri == "docx:body/p[1]"
+    )
+    typography = node.meta["typography"]
+    assert node.text == "本文研究论文格式规范的自动化检查方法。", "只改段落格式，不改文字"
+    assert typography["alignment"] == "justify"
+    assert typography["space_before_pt"] == pytest.approx(0.0, abs=0.2)
+    assert typography["space_after_pt"] == pytest.approx(0.0, abs=0.2)
+    assert typography["first_line_indent_pt"] == pytest.approx(24.0, abs=0.5)
+    assert typography["keep_with_next"] is True
+
+
+def test_set_paragraph_format_rejects_unknown_alignment(tmp_path: Path) -> None:
+    source = build_bad_thesis(tmp_path / "source.docx")
+    target = tmp_path / "should-not-exist.docx"
+    bad = PatchOperation(
+        op="set_paragraph_format",
+        target_locator="docx:body/p[1]",
+        old_value=None,
+        new_value={"alignment": "diagonal"},
+        rule_id="styles.body.alignment",
+    )
+    with pytest.raises(PatchError) as excinfo:
+        apply_patch(source=source, target=target, operations=[bad])
+    assert excinfo.value.code == "invalid_value"
+    assert not target.exists()
+
+
+def test_table_patch_ops_change_layout_facts(tmp_path: Path) -> None:
+    from tests.fixtures.docx_files import build_long_table_thesis
+
+    source = build_long_table_thesis(tmp_path / "long.docx")
+    target = tmp_path / "table.docx"
+    operations = [
+        PatchOperation(
+            op="set_table_alignment",
+            target_locator="docx:body/tbl[0]",
+            old_value=None,
+            new_value="center",
+            rule_id="tables.alignment",
+        ),
+        PatchOperation(
+            op="set_table_header_repeat",
+            target_locator="docx:body/tbl[0]",
+            old_value=False,
+            new_value=True,
+            rule_id="tables.header_repeat",
+        ),
+        PatchOperation(
+            op="set_table_borders",
+            target_locator="docx:body/tbl[0]",
+            old_value=None,
+            new_value={"style": "three_line"},
+            rule_id="tables.style.three_line",
+        ),
+    ]
+    apply_patch(source=source, target=target, operations=operations)
+
+    patched = _parse(target)
+    table = next(
+        node for node in patched.of_kind(NodeKind.table) if node.locator.uri == "docx:body/tbl[0]"
+    )
+    assert table.meta["alignment"] == "center"
+    assert table.meta["header_repeat"] is True
+    assert table.meta["three_line"] is True
+
+
+def test_table_ops_reject_paragraph_targets(tmp_path: Path) -> None:
+    source = build_bad_thesis(tmp_path / "source.docx")
+    target = tmp_path / "should-not-exist.docx"
+    bad = PatchOperation(
+        op="set_table_alignment",
+        target_locator="docx:body/p[1]",
+        old_value=None,
+        new_value="center",
+        rule_id="tables.alignment",
+    )
+    with pytest.raises(PatchError) as excinfo:
+        apply_patch(source=source, target=target, operations=[bad])
+    assert excinfo.value.code == "invalid_target"
+    assert not target.exists()
+
+
 def test_same_plan_is_byte_identical(tmp_path: Path) -> None:
     source = build_bad_thesis(tmp_path / "source.docx")
     first = apply_patch(source=source, target=tmp_path / "a.docx", operations=[MARGIN_OP])
@@ -180,8 +285,113 @@ def test_empty_plan_and_unsupported_op_are_rejected(tmp_path: Path) -> None:
     assert excinfo.value.code == "empty_plan"
 
     with pytest.raises(PatchError) as excinfo:
-        PatchOperation.from_dict({"op": "delete_paragraph", "target_locator": "docx:body/p[1]"})
+        PatchOperation.from_dict({"op": "insert_paragraph", "target_locator": "docx:body/p[1]"})
     assert excinfo.value.code == "unsupported_operation"
+
+
+def test_delete_paragraphs_from_the_end_keeps_indices_valid(tmp_path: Path) -> None:
+    """删除会让后面的 p[i] 前移，所以必须倒序执行；顺序执行会删错段。"""
+    from docx import Document
+
+    source = tmp_path / "delete.docx"
+    document = Document()
+    for text in ("A", "B", "C", "D"):
+        document.add_paragraph(text)
+    document.save(str(source))
+
+    target = tmp_path / "deleted.docx"
+    outcome = apply_patch(
+        source=source,
+        target=target,
+        operations=[
+            PatchOperation(
+                op="delete_paragraph",
+                target_locator="docx:body/p[3]",
+                old_value="D",
+                new_value=None,
+                rule_id="edit:d",
+            ),
+            PatchOperation(
+                op="delete_paragraph",
+                target_locator="docx:body/p[1]",
+                old_value="B",
+                new_value=None,
+                rule_id="edit:b",
+            ),
+        ],
+    )
+
+    assert len(outcome.changes) == 2
+    remaining = [paragraph.text for paragraph in Document(str(target)).paragraphs]
+    assert remaining == ["A", "C"]
+
+
+def test_rewrite_textbox_caption_changes_shape_text(tmp_path: Path) -> None:
+    """图题注放在浮动文本框时，正文段落文字为空，必须改写文本框里的文字。"""
+    import zipfile
+
+    from docx import Document
+
+    from tests.fixtures.docx_files import add_textbox_caption
+
+    source = tmp_path / "textbox.docx"
+    document = Document()
+    document.add_heading("4 系统设计", level=1)
+    add_textbox_caption(document, "图3.5实体联系图")
+    document.save(str(source))
+
+    target = tmp_path / "textbox-fixed.docx"
+    outcome = apply_patch(
+        source=source,
+        target=target,
+        operations=[
+            PatchOperation(
+                op="rewrite_textbox",
+                target_locator="docx:body/p[1]",
+                old_value="图3.5实体联系图",
+                new_value="图4.1实体联系图",
+                rule_id="edit:tb1",
+            )
+        ],
+    )
+
+    assert outcome.changes[0]["new"] == "图4.1实体联系图"
+    xml = zipfile.ZipFile(target).read("word/document.xml").decode("utf8")
+    assert "图4.1实体联系图" in xml
+    assert "图3.5实体联系图" not in xml
+
+    patched = _parse(target)
+    node = next(item for item in patched.nodes if item.locator.uri == "docx:body/p[1]")
+    assert node.meta["textbox_captions"] == ["图4.1实体联系图"]
+
+
+def test_rewrite_textbox_fails_when_caption_moved(tmp_path: Path) -> None:
+    from docx import Document
+
+    from tests.fixtures.docx_files import add_textbox_caption
+
+    source = tmp_path / "textbox.docx"
+    document = Document()
+    add_textbox_caption(document, "图3.5实体联系图")
+    document.save(str(source))
+
+    target = tmp_path / "should-not-exist.docx"
+    with pytest.raises(PatchError) as excinfo:
+        apply_patch(
+            source=source,
+            target=target,
+            operations=[
+                PatchOperation(
+                    op="rewrite_textbox",
+                    target_locator="docx:body/p[0]",
+                    old_value="图9.9不存在",
+                    new_value="图4.1实体联系图",
+                    rule_id="edit:tb1",
+                )
+            ],
+        )
+    assert excinfo.value.code == "textbox_caption_missing"
+    assert not target.exists()
 
 
 def test_render_reports_unavailable_without_libreoffice(tmp_path: Path) -> None:

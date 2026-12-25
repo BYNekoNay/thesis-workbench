@@ -1,0 +1,160 @@
+{
+  "school": "攀枝花学院",
+  "source_file": "攀枝花学院（论文）内容及格式规范化要求.doc",
+  "note": "条目来自学校规范文件转换后的正文，逐条保留原文引文；文件里没有明确写出的项不建规则。标 needs_review 的是示例/“尽量”类软要求，不参与自动判定。",
+  "rules": [
+    {
+      "path": "styles.body.size_pt",
+      "value": 12.0,
+      "quote": "小四号宋体，20磅行距"
+    },
+    {
+      "path": "styles.body.font_cn",
+      "value": "宋体",
+      "quote": "小四号宋体，20磅行距"
+    },
+    {
+      "path": "styles.body.line_spacing_pt",
+      "value": 20.0,
+      "quote": "小四号宋体，20磅行距"
+    },
+    {
+      "path": "abstract.zh.size_pt",
+      "value": 12.0,
+      "quote": "小四号宋体，20磅行距, 要求300字左右"
+    },
+    {
+      "path": "abstract.zh.font_cn",
+      "value": "宋体",
+      "quote": "小四号宋体，20磅行距, 要求300字左右"
+    },
+    {
+      "path": "abstract.zh.line_spacing_pt",
+      "value": 20.0,
+      "quote": "小四号宋体，20磅行距, 要求300字左右"
+    },
+    {
+      "path": "keywords.zh.size_pt",
+      "value": 12.0,
+      "quote": "关键词  ＸＸＸＸ，ＸＸＸＸ，ＸＸＸＸＸ，ＸＸＸＸＸ（3-5个,逗号分隔,小四号宋体）"
+    },
+    {
+      "path": "keywords.zh.font_cn",
+      "value": "宋体",
+      "quote": "关键词  ＸＸＸＸ，ＸＸＸＸ，ＸＸＸＸＸ，ＸＸＸＸＸ（3-5个,逗号分隔,小四号宋体）"
+    },
+    {
+      "path": "keywords.zh.count_min",
+      "value": 3,
+      "quote": "关键词  ＸＸＸＸ，ＸＸＸＸ，ＸＸＸＸＸ，ＸＸＸＸＸ（3-5个,逗号分隔,小四号宋体）"
+    },
+    {
+      "path": "keywords.zh.count_max",
+      "value": 5,
+      "quote": "关键词  ＸＸＸＸ，ＸＸＸＸ，ＸＸＸＸＸ，ＸＸＸＸＸ（3-5个,逗号分隔,小四号宋体）"
+    },
+    {
+      "path": "keywords.zh.separator",
+      "value": "，",
+      "quote": "关键词  ＸＸＸＸ，ＸＸＸＸ，ＸＸＸＸＸ，ＸＸＸＸＸ（3-5个,逗号分隔,小四号宋体）"
+    },
+    {
+      "path": "abstract.en.size_pt",
+      "value": 12.0,
+      "quote": "12号新罗马体，20磅行距"
+    },
+    {
+      "path": "abstract.en.font_en",
+      "value": "Times New Roman",
+      "quote": "12号新罗马体，20磅行距"
+    },
+    {
+      "path": "abstract.en.line_spacing_pt",
+      "value": 20.0,
+      "quote": "12号新罗马体，20磅行距"
+    },
+    {
+      "path": "keywords.en.size_pt",
+      "value": 12.0,
+      "quote": "Keywords  XXXXXXX，XXXXXX，XXXXXX，XXXXXXX（12号新罗马体）"
+    },
+    {
+      "path": "keywords.en.font_en",
+      "value": "Times New Roman",
+      "quote": "Keywords  XXXXXXX，XXXXXX，XXXXXX，XXXXXXX（12号新罗马体）"
+    },
+    {
+      "path": "references.entry.size_pt",
+      "value": 10.5,
+      "quote": "袁庆龙，候文义．Ni-P合金镀层组织形貌及显微硬度研究［Ｊ］．太原理工大学学报，2001，32(1)：51-53 ．（宋体五号，行距固定值20磅）"
+    },
+    {
+      "path": "references.entry.font_cn",
+      "value": "宋体",
+      "quote": "袁庆龙，候文义．Ni-P合金镀层组织形貌及显微硬度研究［Ｊ］．太原理工大学学报，2001，32(1)：51-53 ．（宋体五号，行距固定值20磅）"
+    },
+    {
+      "path": "references.entry.line_spacing_pt",
+      "value": 20.0,
+      "quote": "袁庆龙，候文义．Ni-P合金镀层组织形貌及显微硬度研究［Ｊ］．太原理工大学学报，2001，32(1)：51-53 ．（宋体五号，行距固定值20磅）"
+    },
+    {
+      "path": "references.entry.type_markers",
+      "value": ["[J]", "[M]", "[C]", "[D]", "[R]", "[P]", "[S]", "[N]", "[EB/OL]"],
+      "status": "needs_review",
+      "quote": "参考文献示例包含［J］［M］［C］［D］［R］［P］［S］［N］［EB/OL］等类型标识；规范未逐条说明是否强制，先登记待确认"
+    },
+    {
+      "path": "styles.heading_2.size_pt",
+      "value": 15.0,
+      "quote": "1.1研究背景（小三号黑体）"
+    },
+    {
+      "path": "styles.heading_2.font_cn",
+      "value": "黑体",
+      "quote": "1.1研究背景（小三号黑体）"
+    },
+    {
+      "path": "styles.heading_3.size_pt",
+      "value": 14.0,
+      "quote": "1.1.1 XXXX（四号黑体）"
+    },
+    {
+      "path": "styles.heading_3.font_cn",
+      "value": "黑体",
+      "quote": "1.1.1 XXXX（四号黑体）"
+    },
+    {
+      "path": "headings.max_level",
+      "value": 3,
+      "quote": "1.1.1 XXXX（四号黑体）"
+    },
+    {
+      "path": "headings.numbering",
+      "value": "arabic-multilevel",
+      "quote": "1 绪论；1.1研究背景；1.1.1 XXXX（章-节-条 阿拉伯数字编号）"
+    },
+    {
+      "path": "tables.caption.prefix",
+      "value": "表",
+      "quote": "表1.1  合金钢的化学成分与力学性能"
+    },
+    {
+      "path": "tables.style.three_line",
+      "value": true,
+      "status": "needs_review",
+      "quote": "表尽量用三线表"
+    },
+    {
+      "path": "equations.caption.prefix",
+      "value": "式",
+      "quote": "式（1.1）"
+    },
+    {
+      "path": "structure.required_front_matter",
+      "value": ["摘要", "ABSTRACT", "目录"],
+      "status": "needs_review",
+      "quote": "摘 要…Ⅰ；ABSTRACT…Ⅱ；目   录…1（示例结构，规范未逐条写明是否强制）"
+    }
+  ]
+}

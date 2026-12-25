@@ -38,6 +38,50 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke.ps1
 - 装了 `make` 的机器可以用 `make bootstrap` / `make dev` / `make test` / `make smoke`，等价转发。
 - 打开 <http://127.0.0.1:8000/docs> 直接在 Swagger 里点完整流程；<http://127.0.0.1:3000> 是最小工作台。
 
+## 批量处理论文库
+
+一条命令把整个论文目录逐篇跑完：解析 → 学校规则审计 → 图表/引用关系检查 → 确定性修复 → 导出副本与报告。
+
+```powershell
+# 先启动 API（8000）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1 -NoWeb
+
+# 先拿 2 篇小样验证，再跑全库
+python scripts/batch_theses.py --source "G:\毕业论文" --limit 2 --out var/batch/probe
+python scripts/batch_theses.py --source "G:\毕业论文" --out var/batch/full --school-pack panzhihua_thesis
+```
+
+- `.doc`（Word 97-2003）会先经本机 **Word COM** 转成 `.docx`（`scripts/convert_legacy_doc.ps1`），
+  转换稿写到输出目录的 `inputs/`，**原目录只读、原文件不动**；Word 不可用时显式报 `word_unavailable`。
+  不想转换就加 `--skip-doc`。
+- `--school-pack panzhihua_thesis` 使用 `packages/rule_engine/data/panzhihua_thesis.json`
+  （每条规则都带学校规范原文引文，加载时缺引文直接报错）。
+- 产物结构：
+
+```text
+var/batch/<run_id>/
+  inputs/                 .doc 转换出的 .docx
+  <论文>/result.docx      有修改时的修复副本
+  <论文>/report.json      单篇报告（审计计数、关系缺陷、编辑原因、校验不变量）
+  summary.md              总表 + 人工项清单（带 locator）
+  summary.csv
+  run.json                逐篇结果与总 checksum（同一输入两次运行必须一致）
+```
+
+- 退出码：0 = 全部达标；1 = 有确定性缺陷未清零、自动可修残余未清零、规则覆盖不全，或仍有未处理的 P0/P1 人工项；2 = 环境/参数错误。
+  批量会把“改前/改后/自动可修残余/人工项/规则覆盖率”写进 `summary.md` 与 `run.json`；
+  若确认要带着人工项交付，加 `--allow-open-manual`（报告仍会逐条列出 open 项）。
+- 修复只走同一套工具实现，不经过模型；原稿永不修改，副本按 `origin=derived` 登记。
+  批量调用统一管线 `POST /tasks/{id}/fixes/run`：结构/编号/编辑/排版一次跑完，随后重新解析、
+  重新审计，返回 `resolved / remaining_auto_fixable / remaining_manual / coverage / converged`。
+  单步接口（`/fixes/structure`、`/fixes/numbering`、`/fixes/typography`）保留给脚本。
+  排版修复按已确认规则包执行：页边距、正文与摘要/关键词/参考文献的字号/字体/固定行距、
+  H1–H3 字号与中文字体；派生副本基于“上一份派生稿”链式生成，排版修复会叠在编号/结构修复之上。
+- 验收口径：确定性编号缺陷（重复/断号/题注章号不符/标题编号）与参考文献字面编号必须清零；
+  `remaining_auto_fixable` 必须为 0、`converged` 必须为 true、规则覆盖率必须 100%；
+  **正文引用到不存在的题注**、含分节符的空标题、重复标题命名等需要人决定的问题会列进
+  `summary.md` 的人工项，工具不猜；未处理的 P0/P1 人工项会阻止 `accepted`。
+
 ## 最小前端工作台
 
 `apps/web` 现在是可操作的单页工作台（客户端组件，调用同一套 REST API）：
@@ -324,12 +368,66 @@ task_plan → inspection_review → rule_batch → audit_review → relations_re
 
 ### 可自动修复的范围
 
-首版只做可逆的排版修复：页边距、正文字号/中文字体、一级标题字号。
+只做可逆的排版修复：页边距、正文字号/中文字体、固定行距（含把样式里的倍数行距改成规则要求的固定磅值）、
+H1–H3 字号与中文字体。
 题注位置、标题层级跳级这类需要移动内容的改动**不会**自动修，而是进入 `skipped` / `needs_review`，
 由用户处理——这符合"首版不自动修改正文语义"的边界。
 
 `verify` 的判定：基线审计里存在、派生文件复审计后消失的 finding → `resolved`；
 仍然存在的 → `remaining`；计划里跳过的 → `needs_review`。
+
+## 统一修复管线与质量门禁（P0）
+
+### 一次跑完并复核
+
+`POST /api/v1/tasks/{task_id}/fixes/run`：
+
+```json
+{"categories": ["structure", "numbering", "edits", "typography"], "max_passes": 2, "apply": true}
+```
+
+返回的 `report` 不是“改了多少”的自述，而是**改前/改后/剩余**的对账：
+
+| 字段 | 含义 |
+| --- | --- |
+| `audit_before` / `audit_after` | 两次审计的 counts、findings、checksum |
+| `resolved` | 改前有、改后消失的 finding id |
+| `remaining_auto_fixable` | 仍可自动修但未收敛的条数；必须为 0 |
+| `remaining_manual` | 需要人决定的条数 |
+| `manual_items` | 人工项明细：code / severity / locator / current / expected / 建议动作 |
+| `coverage` | 已确认规则中有多少条真的有检查器；`unchecked_confirmed_rules` 不得静默存在 |
+| `converged` | 第二轮是否还出现新的可自动修问题 |
+| `changes` | structure / numbering / edits / typography 各类实际执行数 |
+
+同一输入重复运行不会新增修改；原稿 sha256 全程不变。
+
+### 规则覆盖率
+
+`packages/rule_engine/coverage.py` 把“规则存在但没有检查器”显式列出来。
+攀枝花学校包现在覆盖：正文、摘要（中/英）、关键词（中/英）、H1–H3、题注前缀、
+公式题注前缀、参考文献条目字体/字号/固定行距；`tables.style.three_line`、
+`references.entry.type_markers`、`structure.required_front_matter` 是原文里的
+示例/“尽量”类软要求，标 `needs_review`，不参与自动判定。
+
+### 正文区间与安全删除
+
+- 正文规则只作用于“第一个章节标题 → 参考文献/致谢/附录”之间；封面、摘要、目录、
+  参考文献各自有独立规则，不会被正文小四号误改。
+- 删除空标题前检查段落是否含分节符、分页符、图片、公式、域、书签或文本框；
+  命中任一项就不删，转为人工项。批量报告里的 `unsafe_empty` 就是这类情况。
+- 摘要/关键词/参考文献的字体/字号/固定行距是可逆格式，规则确认后会直接修；
+  关键词数量、正文引用缺失、重复标题命名等仍只报告。
+
+### 人工项台账
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/tasks/{task_id}/manual-items` | 人工项列表与状态计数；`?status=open` 只看未处理 |
+| POST | `/api/v1/tasks/{task_id}/manual-items/{issue_id}/decision` | `acknowledged` / `ignored` / `fixed` |
+
+台账按“code + locator + current + expected”的指纹去重；同一问题重跑不会重复冒出，
+已消失的自动标 `fixed`。批量退出码只看 **open 的 P0/P1**；`--allow-open-manual`
+可显式放行，但报告仍会列出。
 
 ## 图表/公式/引用关系与内容建议（U-007）
 
@@ -572,7 +670,11 @@ manifest.json         每个文件的 sha256/大小、规则包版本、审计 c
 | 工具注册表 | `apps/api/app/tools/` | JSON Schema 校验、ToolResult 契约、幂等调用、内置 mock 工具 |
 | 模型调用审计 | `apps/api/app/persistence/model_calls.py` | `model_calls` 表：只存哈希与长度，不存正文/Key |
 | 契约 | `packages/contracts/schemas/` | 健康报告、事件信封、工具结果、DocumentIR 四份 JSON Schema |
-| 最小工作台 | `apps/web/app/page.tsx` + `lib/workbench.ts` | 创建/上传/确认/审计/关系/建议 diff/应用/导出 ZIP；客户端调 API |
+| 统一修复管线 | `apps/api/app/agent/fix_pipeline.py` + `POST /fixes/run` | 四类修复一次跑完，重新审计，输出 resolved/残余/人工项/覆盖率 |
+| 规则覆盖率 | `packages/rule_engine/coverage.py` | 已确认规则是否有检查器；无检查器的显式列出 |
+| 人工项台账 | `apps/api/app/persistence/issues.py` + `/manual-items` | 指纹去重、状态保留、批量退出码只看 open P0/P1 |
+| 删除安全守卫 | `packages/document_ir/guards.py` + `patches.py` | 含分节符/分页符/对象/域/书签/文本框的段落不自动删 |
+| 最小工作台 | `apps/web/app/page.tsx` + `lib/workbench.ts` | 创建/上传/确认/审计/关系/建议 diff/应用/导出 ZIP/人工项；客户端调 API |
 | worker 入口 | `workers/main.py` | 探测队列后端；当前任务同步执行，**不假装**有消费者 |
 | 脚本 | `scripts/*.ps1` | PowerShell 5.1 兼容，UTF-8 with BOM |
 
@@ -639,7 +741,15 @@ docker compose up --build
 - **前端是最小闭环，不是完整产品**：只有单页工作台，没有登录/多用户/项目列表、没有实时 SSE
   推送（靠手动刷新）、没有页面截图预览与移动端精修；确认卡片和 diff 已可用，但离成品 UI 还有距离。
 - **IR 存在 JSON 列里**：几百页论文的 IR 会明显膨胀 SQLite；文件型 IR 存储随对象存储适配器一起改。
-- **DOCX 读不到文本框/域/浮动锚点**：python-docx 只覆盖主文档流；这些要靠直接读 OOXML，属于后续单元。
+- **DOCX 读不到文本框/域/浮动锚点**：python-docx 只覆盖主文档流；文本框里的**题注**已在
+  `parser` 里单独登记，可用 `rewrite_textbox` 补丁改写；域、交叉引用与浮动锚点坐标仍然读不到。
+- **`.doc` 需要本机 Word**：批量脚本用 Word COM 转换（`scripts/convert_legacy_doc.ps1`）；
+  没有 Word 时整批报 `word_unavailable`，不会静默跳过；转换稿只用于派生修复，原目录只读。
+- **自动编号的参考文献只报告**：列表没有 `[n]` 字面编号（Word 自动编号）时无法按编号重排，
+  关系检查产出 `references_not_numbered`（P2）交人工处理；正文标记无法核实时报 `reference_marker_unverified`。
+- **题注/引用不一致需要人决定**：正文引用了不存在的题注（`dangling_citation`）时，
+  工具不会自己补题注或改引用，逐条列进批量报告的「人工项」（带 locator）。
+- **图片像素里的题注改不了**：题注如果直接画在图片里（截图型），只能人工重做图片。
 - **PDF 只做结构**：不识别表格结构、公式语义，扫描页只给警告不做 OCR（MinerU 适配器在后续接入）。
 - **模型只在显式润色任务里被步骤流调用**：`content_review=true` 且用户批准发送范围后才会
   调用模型；默认任务与 KTD-005 一致，不产生任何模型调用。
@@ -659,8 +769,11 @@ docker compose up --build
   截图路径只用假渲染器验证了打包逻辑，真实渲染仍需在装有 LibreOffice 的机器补跑。
 - **没有费用计算**：未配置价格表时 `cost_usd` 为 `null`，不编造。
 - **脱敏只到键名层**：日志/审计不写正文，但发送前对正文做 PII 掩码尚未实现。
-- **规则覆盖面有限**：目前只审计页面、正文字体字号、标题层级/字号、题注位置与前缀；
-  行距、首行缩进、页码、表格样式、引用格式的提取有、判定尚未实现。
+- **规则覆盖面仍非全校规范**：已覆盖页面、正文（含首行缩进/倍数行距）、标题层级/字号/加粗/样式、
+  摘要/关键词/参考文献字体字号行距、题注前缀与位置；页码、页眉页脚、目录字段、表格三线表/表头重复、
+  图表尺寸、参考文献条目类型标识仍需 P1 继续补。
+- **正文规则只在正文区间生效**：找不到章节标题（没有 `1 绪论`/`第一章` 之类）时，正文规则会跳过，
+  宁可不查也不误改封面；这类文档会只剩摘要/关键词/参考文献检查。
 - **规则只从 DOCX 模板提取**：规范 PDF 的页码级证据提取（`extract_pdf_evidence`）还没做。
 - **没有规则编辑器界面**：规则确认/修改目前通过 API 完成。
 - **审计报告是 JSON Artifact**：`audit.json` 存在库里；`/audit-export` 已能一次导出全量记录，
@@ -689,14 +802,15 @@ docker compose up --build
 | 打开 `http://127.0.0.1:3000` 报 `ERR_CONNECTION_REFUSED`（-102） | Web/API 没有启动。运行 `scripts/dev.ps1`，确认 3000 与 8000 都在监听；只启动 API 时页面能打开但会显示"API 未连接" |
 | `pyright` 提示 `jsonschema` 无法解析源码 | 该依赖没有类型存根，只是 warning，不影响门禁 |
 
-## 下一步（U-007 收尾）
+## 下一步（P1）
 
-U-007 的验收面（分类 precision/recall、保护项 diff、模型故障可恢复、审计记录完整、
-关系检查与发送范围确认进入步骤流、接受后只写派生副本、应用计划门禁、导出可打包、
-导出确认节点、跨页估算、最小前端闭环）现在都有自动化证据或可运行页面，
-且核心链路不依赖 LibreOffice/OCR。剩余都是增强：
+P0 的可信闭环（统一修复管线、修复后复核、删除守卫、规则覆盖率、人工项台账、
+摘要/关键词/参考文献检查、正文区间隔离）已经落地。下一步按优先级：
 
-1. **前端体验**：接入 SSE 实时进度、任务列表/登录、导出包内页面预览与移动端适配；
-2. **扩充评测语料**：长表/跨页样例、扫描 PDF、需要 OCR 的图片公式，避免 5 份 DOCX 的指标过于乐观；
-3. **可选 OCR 适配器**：扫描页目前只标 `needs_review`，接入 OCR 后应保留证据与人工复核；
-4. **可选真实渲染 / 异步队列**：LibreOffice 截图与长任务后台执行都不影响当前同步闭环。
+1. **补齐剩余格式检查**：页码/页眉页脚/目录字段、表格三线表与表头重复、
+   图表尺寸/超出版心、参考文献条目类型标识与标点；
+2. **版本回退**：`active_artifact_id` + `EditRow.applied_artifact_id` 谱系，支持回到上一派生稿；
+3. **批量工作台**：断点续跑、失败重跑、单篇详情、静态 HTML 报告；
+4. **真实渲染**：目标机安装 LibreOffice，批量 `--render` 输出 PDF/PNG，做视觉抽查；
+5. **评测语料**：扩充脱敏真实论文黄金标注，按规则统计通过/失败与修复误改抽检；
+6. **可选 OCR / 异步队列**：扫描页 OCR 与长任务后台执行，不影响当前同步闭环。

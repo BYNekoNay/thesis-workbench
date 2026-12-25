@@ -92,12 +92,16 @@ def upload_artifact(
     session.flush()
     task.source_artifact_ids = [*(task.source_artifact_ids or []), artifact.id]
     store.touch(task)
+    # 新上传的论文原稿就是当前版本；之后的派生稿再把它替换掉。
+    if parsed_role.value == "thesis":
+        store.set_active_artifact(task_id, artifact.id)
 
     # 论文原稿上传后立刻解析一次：对话式 Agent 的所有只读工具都依赖 DocumentIR，
     # 没有它，用户上传完问什么都只会得到 document_not_ready。
+    # 模板同样要解析，否则规则提取无从下手。
     # 解析是幂等的、只读原稿、只产出派生 Artifact；失败不阻塞上传。
     parse_warning: str | None = None
-    if parsed_role.value == "thesis":
+    if parsed_role.value in {"thesis", "template"}:
         try:
             # 文件工具必须绑定到当前会话与存储；app.state 上那份是无 lookup 的目录版。
             lookup = make_artifact_lookup(session, request.app.state.artifact_store)
@@ -134,7 +138,9 @@ def upload_artifact(
                 "size_bytes": artifact.size_bytes,
                 "role": artifact.role,
                 "origin": artifact.origin,
-                "parsed": parse_warning is None if parsed_role.value == "thesis" else None,
+                "parsed": (
+                    parse_warning is None if parsed_role.value in {"thesis", "template"} else None
+                ),
                 **({"parse_warning": parse_warning} if parse_warning else {}),
             },
             actor=Actor.user,

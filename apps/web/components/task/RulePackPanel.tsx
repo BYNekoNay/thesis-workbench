@@ -1,0 +1,374 @@
+import { useCallback, useEffect, useState } from "react";
+import type { Rule, RuleCompare, RulePack, RuleVersion } from "@/lib/types";
+import { workbench } from "@/lib/workbench";
+import { Pill } from "../common/Pill";
+
+const STATUS_OPTIONS = ["confirmed", "needs_review", "disabled"] as const;
+
+const STATUS_TONE: Record<string, "green" | "amber" | "blue" | "slate"> = {
+  confirmed: "green",
+  needs_review: "amber",
+  disabled: "slate",
+  draft: "amber",
+};
+
+function valueText(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function parseValue(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+export function RulePackPanel({
+  taskId,
+  open,
+  onClose,
+  onChanged,
+}: {
+  taskId: string;
+  open: boolean;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const [pack, setPack] = useState<RulePack | null>(null);
+  const [versions, setVersions] = useState<RuleVersion[]>([]);
+  const [compare, setCompare] = useState<RuleCompare | null>(null);
+  const [versionPick, setVersionPick] = useState({ from: 1, to: 1 });
+  const [filter, setFilter] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, { value: string; status: string }>>({});
+  const [working, setWorking] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      const current = await workbench.rules(taskId);
+      setPack(current);
+      setDrafts(
+        Object.fromEntries(
+          current.rules.map((rule) => [
+            rule.path,
+            { value: valueText(rule.value), status: rule.status },
+          ]),
+        ),
+      );
+      const list = (await workbench.ruleVersions(current.pack_id)).versions;
+      setVersions(list);
+      if (list.length > 0) {
+        const latest = list[list.length - 1]?.version ?? 1;
+        const previous = list.length > 1 ? (list[list.length - 2]?.version ?? latest) : latest;
+        setVersionPick({ from: previous, to: latest });
+      }
+      setError(null);
+    } catch (err) {
+      setPack(null);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [taskId]);
+
+  useEffect(() => {
+    if (open) void reload();
+  }, [open, reload]);
+
+  async function run(label: string, action: () => Promise<void>) {
+    setWorking(label);
+    setError(null);
+    setNotice(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWorking(null);
+    }
+  }
+
+  function draftOf(rule: Rule) {
+    return drafts[rule.path] ?? { value: valueText(rule.value), status: rule.status };
+  }
+
+  function updateDraft(path: string, patch: Partial<{ value: string; status: string }>) {
+    setDrafts((current) => ({
+      ...current,
+      [path]: { ...(current[path] ?? { value: "", status: "confirmed" }), ...patch },
+    }));
+  }
+
+  async function saveRule(rule: Rule) {
+    const draft = draftOf(rule);
+    await run(`保存 ${rule.path}`, async () => {
+      await workbench.updateRules(taskId, [
+        { path: rule.path, value: parseValue(draft.value), status: draft.status },
+      ]);
+      await reload();
+      onChanged();
+      setNotice(`已保存 ${rule.path}（生成新版本）`);
+    });
+  }
+
+  async function confirmPack() {
+    if (!pack) return;
+    await run("确认规则包", async () => {
+      const confirmation = await workbench.requestRuleConfirmation(taskId);
+      await workbench.resolve(taskId, confirmation.id, "approved");
+      await workbench.confirmRules(taskId);
+      await reload();
+      onChanged();
+      setNotice("规则包已确认，参与审计与自动修复");
+    });
+  }
+
+  async function exportPack() {
+    if (!pack) return;
+    await run("导出", async () => {
+      const data = await workbench.exportRulePack(pack.pack_id);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${data.pack_id}-v${data.version}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+
+  async function importPack(file: File) {
+    await run("导入", async () => {
+      const parsed = JSON.parse(await file.text()) as { pack?: Record<string, unknown> };
+      const payload = (parsed.pack ?? parsed) as Record<string, unknown>;
+      await workbench.importRulePack(taskId, payload, "draft");
+      await reload();
+      onChanged();
+      setNotice("已导入为新版本（draft，需要确认后才会参与审计）");
+    });
+  }
+
+  async function compareVersions(fromVersion: number, toVersion: number) {
+    if (!pack) return;
+    await run("比较版本", async () => {
+      setCompare(await workbench.compareRuleVersions(pack.pack_id, fromVersion, toVersion));
+    });
+  }
+
+  if (!open) return null;
+
+  const visibleRules = (pack?.rules ?? []).filter((rule) => {
+    const needle = filter.trim().toLowerCase();
+    if (!needle) return true;
+    return `${rule.path} ${rule.source.quote ?? ""}`.toLowerCase().includes(needle);
+  });
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+      <section className="flex max-h-[88vh] w-[min(1080px,96vw)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+        <header className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-3">
+          <h2 className="text-sm font-semibold text-slate-900">规则包</h2>
+          {pack ? (
+            <>
+              <Pill tone={STATUS_TONE[pack.status] ?? "slate"}>{pack.status}</Pill>
+              <span className="text-xs text-slate-500">
+                {pack.school || "未命名"} · v{pack.version} · {pack.rules.length} 条 ·{" "}
+                {pack.checksum.slice(0, 12)}
+              </span>
+            </>
+          ) : null}
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              disabled={working !== null}
+              onClick={() => void reload()}
+              className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              disabled={working !== null || !pack}
+              onClick={() => void confirmPack()}
+              className="rounded bg-emerald-600 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+            >
+              确认规则包
+            </button>
+            <button
+              type="button"
+              disabled={working !== null || !pack}
+              onClick={() => void exportPack()}
+              className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              导出
+            </button>
+            <label className="cursor-pointer rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50">
+              导入
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (file) void importPack(file);
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+            >
+              关闭
+            </button>
+          </div>
+        </header>
+
+        {error ? (
+          <p className="mx-4 mt-2 rounded bg-rose-50 px-2 py-1 text-xs text-rose-700">{error}</p>
+        ) : null}
+        {notice ? (
+          <p className="mx-4 mt-2 rounded bg-emerald-50 px-2 py-1 text-xs text-emerald-700">
+            {notice}
+          </p>
+        ) : null}
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          {!pack ? (
+            <p className="py-10 text-center text-sm text-slate-500">
+              该任务还没有规则包：先使用学校预设或上传模板提取规则。
+            </p>
+          ) : (
+            <>
+              <input
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="按规则路径或引文筛选"
+                className="mb-2 w-full rounded border border-slate-300 px-2 py-1 text-xs text-slate-700"
+              />
+              <ul className="divide-y divide-slate-100">
+                {visibleRules.map((rule) => {
+                  const draft = draftOf(rule);
+                  return (
+                    <li key={rule.path} className="py-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Pill tone={STATUS_TONE[rule.status] ?? "slate"}>{rule.status}</Pill>
+                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-800">
+                          {rule.path}
+                        </span>
+                        <input
+                          value={draft.value}
+                          onChange={(event) =>
+                            updateDraft(rule.path, { value: event.target.value })
+                          }
+                          className="w-64 rounded border border-slate-300 px-2 py-1 text-xs"
+                        />
+                        <select
+                          value={draft.status}
+                          onChange={(event) =>
+                            updateDraft(rule.path, { status: event.target.value })
+                          }
+                          className="rounded border border-slate-300 px-2 py-1 text-xs"
+                        >
+                          {STATUS_OPTIONS.map((status) => (
+                            <option key={status} value={status}>
+                              {status}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={working !== null}
+                          onClick={() => void saveRule(rule)}
+                          className="rounded bg-slate-900 px-2 py-1 text-xs text-white hover:bg-slate-800 disabled:opacity-40"
+                        >
+                          保存
+                        </button>
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        依据：{rule.source.quote || "无原文引文"}
+                        {rule.source.file ? ` · ${rule.source.file}` : ""}
+                        {rule.source.page ? ` · 第 ${rule.source.page} 页` : ""}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-xs font-semibold text-slate-800">版本历史与比较</h3>
+                  <span className="text-[11px] text-slate-500">{versions.length} 个版本</span>
+                  <div className="ml-auto flex items-center gap-1 text-xs">
+                    <select
+                      value={versionPick.from}
+                      onChange={(event) =>
+                        setVersionPick((current) => ({
+                          ...current,
+                          from: Number(event.target.value),
+                        }))
+                      }
+                      className="rounded border border-slate-300 px-2 py-1"
+                    >
+                      {versions.map((version) => (
+                        <option key={version.version} value={version.version}>
+                          v{version.version} · {version.status}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-slate-400">→</span>
+                    <select
+                      value={versionPick.to}
+                      onChange={(event) =>
+                        setVersionPick((current) => ({
+                          ...current,
+                          to: Number(event.target.value),
+                        }))
+                      }
+                      className="rounded border border-slate-300 px-2 py-1"
+                    >
+                      {versions.map((version) => (
+                        <option key={version.version} value={version.version}>
+                          v{version.version} · {version.status}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={working !== null}
+                      onClick={() => void compareVersions(versionPick.from, versionPick.to)}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      比较
+                    </button>
+                  </div>
+                </div>
+                {compare ? (
+                  <div className="mt-2 space-y-1 text-[11px] text-slate-700">
+                    <p>
+                      新增 {compare.diff.added.length} 条
+                      {compare.diff.added.length ? `：${compare.diff.added.join("、")}` : ""}
+                    </p>
+                    <p>
+                      删除 {compare.diff.removed.length} 条
+                      {compare.diff.removed.length ? `：${compare.diff.removed.join("、")}` : ""}
+                    </p>
+                    <p>修改 {compare.diff.modified.length} 条</p>
+                    {compare.diff.modified.slice(0, 10).map((change) => (
+                      <p key={change.path} className="text-slate-500">
+                        {change.path}：{valueText(change.old)} → {valueText(change.new)}
+                      </p>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-500">选择两个版本查看差异</p>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

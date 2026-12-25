@@ -27,12 +27,13 @@ function Test-PythonVersion {
     param(
         [Parameter(Mandatory)] [string]$Exe,
         [string[]]$PrefixArgs = @(),
-        [string]$Expected = '3.12'
+        [int]$MinMajor = 3,
+        [int]$MinMinor = 12
     )
     if (-not (Test-Path $Exe)) { return $false }
     try {
-        $output = & $Exe @PrefixArgs -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null
-        return ($LASTEXITCODE -eq 0 -and "$output".Trim() -eq $Expected)
+        $output = & $Exe @PrefixArgs -c "import sys; print(int(sys.version_info[:2] >= ($MinMajor, $MinMinor)))" 2>$null
+        return ($LASTEXITCODE -eq 0 -and "$output".Trim() -eq '1')
     } catch {
         return $false
     }
@@ -49,7 +50,7 @@ function Find-Python312 {
     # uv 管理的解释器通常比系统装的最新、最干净。
     $uvRoot = Join-Path $env:APPDATA 'uv\python'
     if (Test-Path $uvRoot) {
-        Get-ChildItem $uvRoot -Directory -Filter 'cpython-3.12*' -ErrorAction SilentlyContinue |
+        Get-ChildItem $uvRoot -Directory -Filter 'cpython-3.1*' -ErrorAction SilentlyContinue |
             Sort-Object Name -Descending |
             ForEach-Object {
                 $candidates.Add([pscustomobject]@{
@@ -61,9 +62,9 @@ function Find-Python312 {
 
     $launcher = Get-Command py -ErrorAction SilentlyContinue
     if ($launcher) {
-        $candidates.Add([pscustomobject]@{ Exe = $launcher.Source; Args = @('-3.12') })
+        $candidates.Add([pscustomobject]@{ Exe = $launcher.Source; Args = @('-3') })
     }
-    foreach ($name in @('python3.12', 'python')) {
+    foreach ($name in @('python3.13', 'python3.12', 'python3', 'python')) {
         $command = Get-Command $name -ErrorAction SilentlyContinue
         if ($command) {
             $candidates.Add([pscustomobject]@{ Exe = $command.Source; Args = @() })
@@ -77,7 +78,7 @@ function Find-Python312 {
     }
 
     throw @"
-未找到可用的 Python 3.12。
+未找到可用的 Python 3.12+。
 安装方式任选其一，然后重跑本脚本：
   - winget install Python.Python.3.12
   - 或安装 uv 后执行: uv python install 3.12

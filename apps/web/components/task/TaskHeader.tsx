@@ -1,0 +1,109 @@
+import type { HealthReport, TaskDetail } from "@/lib/types";
+import { apiBaseUrl } from "@/lib/workbench";
+import { FileField } from "../common/FileField";
+
+export function TaskHeader({
+  health,
+  task,
+  templateFile,
+  thesisFile,
+  busy,
+  error,
+  notice,
+  onPickTemplate,
+  onPickThesis,
+  onUpload,
+  onNewTask,
+}: {
+  health: HealthReport | null;
+  task: TaskDetail | null;
+  templateFile: File | null;
+  thesisFile: File | null;
+  busy: string | null;
+  error: string | null;
+  notice: string | null;
+  onPickTemplate: (file: File | null) => void;
+  onPickThesis: (file: File | null) => void;
+  onUpload: () => void;
+  onNewTask: () => void;
+}) {
+  return (
+    <>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+            论文规范工作台
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+            上传论文，直接对话
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            后端 {apiBaseUrl()}；AI 自己调用工具查证，需要外发或写文件时会停下来等你授权。
+          </p>
+        </div>
+        <div className="flex items-center gap-3 text-sm">
+          <span
+            className={`h-2.5 w-2.5 rounded-full ${
+              health?.status === "ok"
+                ? "bg-emerald-500"
+                : health?.status === "degraded"
+                  ? "bg-amber-500"
+                  : "bg-rose-500"
+            }`}
+          />
+          <span className="text-slate-600">
+            {health ? `API ${health.status} · ${health.version}` : "API 未连接"}
+          </span>
+          {task ? (
+            <button
+              type="button"
+              onClick={onNewTask}
+              className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+            >
+              新建任务
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {error ? (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {error}
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+          {notice}
+        </div>
+      ) : null}
+
+      <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-end gap-3">
+          <FileField
+            label="学校模板（.docx）"
+            accept=".docx"
+            file={templateFile}
+            onPick={onPickTemplate}
+          />
+          <FileField
+            label="论文原稿（.docx / .pdf）"
+            accept=".docx,.pdf"
+            file={thesisFile}
+            onPick={onPickThesis}
+          />
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={onUpload}
+            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {busy === "上传文件" ? "上传并解析中…" : "上传并解析"}
+          </button>
+          <p className="min-w-0 flex-1 truncate text-[11px] text-slate-500">
+            {task ? `当前任务：${task.task.goal}` : "还没有任务：选好文件点上传，会自动创建一个。"}
+          </p>
+        </div>
+      </section>
+    </>
+  );
+}

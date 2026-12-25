@@ -55,6 +55,20 @@ def _read_stream(
     return collected
 
 
+def _read_named_frames(client: TestClient, task_id: str) -> list[tuple[str, dict[str, Any]]]:
+    frames: list[tuple[str, dict[str, Any]]] = []
+    current_event: str | None = None
+    with client.stream("GET", f"/api/v1/tasks/{task_id}/events") as response:
+        assert response.status_code == 200, response.read()
+        for line in response.iter_lines():
+            if line.startswith("event: "):
+                current_event = line[len("event: ") :]
+            elif line.startswith("data: ") and current_event is not None:
+                frames.append((current_event, json.loads(line[len("data: ") :])))
+                current_event = None
+    return frames
+
+
 def test_stream_delivers_every_event_in_order(agent_client: TestClient) -> None:
     task_id, expected = _complete(agent_client)
     streamed = _read_stream(agent_client, task_id)
@@ -97,6 +111,16 @@ def test_stream_ignores_invalid_last_event_id(agent_client: TestClient) -> None:
 def test_stream_for_unknown_task_is_404(agent_client: TestClient) -> None:
     response = agent_client.get("/api/v1/tasks/task_missing/events")
     assert response.status_code == 404
+
+
+def test_stream_frames_use_named_events_matching_payload_type(
+    agent_client: TestClient,
+) -> None:
+    """前端按具名事件订阅，每帧的 event 名必须与 payload.type 一致。"""
+    task_id, expected = _complete(agent_client)
+    frames = _read_named_frames(agent_client, task_id)
+    assert len(frames) == len(expected)
+    assert all(event_name == payload["type"] for event_name, payload in frames)
 
 
 def test_stream_payload_matches_timeline_payload(agent_client: TestClient) -> None:

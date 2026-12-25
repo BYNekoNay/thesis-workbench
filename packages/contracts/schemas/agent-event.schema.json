@@ -29,6 +29,7 @@
         "confirmation.requested",
         "confirmation.resolved",
         "artifact.created",
+        "artifact.activated",
         "tool.called",
         "audit.updated"
       ]

@@ -117,6 +117,14 @@ class SectionInfo:
     margins_mm: dict[str, float | None] = field(default_factory=dict)
     header_text: str | None = None
     footer_text: str | None = None
+    # 分节起始方式（new_page/continuous/...）与页眉页脚距边界距离。
+    start_type: str | None = None
+    header_distance_mm: float | None = None
+    footer_distance_mm: float | None = None
+    # 页脚是否有 PAGE 域；没有页码时用户无法核对页数，通常要人工处理。
+    has_page_number: bool | None = None
+    # 页码格式（decimal/upperRoman/lowerRoman/...），来自 w:pgNumType/@w:fmt。
+    page_number_format: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -127,6 +135,11 @@ class SectionInfo:
             "margins_mm": self.margins_mm,
             "header_text": self.header_text,
             "footer_text": self.footer_text,
+            "start_type": self.start_type,
+            "header_distance_mm": self.header_distance_mm,
+            "footer_distance_mm": self.footer_distance_mm,
+            "has_page_number": self.has_page_number,
+            "page_number_format": self.page_number_format,
         }
 
 
@@ -140,6 +153,8 @@ class SourceInfo:
     parser_version: str
     parsed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     page_count: int | None = None
+    # 文档是否包含自动目录域（TOC）。目录标题可能只是“目 录”文字，域才是可更新的目录。
+    has_toc: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -216,6 +231,7 @@ class DocumentIR:
             parser_version=source_raw["parser_version"],
             parsed_at=datetime.fromisoformat(str(source_raw["parsed_at"]).replace("Z", "+00:00")),
             page_count=source_raw.get("page_count"),
+            has_toc=source_raw.get("has_toc"),
         )
         sections = [
             SectionInfo(
@@ -226,6 +242,11 @@ class DocumentIR:
                 margins_mm=dict(item.get("margins_mm") or {}),
                 header_text=item.get("header_text"),
                 footer_text=item.get("footer_text"),
+                start_type=item.get("start_type"),
+                header_distance_mm=item.get("header_distance_mm"),
+                footer_distance_mm=item.get("footer_distance_mm"),
+                has_page_number=item.get("has_page_number"),
+                page_number_format=item.get("page_number_format"),
             )
             for item in payload.get("sections", [])
         ]

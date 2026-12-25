@@ -47,6 +47,7 @@ try {
         } else {
             Invoke-Gate -Name 'web typecheck' -Body { & pnpm typecheck }
             Invoke-Gate -Name 'web lint' -Body { & pnpm lint }
+            Invoke-Gate -Name 'web test' -Body { & pnpm --filter @tsw/web test }
         }
     }
 } finally {

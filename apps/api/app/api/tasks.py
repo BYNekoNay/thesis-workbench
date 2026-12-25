@@ -28,6 +28,7 @@ from app.agent.runtime import TaskRuntime, TaskView
 from app.core.errors import ApiError
 from app.domain.confirmation import Decision
 from app.domain.errors import DomainError, NotFoundError
+from app.domain.events import Actor, EventType, PendingEvent
 from app.domain.task import TERMINAL_STATUSES
 from app.models.agent import ArtifactRow, EventRow, TaskRow
 from app.persistence.artifacts import make_artifact_lookup
@@ -85,6 +86,7 @@ class ArtifactOut(BaseModel):
     filename: str | None = None
     media_type: str | None = None
     origin: str = "inline"
+    parent_artifact_id: str | None = None
     download_path: str | None = None
 
 
@@ -115,7 +117,9 @@ class TaskOut(BaseModel):
     pause_reason: str | None = None
     failure_reason: str | None = None
     source_artifact_ids: list[str] = Field(default_factory=list)
+    active_artifact_id: str | None = None
     content_review: bool = False
+    auto_apply_edits: bool = False
     created_at: UtcDateTime
     updated_at: UtcDateTime
 
@@ -204,6 +208,7 @@ def artifact_out(row: ArtifactRow) -> ArtifactOut:
         filename=row.filename,
         media_type=row.media_type,
         origin=row.origin,
+        parent_artifact_id=row.parent_artifact_id,
         download_path=f"/api/v1/artifacts/{row.id}/download" if row.storage_path else None,
     )
 
@@ -338,6 +343,39 @@ def list_tasks(
 
 @router.get("/{task_id}", response_model=TaskDetailOut, summary="任务详情（刷新后恢复用）")
 def get_task(task_id: str, request: Request, session: SessionDep) -> TaskDetailOut:
+    return _to_detail(_runtime(request, session).get(task_id))
+
+
+class ActivateArtifactIn(BaseModel):
+    artifact_id: str
+
+
+@router.post(
+    "/{task_id}/active-artifact",
+    response_model=TaskDetailOut,
+    summary="切换当前版本（版本回退/前进）",
+)
+def activate_artifact(
+    task_id: str, payload: ActivateArtifactIn, request: Request, session: SessionDep
+) -> TaskDetailOut:
+    """把某个 DOCX 版本设为 active；回退时把不在其谱系上的已应用编辑退回 pending。"""
+    store = TaskStore(session)
+    store.require_task(task_id)
+    artifact = store.set_active_artifact(task_id, payload.artifact_id)
+    reverted = store.rollback_applied_edits(task_id, artifact.id)
+    store.append_event(
+        task_id,
+        PendingEvent(
+            type=EventType.artifact_activated,
+            payload={
+                "artifact_id": artifact.id,
+                "name": artifact.name,
+                "reverted_edit_ids": [row.id for row in reverted],
+            },
+            actor=Actor.user,
+        ),
+    )
+    session.commit()
     return _to_detail(_runtime(request, session).get(task_id))
 
 

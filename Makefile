@@ -16,7 +16,7 @@ DEV := .venv/bin/python -m alembic -c apps/api/alembic.ini upgrade head && \
 	.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 TEST := .venv/bin/python -m pytest -q && .venv/bin/python -m ruff check . && \
 	.venv/bin/python -m ruff format --check . && .venv/bin/python -m pyright && \
-	pnpm typecheck && pnpm lint
+	pnpm typecheck && pnpm lint && pnpm --filter @tsw/web test
 SMOKE := .venv/bin/python -m pytest -q tests/integration/test_health.py
 LINT := .venv/bin/python -m ruff check . && .venv/bin/python -m ruff format --check .
 MIGRATE := .venv/bin/python -m alembic -c apps/api/alembic.ini upgrade head

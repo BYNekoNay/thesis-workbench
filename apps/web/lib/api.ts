@@ -5,20 +5,9 @@
  * 由页面显示“未连接”，绝不编造一份看起来正常的报告。
  */
 
-export type HealthCheck = {
-  status: "ok" | "unavailable" | "disabled" | "error";
-  detail: string;
-  required: boolean;
-  latency_ms: number | null;
-};
+import type { HealthCheck, HealthReport } from "./types";
 
-export type HealthReport = {
-  status: "ok" | "degraded" | "unavailable";
-  version: string;
-  app_env: string;
-  checked_at: string;
-  checks: Record<string, HealthCheck>;
-};
+export type { HealthCheck, HealthReport };
 
 const DEFAULT_API_BASE = "http://127.0.0.1:8000";
 const FETCH_TIMEOUT_MS = 3000;

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Annotated, Any, Literal
 
@@ -13,9 +14,12 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
 from app.agent.guards import RULE_PACK_APPROVAL, require_approval
-from app.api.tasks import SessionDep
+from app.api.tasks import ConfirmationOut, SessionDep
+from app.core.errors import ApiError
+from app.domain.confirmation import ConfirmationKind
 from app.domain.errors import ConflictError, NotFoundError
-from app.persistence.store import TaskStore
+from app.domain.events import Actor, EventType, PendingEvent
+from app.persistence.store import TaskStore, utcnow
 from rule_engine.models import (
     PackStatus,
     Rule,
@@ -25,6 +29,7 @@ from rule_engine.models import (
     SourceKind,
     diff_packs,
 )
+from rule_engine.school_packs import SchoolPackError, load_school_pack
 
 router = APIRouter(prefix="/api/v1", tags=["rules"])
 
@@ -92,6 +97,49 @@ class RuleCompareOut(BaseModel):
     from_version: int
     to_version: int
     diff: dict[str, Any]
+
+
+class RulePackExportOut(BaseModel):
+    schema_version: str = "rule-pack-export/v1"
+    pack_id: str
+    version: int
+    status: str
+    checksum: str
+    exported_at: str
+    pack: dict[str, Any]
+
+
+class ImportRulePackIn(BaseModel):
+    task_id: str = Field(min_length=1)
+    pack: dict[str, Any]
+    status: Literal["draft", "confirmed"] = "draft"
+
+
+_IMPORTABLE_STATUSES = {"confirmed", "needs_review", "disabled", "inferred"}
+
+
+def _validate_import(pack: RulePack) -> None:
+    """导入校验：规则必须有路径、状态可导入、确认/待确认规则必须有原文引文。"""
+    problems: list[str] = []
+    if not pack.rules:
+        problems.append("规则包没有任何规则")
+    for path, rule in pack.rules.items():
+        if not path.strip():
+            problems.append("存在空的规则路径")
+        if rule.status.value not in _IMPORTABLE_STATUSES:
+            problems.append(f"{path}: 状态 {rule.status.value} 不允许导入")
+        if (
+            rule.status.value in {"confirmed", "needs_review"}
+            and not (rule.source.quote or "").strip()
+        ):
+            problems.append(f"{path}: 缺少原文引文（quote）")
+    if problems:
+        raise ApiError(
+            "invalid_rule_pack",
+            "规则包校验未通过",
+            status_code=422,
+            details={"problems": problems[:20]},
+        )
 
 
 class AuditOut(BaseModel):
@@ -183,6 +231,50 @@ def update_rules(task_id: str, payload: UpdateRulesIn, session: SessionDep) -> R
     return _pack_out(new_pack)
 
 
+class SchoolPackIn(BaseModel):
+    preset: str = Field(default="panzhihua_thesis", min_length=1)
+
+
+@router.post(
+    "/tasks/{task_id}/rules/school",
+    response_model=RulePackOut,
+    summary="写入学校规范规则包（每条规则都带原文引文，直接 confirmed）",
+)
+def apply_school_pack(task_id: str, payload: SchoolPackIn, session: SessionDep) -> RulePackOut:
+    store = TaskStore(session)
+    task = store.require_task(task_id)
+    try:
+        pack = load_school_pack(payload.preset)
+    except SchoolPackError as exc:
+        raise NotFoundError("学校规则包", payload.preset) from exc
+    # 规则包行以 (pack_id, version) 为主键；同一学校包在多任务里要各自成行，
+    # 用任务 id 尾段做后缀，既避免主键冲突，也让每个任务的版本历史独立。
+    pack = replace(pack, pack_id=f"school-{payload.preset}-{task_id[-12:]}")
+
+    existing = store.current_rule_pack(task_id)
+    if existing is not None:
+        if existing.checksum == pack.checksum:
+            return _pack_out(RulePack.from_dict(existing.content))
+        raise ConflictError(
+            "该任务已有不同内容的规则包，不能覆盖历史版本",
+            code="rule_pack_conflict",
+            details={"existing_pack_id": existing.pack_id, "preset": payload.preset},
+        )
+
+    row = store.save_rule_pack(
+        task_id=task_id,
+        pack=pack,
+        status=PackStatus.confirmed.value,
+        version=1,
+        parent_version=None,
+    )
+    task.rule_pack_id = row.pack_id
+    task.rule_pack_version = row.version
+    store.touch(task)
+    session.commit()
+    return _pack_out(pack)
+
+
 @router.post("/tasks/{task_id}/rules/confirm", response_model=RulePackOut, summary="确认当前规则包")
 def confirm_rules(task_id: str, session: SessionDep) -> RulePackOut:
     store = TaskStore(session)
@@ -237,6 +329,140 @@ def compare_versions(
         to_version=to_version,
         diff=diff_packs(old, new).to_dict(),
     )
+
+
+@router.get(
+    "/rule-packs/{pack_id}/export",
+    response_model=RulePackExportOut,
+    summary="导出规则包（JSON，含 checksum 与完整规则）",
+)
+def export_rule_pack(
+    pack_id: str,
+    session: SessionDep,
+    version: Annotated[int | None, Query(ge=1)] = None,
+) -> RulePackExportOut:
+    store = TaskStore(session)
+    rows = store.rule_pack_versions(pack_id)
+    if not rows:
+        raise NotFoundError("规则包", pack_id)
+    row = store.get_rule_pack(pack_id, version) if version is not None else rows[-1]
+    pack = RulePack.from_dict(row.content)
+    return RulePackExportOut(
+        pack_id=pack.pack_id,
+        version=pack.version,
+        status=pack.status.value,
+        checksum=pack.checksum,
+        exported_at=utcnow().isoformat().replace("+00:00", "Z"),
+        pack=pack.to_dict(),
+    )
+
+
+@router.post(
+    "/rule-packs/import",
+    response_model=RulePackOut,
+    status_code=201,
+    summary="导入规则包（校验 quote/status，生成新版本）",
+)
+def import_rule_pack(payload: ImportRulePackIn, session: SessionDep) -> RulePackOut:
+    store = TaskStore(session)
+    task = store.require_task(payload.task_id)
+    try:
+        pack = RulePack.from_dict(payload.pack)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ApiError(
+            "invalid_rule_pack", f"规则包 JSON 无法解析：{exc}", status_code=422
+        ) from exc
+    _validate_import(pack)
+
+    if payload.status == "confirmed":
+        # 导入即确认会直接参与审计/修复，必须有一张用户批准的规则包确认单。
+        require_approval(store, task.id, RULE_PACK_APPROVAL, consume=False)
+
+    pack_id = pack.pack_id.strip() or f"imported-{task.id[-12:]}"
+    existing = store.rule_pack_versions(pack_id)
+    if any(row.task_id != task.id for row in existing):
+        # 同名规则包属于别的任务：加任务后缀，避免 (pack_id, version) 主键冲突。
+        pack_id = f"{pack_id}-{task.id[-12:]}"
+        existing = store.rule_pack_versions(pack_id)
+    next_version = existing[-1].version + 1 if existing else 1
+    imported = replace(
+        pack,
+        pack_id=pack_id,
+        version=next_version,
+        status=PackStatus(payload.status),
+        parent_version=existing[-1].version if existing else None,
+    )
+    store.save_rule_pack(
+        task_id=task.id,
+        pack=imported,
+        status=payload.status,
+        version=next_version,
+        parent_version=imported.parent_version,
+    )
+    task.rule_pack_id = pack_id
+    task.rule_pack_version = next_version
+    store.touch(task)
+    session.commit()
+    return _pack_out(imported)
+
+
+@router.post(
+    "/tasks/{task_id}/rules/request-confirmation",
+    response_model=ConfirmationOut,
+    summary="为当前规则包发起确认（供界面批准后调用 /rules/confirm）",
+)
+def request_rule_confirmation(task_id: str, session: SessionDep) -> ConfirmationOut:
+    store = TaskStore(session)
+    store.require_task(task_id)
+    row = store.current_rule_pack(task_id)
+    if row is None:
+        raise NotFoundError("规则包", task_id)
+    pending = next(
+        (
+            item
+            for item in store.confirmations(task_id)
+            if item.kind == ConfirmationKind.rule_batch.value and item.status == "pending"
+        ),
+        None,
+    )
+    if pending is not None:
+        return ConfirmationOut.model_validate(pending)
+
+    pack = RulePack.from_dict(row.content)
+    confirmation = store.create_confirmation(
+        task_id=task_id,
+        step_id="rules",
+        kind=ConfirmationKind.rule_batch,
+        title="确认规则包",
+        summary=(
+            f"规则包 v{row.version} 共 {len(pack.rules)} 条规则；确认后才会参与审计与自动修复。"
+        ),
+        items=[
+            {
+                "id": rule.path,
+                "label": rule.path,
+                "detail": json.dumps(rule.value, ensure_ascii=False)[:200],
+                "status": rule.status.value,
+                "quote": rule.source.quote,
+            }
+            for rule in list(pack.rules.values())[:50]
+        ],
+        payload={"pack_id": row.pack_id, "version": row.version},
+    )
+    store.append_event(
+        task_id,
+        PendingEvent(
+            type=EventType.confirmation_requested,
+            payload={
+                "confirmation_id": confirmation.id,
+                "kind": confirmation.kind,
+                "title": confirmation.title,
+            },
+            actor=Actor.user,
+        ),
+    )
+    session.commit()
+    return ConfirmationOut.model_validate(confirmation)
 
 
 @router.get("/tasks/{task_id}/audit", response_model=AuditOut, summary="审计报告")

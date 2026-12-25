@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from app.api.tasks import SessionDep
-from app.persistence.artifacts import load_task_ir
+from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore
 from document_ir.relations import build_relations
 
@@ -30,10 +30,10 @@ class RelationsOut(BaseModel):
 @router.post(
     "/tasks/{task_id}/relations", response_model=RelationsOut, summary="图表/公式/引用关系图"
 )
-def build_task_relations(task_id: str, session: SessionDep) -> RelationsOut:
+def build_task_relations(task_id: str, request: Request, session: SessionDep) -> RelationsOut:
     store = TaskStore(session)
     store.require_task(task_id)
-    report = build_relations(load_task_ir(session, task_id))
+    report = build_relations(load_active_ir(session, task_id, request.app.state.artifact_store))
     return RelationsOut(task_id=task_id, **report.to_dict())
 
 

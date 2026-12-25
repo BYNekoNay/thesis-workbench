@@ -19,14 +19,17 @@ from typing import Any
 from document_ir import DocumentIR, NodeKind
 from document_ir.layout import CROSS_PAGE_TABLE_RATIO, estimate_layout
 
-CAPTION_RE = re.compile(r"^\s*(图|表|式)\s*[（(]?(\d+)\s*[-–—.]\s*(\d+)[）)]?")
+CAPTION_RE = re.compile(r"^\s*(图|表|式)\s*[（(]?(\d+)(?:\s*[-–—.]\s*(\d+))?[）)]?")
+CHAPTER_HEADING_RE = re.compile(r"^\s*(?:第\s*)?(\d+)\s*(?:章)?\s*")
+REFERENCE_MARKERS = ("[M]", "[J]", "[C]", "[D]", "[N]", "[R]", "[S]", "[P]", "[EB/OL]", "[J/OL]")
 CITE_FIG_RE = re.compile(r"图\s*(\d+)\s*[-–—.]\s*(\d+)")
 CITE_TAB_RE = re.compile(r"表\s*(\d+)\s*[-–—.]\s*(\d+)")
 CITE_EQ_RE = re.compile(r"式\s*[（(](\d+)\s*[-–—.]\s*(\d+)[）)]")
-REF_MARK_RE = re.compile(r"\[(\d+)(?:\s*[-–,，]\s*\d+)*\]")
+REF_MARK_RE = re.compile(r"(?<![A-Za-z0-9_])[\[［](\d+)(?:\s*[-–,，]\s*\d+)*[\]］]")
 REF_ENTRY_RE = re.compile(r"^\s*\[(\d+)\]\s*\S")
 
 KIND_OF_PREFIX = {"图": "figure", "表": "table", "式": "equation"}
+PREFIX_OF_KIND = {"figure": "图", "table": "表", "equation": "式"}
 OBJECT_KIND = {"figure": NodeKind.figure, "table": NodeKind.table, "equation": NodeKind.equation}
 SEVERITY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
@@ -136,15 +139,22 @@ class RelationsReport:
         }
 
 
-def parse_caption(text: str | None) -> tuple[str, str, int, int] | None:
-    """'图 1-2 系统结构' → ('figure', '1-2', 1, 2)。"""
+def parse_caption(text: str | None) -> tuple[str, str, int | None, int] | None:
+    """'图 1-2 系统结构' → ('figure', '1-2', 1, 2)。
+
+    也接受全域编号（"图 1" / "表 1"）：此时章号为 ``None``、``seq`` 是整份文档的序号。
+    """
     if not text:
         return None
     match = CAPTION_RE.match(text)
     if match is None:
         return None
-    prefix, chapter, seq = match.group(1), int(match.group(2)), int(match.group(3))
-    return KIND_OF_PREFIX[prefix], f"{chapter}-{seq}", chapter, seq
+    prefix = match.group(1)
+    first = int(match.group(2))
+    second = match.group(3)
+    if second is None:
+        return KIND_OF_PREFIX[prefix], str(first), None, first
+    return KIND_OF_PREFIX[prefix], f"{first}-{int(second)}", first, int(second)
 
 
 def _nearest_object(ir: DocumentIR, index: int) -> tuple[int, str] | None:
@@ -159,6 +169,28 @@ def _nearest_object(ir: DocumentIR, index: int) -> tuple[int, str] | None:
     return None
 
 
+_BARE_CAPTION_RE = re.compile(r"^(\d+)[.．](\d+)\s*(\S.*)$")
+
+
+def bare_caption(ir: DocumentIR, index: int, text: str) -> tuple[str, str, int, int] | None:
+    """没有"图/表"前缀的题注（如"4.34新闻资讯"）：必须紧挨着图/表对象才算。"""
+    raw = text.strip()
+    if not raw or len(raw) > 40 or raw.endswith(("。", "；", "，", "：", ":", ",")):
+        return None
+    match = _BARE_CAPTION_RE.match(raw)
+    if match is None:
+        return None
+    rest = match.group(3)
+    if rest.startswith((".", "．", "、", ")", "）")) or rest[0].isdigit():
+        # "5.2.3 酒店管理模块" 是三级标题，不是题注。
+        return None
+    nearest = _nearest_object(ir, index)
+    if nearest is None or nearest[1] not in {"figure", "table"}:
+        return None
+    chapter, seq = int(match.group(1)), int(match.group(2))
+    return nearest[1], f"{chapter}-{seq}", chapter, seq
+
+
 def _object_at(ir: DocumentIR, objects: list[SourceObject], index: int) -> SourceObject | None:
     locator = ir.nodes[index].locator.uri
     return next((item for item in objects if item.locator == locator), None)
@@ -166,20 +198,55 @@ def _object_at(ir: DocumentIR, objects: list[SourceObject], index: int) -> Sourc
 
 def build_relations(ir: DocumentIR) -> RelationsReport:
     objects: list[SourceObject] = []
-    captions: dict[int, tuple[str, str, int, int]] = {}
+    captions: dict[int, tuple[str, str, int | None, int]] = {}
     caption_items: list[Caption] = []
     citations: list[Citation] = []
     markers: list[int] = []
     entries: list[int] = []
     issues: list[RelationIssue] = []
+    current_chapter: int | None = None
+    numbered_captions: list[SourceObject] = []
 
     for index, node in enumerate(ir.nodes):
         if node.kind is NodeKind.paragraph:
+            if node.level == 1:
+                chapter_match = CHAPTER_HEADING_RE.match(node.text or "")
+                current_chapter = int(chapter_match.group(1)) if chapter_match is not None else None
             text = node.text or ""
             parsed = parse_caption(text) if node.meta.get("caption_candidate") else None
+            if parsed is None and node.level is None:
+                # 有的学校只写"4.34新闻资讯"（没有"图/表"前缀），紧挨着图/表对象。
+                parsed = bare_caption(ir, index, text)
             if parsed is not None:
                 # 题注自身不是"正文引用"，登记后跳过引用/标记提取
+                if current_chapter is not None and parsed[2] != current_chapter:
+                    issues.append(
+                        RelationIssue(
+                            code="caption_chapter_mismatch",
+                            severity="P2",
+                            message=f"题注「{PREFIX_OF_KIND[parsed[0]]} {parsed[1]}」"
+                            f"的章号与所在第 {current_chapter} 章不一致",
+                            locator=node.locator.uri,
+                            node_id=node.id,
+                            details={
+                                "number": parsed[1],
+                                "chapter": parsed[2],
+                                "actual_chapter": current_chapter,
+                            },
+                        )
+                    )
                 captions[index] = parsed
+                numbered_captions.append(
+                    SourceObject(
+                        kind=parsed[0],
+                        node_id=node.id,
+                        locator=node.locator.uri,
+                        number=parsed[1],
+                        chapter=parsed[2],
+                        seq=parsed[3],
+                        caption_locator=node.locator.uri,
+                    )
+                )
                 caption_items.append(
                     Caption(
                         kind=parsed[0],
@@ -188,29 +255,70 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
                         locator=node.locator.uri,
                     )
                 )
-                continue
-            for kind, pattern in (
-                ("figure", CITE_FIG_RE),
-                ("table", CITE_TAB_RE),
-                ("equation", CITE_EQ_RE),
-            ):
-                for match in pattern.finditer(text):
-                    number = f"{int(match.group(1))}-{int(match.group(2))}"
-                    citations.append(
-                        Citation(
-                            kind=kind,
-                            number=number,
-                            node_id=node.id,
+            for textbox_text in node.meta.get("textbox_captions") or []:
+                # 图形文本框里的题注：不属于正文段落，但同样是题注，要被编号检查看见。
+                box_parsed = parse_caption(textbox_text)
+                if box_parsed is None:
+                    continue
+                numbered_captions.append(
+                    SourceObject(
+                        kind=box_parsed[0],
+                        node_id=node.id,
+                        locator=node.locator.uri,
+                        number=box_parsed[1],
+                        chapter=box_parsed[2],
+                        seq=box_parsed[3],
+                        caption_locator=node.locator.uri,
+                    )
+                )
+                caption_items.append(
+                    Caption(
+                        kind=box_parsed[0],
+                        number=box_parsed[1],
+                        node_id=node.id,
+                        locator=node.locator.uri,
+                    )
+                )
+                if current_chapter is not None and box_parsed[2] != current_chapter:
+                    issues.append(
+                        RelationIssue(
+                            code="caption_chapter_mismatch",
+                            severity="P2",
+                            message=f"题注「{PREFIX_OF_KIND[box_parsed[0]]} {box_parsed[1]}」"
+                            f"（图形文本框）的章号与所在第 {current_chapter} 章不一致",
                             locator=node.locator.uri,
-                            text=match.group(0),
+                            node_id=node.id,
+                            details={
+                                "number": box_parsed[1],
+                                "chapter": box_parsed[2],
+                                "actual_chapter": current_chapter,
+                                "textbox": True,
+                            },
                         )
                     )
-            entry = REF_ENTRY_RE.match(text)
-            if entry is not None:
-                # 参考文献条目本身不是正文引用标记，先归类再跳过
-                entries.append(int(entry.group(1)))
-                continue
-            markers.extend(int(value) for value in REF_MARK_RE.findall(text))
+            if parsed is None:
+                for kind, pattern in (
+                    ("figure", CITE_FIG_RE),
+                    ("table", CITE_TAB_RE),
+                    ("equation", CITE_EQ_RE),
+                ):
+                    for match in pattern.finditer(text):
+                        number = f"{int(match.group(1))}-{int(match.group(2))}"
+                        citations.append(
+                            Citation(
+                                kind=kind,
+                                number=number,
+                                node_id=node.id,
+                                locator=node.locator.uri,
+                                text=match.group(0),
+                            )
+                        )
+                entry = REF_ENTRY_RE.match(text)
+                if entry is not None:
+                    # 参考文献条目本身不是正文引用标记，先归类再跳过
+                    entries.append(int(entry.group(1)))
+                    continue
+                markers.extend(int(value) for value in REF_MARK_RE.findall(text))
 
         for kind, node_kind in OBJECT_KIND.items():
             if node.kind is node_kind:
@@ -280,11 +388,13 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
         )
         objects = [replacement if item is target else item for item in objects]
 
-    numbered = [item for item in objects if item.number is not None]
-    issues.extend(_numbering_issues(numbered))
+    # 编号/引用判定以**题注**为准：题注没有配对到对象也要算"存在"，
+    # 否则未配对的题注会把正文引用误报成悬空、把真实编号误报成断号。
+    issues.extend(_numbering_issues(numbered_captions))
+    known_numbers = {(item.kind, item.number) for item in numbered_captions}
 
     cited_numbers = {(item.kind, item.number) for item in citations}
-    for item in numbered:
+    for item in numbered_captions:
         if (item.kind, item.number) not in cited_numbers:
             issues.append(
                 RelationIssue(
@@ -297,19 +407,35 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
                 )
             )
 
-    known_numbers = {(item.kind, item.number) for item in numbered}
+    equation_captions = {item.number for item in numbered_captions if item.kind == "equation"}
     for citation in citations:
-        if (citation.kind, citation.number) not in known_numbers:
+        if (citation.kind, citation.number) in known_numbers:
+            continue
+        if citation.kind == "equation" and not equation_captions:
+            # 全文一个公式题注都没有：无法核实引用是否存在，交人工判断，不判"悬空"。
             issues.append(
                 RelationIssue(
-                    code="dangling_citation",
-                    severity="P1",
-                    message=f"正文引用了不存在的 {citation.kind} {citation.number}",
+                    code="equation_citation_unverified",
+                    severity="P2",
+                    message=(
+                        f"正文引用了式 {citation.number}，但全文没有可识别的公式题注，无法核实"
+                    ),
                     locator=citation.locator,
                     node_id=citation.node_id,
-                    details={"number": citation.number},
+                    details={"number": citation.number, "needs_review": True},
                 )
             )
+            continue
+        issues.append(
+            RelationIssue(
+                code="dangling_citation",
+                severity="P1",
+                message=f"正文引用了不存在的 {citation.kind} {citation.number}",
+                locator=citation.locator,
+                node_id=citation.node_id,
+                details={"number": citation.number},
+            )
+        )
 
     for item in objects:
         if item.kind == "equation" and item.number is None:
@@ -323,9 +449,45 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
                 )
             )
 
+    section_entries, auto_numbered = _reference_section(ir)
+    numbering_note = "（Word 自动编号列表）" if auto_numbered else ""
+    if section_entries and not entries:
+        issues.append(
+            RelationIssue(
+                code="references_not_numbered",
+                severity="P2",
+                message=(
+                    f"参考文献有 {len(section_entries)} 条，但没有 [n] 字面编号"
+                    f"{numbering_note}；无法按编号重排，需人工确认"
+                ),
+                locator=section_entries[0].locator.uri,
+                node_id=section_entries[0].id,
+                details={
+                    "entries": len(section_entries),
+                    "auto_numbered": auto_numbered,
+                    "needs_review": True,
+                },
+            )
+        )
+
     marker_set = set(markers)
     entry_set = set(entries)
     for marker in sorted(marker_set - entry_set):
+        if not entry_set or marker <= 0:
+            # 列表本身没有字面编号（自动编号）或标记明显非法：[0]/[100] 不能判成"悬空"。
+            issues.append(
+                RelationIssue(
+                    code="reference_marker_unverified",
+                    severity="P2",
+                    message=(
+                        f"正文标记 [{marker}] 无法核实："
+                        f"{'参考文献列表没有字面编号' if not entry_set else '标记编号非法'}"
+                    ),
+                    locator="docx:references",
+                    details={"marker": marker, "needs_review": True},
+                )
+            )
+            continue
         issues.append(
             RelationIssue(
                 code="dangling_reference_marker",
@@ -406,7 +568,7 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
         "image_equations": sum(
             1 for item in objects if item.kind == "equation" and item.image_formula
         ),
-        "captions": len(captions),
+        "captions": len(caption_items),
         "citations": len(citations),
         "reference_markers": len(marker_set),
         "reference_entries": len(entry_set),
@@ -435,6 +597,38 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
         counts=counts,
         checksum=checksum,
     )
+
+
+def _reference_section(ir: DocumentIR) -> tuple[list[Any], bool]:
+    """ "参考文献"标题之后、下一个一级标题之前的条目段落。
+
+    只用于**识别**（这条文献列表到底有没有编号）；是否重排由修复工具决定。
+    条目判定保守：必须带 ``[M]/[J]/[C]`` 等文献类型标记，避免把说明性段落算进来。
+    """
+    start: int | None = None
+    for index, node in enumerate(ir.nodes):
+        if node.kind is NodeKind.paragraph and (node.text or "").replace(" ", "") == "参考文献":
+            start = index
+            break
+    if start is None:
+        return [], False
+
+    items: list[Any] = []
+    auto_numbered = False
+    for node in ir.nodes[start + 1 :]:
+        if node.kind is not NodeKind.paragraph:
+            continue
+        text = (node.text or "").strip()
+        if node.level is not None and node.level <= 1 and text:
+            break
+        if not text:
+            continue
+        if not any(marker in text for marker in REFERENCE_MARKERS):
+            continue
+        items.append(node)
+        if node.meta.get("numbered_list"):
+            auto_numbered = True
+    return items, auto_numbered
 
 
 def _numbering_issues(objects: list[SourceObject]) -> list[RelationIssue]:
@@ -499,6 +693,7 @@ __all__ = [
     "RelationIssue",
     "RelationsReport",
     "SourceObject",
+    "bare_caption",
     "build_relations",
     "parse_caption",
 ]

@@ -111,6 +111,34 @@ def test_all_text_headings_produce_no_empty_heading_finding() -> None:
     assert "headings.non_empty" not in _rule_paths(report)
 
 
+def test_heading_with_body_style_is_checked_by_heading_rules_only() -> None:
+    """Normal 样式 + 大纲级别的标题不能同时套用正文规则。
+
+    正文规则要 12pt/宋体、标题规则要 14pt/黑体，两套补丁会互相覆盖，
+    审计永远收敛不了。这里断言：符合标题规则时，正文规则不再报错。
+    """
+    node = DocumentNode.create(
+        kind=NodeKind.paragraph,
+        locator=SourceLocator("docx", "body/p[0]"),
+        text="2.1.2 Runge-Kutta方法",
+        level=3,
+        style="Normal",
+        meta={"typography": {"sizes_pt": [14.0], "fonts_cn": ["黑体"]}},
+    )
+    pack = _pack(
+        **{
+            "styles.body.size_pt": 12.0,
+            "styles.body.font_cn": "宋体",
+            "styles.heading_3.size_pt": 14.0,
+            "styles.heading_3.font_cn": "黑体",
+        }
+    )
+
+    report = audit_document(_ir([node]), pack)
+
+    assert report.findings == ()
+
+
 # ------------------------------------------------------------- 编号规则
 
 

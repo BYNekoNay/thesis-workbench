@@ -7,6 +7,7 @@
     "dev": "pnpm --filter @tsw/web dev",
     "build": "pnpm --filter @tsw/web build",
     "lint": "pnpm --filter @tsw/web lint",
+    "test:web": "pnpm --filter @tsw/web test",
     "typecheck": "pnpm --filter @tsw/web typecheck"
   }
 }

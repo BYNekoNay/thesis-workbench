@@ -312,6 +312,21 @@ def build_long_table_thesis(path: Path) -> Path:
     return path
 
 
+_TEXTBOX_RUN = (
+    '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    'xmlns:v="urn:schemas-microsoft-com:vml">'
+    '<w:pict><v:shape id="CaptionTextBox" style="width:200pt;height:20pt">'
+    "<v:textbox><w:txbxContent><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:txbxContent>"
+    "</v:textbox></v:shape></w:pict></w:r>"
+)
+
+
+def add_textbox_caption(document: Any, text: str) -> None:
+    """在空段落里放一个浮动文本框题注（模拟模板把图题注放进文本框）。"""
+    paragraph = document.add_paragraph()
+    paragraph._p.append(parse_xml(_TEXTBOX_RUN.format(text=text)))
+
+
 def build_caption_split_thesis(path: Path) -> Path:
     """版式估算样例：题注留在页尾，表格被整体推到下一页。
 

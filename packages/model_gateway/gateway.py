@@ -135,7 +135,7 @@ class ModelGateway:
             except ModelGatewayError as exc:
                 last_error = exc
                 if exc.retryable and attempts < self.max_attempts:
-                    self._backoff(attempts)
+                    self._backoff(attempts, error=exc)
                     continue
                 break
             except Exception as exc:
@@ -143,7 +143,7 @@ class ModelGateway:
                     f"provider {self.provider.name} 抛出 {type(exc).__name__}"
                 )
                 if attempts < self.max_attempts:
-                    self._backoff(attempts)
+                    self._backoff(attempts, error=last_error)
                     continue
                 break
 
@@ -280,9 +280,13 @@ class ModelGateway:
             raise ModelInvalidOutput(f"结构化输出不符合 schema（{path}）：{exc.message}") from exc
         return data
 
-    def _backoff(self, attempts: int) -> None:
-        if self.backoff_s:
-            self._sleep(self.backoff_s * attempts)
+    def _backoff(self, attempts: int, *, error: ModelGatewayError | None = None) -> None:
+        delay = self.backoff_s * attempts if self.backoff_s else 0.0
+        # 429 是服务端限流：0.2s 的退避几乎必然再被拒，至少等够几秒。
+        if error is not None and error.details.get("status") == 429:
+            delay = max(delay, 3.0)
+        if delay:
+            self._sleep(delay)
 
     def _record(
         self,

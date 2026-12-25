@@ -4,6 +4,7 @@
 """
 
 from rule_engine.audit import AuditReport, Finding, audit_document
+from rule_engine.coverage import coverage_report, rule_has_checker
 from rule_engine.models import (
     PackStatus,
     Rule,
@@ -37,8 +38,10 @@ __all__ = [
     "SourceKind",
     "analyze_template",
     "audit_document",
+    "coverage_report",
     "diff_packs",
     "get_preset_rule_pack",
     "merge_layers",
+    "rule_has_checker",
     "rules_checksum",
 ]

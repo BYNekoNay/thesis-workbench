@@ -82,15 +82,30 @@ def _artifact_ref(row: ArtifactRow | None) -> dict[str, Any] | None:
     }
 
 
-def _latest_derived(artifacts: list[ArtifactRow]) -> ArtifactRow | None:
+def _latest_derived(store: TaskStore, task: TaskRow) -> ArtifactRow | None:
+    """导出用“当前版本”：优先用户选中的 active，其次最新派生稿。"""
+    active = store.active_artifact(task.id)
+    if active is not None:
+        # 用户显式选中了原稿：当前版本就是原稿，不能再回退到“最新派生稿”。
+        if active.kind in {"edited_docx", "patched_docx", "rewritten_docx"}:
+            return active
+        return None
     candidates = [
         row
-        for row in artifacts
-        if row.kind in {"patched_docx", "rewritten_docx"} and row.storage_path
+        for row in store.artifacts(task.id)
+        if row.kind in {"edited_docx", "patched_docx", "rewritten_docx"} and row.storage_path
     ]
     if not candidates:
         return None
-    return max(candidates, key=lambda row: (row.created_at, row.id))
+    return max(candidates, key=lambda row: (_created_at_key(row), row.id))
+
+
+def _created_at_key(row: ArtifactRow) -> float:
+    value = row.created_at
+    if value is None:
+        return 0.0
+    aware = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return aware.timestamp()
 
 
 def _source_artifact(artifacts: list[ArtifactRow]) -> ArtifactRow | None:
@@ -121,7 +136,7 @@ def _warnings_for(source: ArtifactRow | None, derived: ArtifactRow | None) -> li
 def _preview(store: TaskStore, task: TaskRow, audit: AuditExportOut) -> ExportPreviewOut:
     artifacts = store.artifacts(task.id)
     source = _source_artifact(artifacts)
-    derived = _latest_derived(artifacts)
+    derived = _latest_derived(store, task)
     pending = store.pending_confirmation(task.id)
     warnings = _warnings_for(source, derived)
     return ExportPreviewOut(
@@ -283,7 +298,7 @@ def _build_bundle(
     """生成 ZIP 并登记 Artifact；只 flush，不提交事务。"""
     artifacts = store.artifacts(task.id)
     source = _source_artifact(artifacts)
-    derived = _latest_derived(artifacts)
+    derived = _latest_derived(store, task)
     if include_pdf and source is None:
         raise ConflictError("没有可渲染的文档", code="no_document_for_pdf")
 

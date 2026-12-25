@@ -6,6 +6,7 @@ from typing import Any, cast
 
 from app.agent.agent_tools import AgentToolContext, AgentToolSpec
 from app.agent.orchestrator import AgentLoop
+from model_gateway import ModelUnavailable
 from model_gateway.gateway import ModelGateway
 from model_gateway.providers.mock import MockProvider
 from model_gateway.types import ToolCall
@@ -36,6 +37,22 @@ def _context() -> AgentToolContext:
 def _loop(provider: MockProvider, tools: list[AgentToolSpec], **kwargs: Any) -> AgentLoop:
     gateway = ModelGateway(provider, allow_external=False)
     return AgentLoop(gateway=gateway, tools={spec.name: spec for spec in tools}, **kwargs)
+
+
+def test_degraded_fallback_is_never_shown_as_the_answer() -> None:
+    """承重：外部模型限流/超时降级到 mock 时，占位文本不能当回答返回给用户。"""
+    provider = MockProvider(
+        failures=[ModelUnavailable("429 rate limited"), ModelUnavailable("429")]
+    )
+    gateway = ModelGateway(provider, allow_external=False, fallback=MockProvider(), max_attempts=2)
+    loop = AgentLoop(gateway=gateway, tools={})
+
+    turn = loop.run(_context(), [], user_message="帮我把标题改一下")
+
+    assert turn.stopped_reason == "unavailable"
+    assert turn.degraded is True
+    assert "mock:agent" not in turn.reply
+    assert "原稿未受影响" in turn.reply
 
 
 def test_read_tool_runs_and_model_then_answers() -> None:

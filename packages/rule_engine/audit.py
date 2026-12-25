@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 from collections.abc import Mapping
@@ -14,6 +15,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from document_ir import DocumentIR, DocumentNode, NodeKind
+from document_ir.references import extract_reference_entries, normalize_reference_text
+from document_ir.structure import inspect_structure, section_key
 from rule_engine.models import (
     SEVERITY_ORDER,
     Rule,
@@ -21,6 +24,7 @@ from rule_engine.models import (
     RuleStatus,
     Severity,
 )
+from rule_engine.sections import locate_body_region, locate_sections
 
 SEVERITY_RANK = {severity: index for index, severity in enumerate(SEVERITY_ORDER)}
 CAPTION_SCOPES = (("图", "figures", NodeKind.figure), ("表", "tables", NodeKind.table))
@@ -29,6 +33,10 @@ CAPTION_SCOPES = (("图", "figures", NodeKind.figure), ("表", "tables", NodeKin
 _NUMBER_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(\s*)")
 # ``第 3 章 系统设计``；只认阿拉伯数字，中文数字章号不猜。
 _CHAPTER_PREFIX = re.compile(r"^第\s*(\d+)\s*章")
+# 参考文献条目：字面 [n] 开头；伪标题检查要排除它们。
+_REF_ENTRY = re.compile(r"^\s*[\[［]\d+[\]］]")
+_REF_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+_REF_PAGES = re.compile(r"\d+\s*[-–—~]\s*\d+")
 
 
 def heading_numbers(text: str | None) -> tuple[list[int], bool] | None:
@@ -49,6 +57,34 @@ def heading_numbers(text: str | None) -> tuple[list[int], bool] | None:
     if chapter is not None:
         return [int(chapter.group(1))], True
     return None
+
+
+def is_plausible_heading(text: str | None) -> bool:
+    """判断一行文字是否**像标题**：目录行、长句、句末带标点的正文都不算。
+
+    典型噪声：
+    - 目录行 ``1 绪论\\t1``（带制表符 + 页码）；
+    - 正文句子被套了标题样式（"2 .预定票数量大于剩余票数量，搜索结果如下图"）。
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return True
+    if "\t" in raw:
+        return False
+    if len(raw) > 40:
+        return False
+    if raw.endswith(("。", "；", "，", ",", "：", ":", "！", "？", "?", ";", "!")):
+        return False
+    match = _NUMBER_PREFIX.match(raw)
+    if match is not None:
+        rest = raw[match.end() :].strip()
+        # "2 .预定票数量……" 是编号列表/正文句子，不是标题。
+        if rest.startswith((".", "．", "、", ")", "）", "。")):
+            return False
+        # "250 308 487 655 674;" 是数据行，不是标题。
+        if rest and rest[0].isdigit():
+            return False
+    return True
 
 
 def _check_heading_numbering(heading_nodes: list[DocumentNode], rule: Rule, add: Any) -> None:
@@ -235,11 +271,106 @@ def _effective_fonts_cn(node: DocumentNode, style_detail: Mapping[str, Any]) -> 
     return [str(style_font)] if style_font else []
 
 
+def _effective_fonts_latin(node: DocumentNode, style_detail: Mapping[str, Any]) -> list[str]:
+    fonts = _typography(node).get("fonts_latin") or []
+    values = [str(font) for font in fonts if font]
+    if values:
+        return values
+    style_font = style_detail.get("font_latin")
+    return [str(style_font)] if style_font else []
+
+
+def _effective_first_line_indent(
+    node: DocumentNode, style_detail: Mapping[str, Any]
+) -> float | None:
+    typography = _typography(node)
+    value = _number(typography.get("first_line_indent_pt"))
+    if value is not None:
+        return value
+    return _number(style_detail.get("first_line_indent_pt"))
+
+
+def _effective_alignment(node: DocumentNode, style_detail: Mapping[str, Any]) -> str | None:
+    value = _typography(node).get("alignment")
+    if value:
+        return str(value).lower()
+    style = style_detail.get("alignment")
+    return str(style).lower() if style else None
+
+
+def _effective_spacing(
+    node: DocumentNode, style_detail: Mapping[str, Any], key: str
+) -> float | None:
+    value = _number(_typography(node).get(key))
+    if value is not None:
+        return value
+    return _number(style_detail.get(key))
+
+
+def _effective_keep_with_next(node: DocumentNode, style_detail: Mapping[str, Any]) -> bool | None:
+    value = _typography(node).get("keep_with_next")
+    if value is not None:
+        return bool(value)
+    style = style_detail.get("keep_with_next")
+    return bool(style) if style is not None else None
+
+
+def _effective_bold(node: DocumentNode, style_detail: Mapping[str, Any]) -> bool | None:
+    """标题是否加粗：段落 run 明确加粗优先，否则回退到样式定义。
+
+    段落没有直接 bold 时，``bold_any`` 为 False 但样式可能是加粗的；
+    直接把它当真会误报“标题未加粗”。
+    """
+    typography = _typography(node)
+    if typography.get("bold_any") is True:
+        return True
+    value = style_detail.get("bold")
+    if value is not None:
+        return bool(value)
+    if "bold_any" in typography:
+        return False
+    return None
+
+
+def _effective_line_spacing(
+    node: DocumentNode, style_detail: Mapping[str, Any]
+) -> tuple[float | None, float | None]:
+    """返回 (固定行距 pt, 倍数行距)。
+
+    段落的行距可能只写在样式上（Normal 设 1.5 倍时，段落本身没有直接格式）。
+    只看直接格式会把"1.5 倍行距"整批漏掉，所以这里和字号/字体一样回退到样式。
+    """
+    typography = _typography(node)
+    exact = _number(typography.get("line_spacing_pt"))
+    multiple = _number(typography.get("line_spacing"))
+    if exact is not None or multiple is not None:
+        return exact, multiple
+    return _number(style_detail.get("line_spacing_pt")), _number(style_detail.get("line_spacing"))
+
+
+def _is_body_paragraph(node: DocumentNode, body_style: str) -> bool:
+    """正文检查只覆盖“正文样式且不是标题”的段落。
+
+    有的论文标题用 Normal 样式 + 大纲级别（outlineLvl）伪装成标题：它既会被正文规则
+    要求 12pt/宋体，又会被标题规则要求 15pt/黑体，两套补丁会互相覆盖，永远收敛不了。
+    标题归标题规则管，正文规则在这里跳过它。
+    """
+    if (node.style or "Normal") != body_style or node.level:
+        return False
+    return bool((node.text or "").strip())
+
+
 def _confirmed(rules: Mapping[str, Rule]) -> dict[str, Rule]:
+    """只执行已确认、有值、scope=global 的规则。
+
+    章节级规则（scope != global）本期没有统一的章节解析器，直接执行会把
+    "本章适用"误当成"全文适用"，所以先不纳入审计；它们会在覆盖率报告里
+    以 ``unchecked_confirmed_rules`` 的形式暴露，避免静默生效。
+    """
     return {
         path: rule
         for path, rule in rules.items()
-        if rule.status is RuleStatus.confirmed and rule.value is not None
+        if rule.status is RuleStatus.confirmed and rule.value is not None and rule.scope == "global"
     }
 
 
@@ -259,6 +390,10 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
         node_id: str | None = None,
         fixable: bool = False,
     ) -> None:
+        if any(
+            locator == exception or locator.startswith(exception) for exception in rule.exceptions
+        ):
+            return
         findings.append(
             Finding(
                 id=_finding_id(rule.path, locator, current, expected),
@@ -320,16 +455,102 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
                     fixable=True,
                 )
 
+    # ------------------------------------------------------- 页码与页眉页脚
+    page_number_rule = rules.get("page.footer.page_number")
+    number_format_rule = rules.get("page.footer.number_format")
+    header_rule = rules.get("page.header.text")
+    start_rule = rules.get("page.sections.start_new_page")
+    for section in ir.sections:
+        if number_format_rule is not None and section.page_number_format is not None:
+            expected_format = str(number_format_rule.value).lower()
+            if section.page_number_format.lower() != expected_format:
+                add(
+                    severity=Severity.P3,
+                    category="page",
+                    rule=number_format_rule,
+                    message=f"页码格式不符：当前 {section.page_number_format}",
+                    locator=section.locator.uri,
+                    current=section.page_number_format,
+                    expected=expected_format,
+                )
+        if page_number_rule is not None:
+            expected_page_number = bool(page_number_rule.value)
+            actual_page_number = section.has_page_number
+            if actual_page_number is not None and actual_page_number != expected_page_number:
+                add(
+                    severity=Severity.P1,
+                    category="page",
+                    rule=page_number_rule,
+                    message="页脚缺少页码域" if expected_page_number else "页脚不应包含页码域",
+                    locator=section.locator.uri,
+                    current=actual_page_number,
+                    expected=expected_page_number,
+                )
+        if header_rule is not None:
+            expected_header = str(header_rule.value)
+            actual_header = section.header_text or ""
+            if expected_header not in actual_header:
+                add(
+                    severity=Severity.P2,
+                    category="page",
+                    rule=header_rule,
+                    message=f"页眉文字不符：当前「{actual_header[:60]}」",
+                    locator=section.locator.uri,
+                    current=actual_header or None,
+                    expected=expected_header,
+                )
+        if start_rule is not None and section.index > 0 and section.start_type is not None:
+            expected_new_page = bool(start_rule.value)
+            actual_new_page = section.start_type.startswith("new_page")
+            if actual_new_page != expected_new_page:
+                add(
+                    severity=Severity.P3,
+                    category="page",
+                    rule=start_rule,
+                    message=("分节没有从新页开始" if expected_new_page else "分节不应强制另起一页"),
+                    locator=section.locator.uri,
+                    current=section.start_type,
+                    expected="new_page" if expected_new_page else "continuous",
+                )
+        for key, rule_path in (
+            ("header_distance_mm", "page.header.distance_mm"),
+            ("footer_distance_mm", "page.footer.distance_mm"),
+        ):
+            distance_rule = rules.get(rule_path)
+            if distance_rule is None:
+                continue
+            actual_distance = _number(getattr(section, key))
+            expected_distance = _number(distance_rule.value)
+            if actual_distance is None or expected_distance is None:
+                continue
+            if abs(actual_distance - expected_distance) > 0.5:
+                add(
+                    severity=Severity.P3,
+                    category="page",
+                    rule=distance_rule,
+                    message=f"页眉/页脚距边界不符：当前 {actual_distance}mm",
+                    locator=section.locator.uri,
+                    current=actual_distance,
+                    expected=expected_distance,
+                )
+
     paragraphs = ir.of_kind(NodeKind.paragraph)
     body_style_rule = rules.get("styles.body.style_name")
     body_style = str(body_style_rule.value) if body_style_rule is not None else "Normal"
     body_detail = ir.styles_detail.get(body_style, {})
+    sections = locate_sections(ir)
+    body_region = locate_body_region(ir)
+    body_locators = {node.locator.uri for node in body_region.nodes}
+
+    def _is_body(node: DocumentNode) -> bool:
+        # 正文规则只作用于正文区间：封面/摘要/目录/参考文献有各自规则。
+        return _is_body_paragraph(node, body_style) and node.locator.uri in body_locators
 
     # ------------------------------------------------------------ 正文字体
     size_rule = rules.get("styles.body.size_pt")
     font_rule = rules.get("styles.body.font_cn")
     for node in paragraphs:
-        if (node.style or "Normal") != body_style or not (node.text or "").strip():
+        if not _is_body(node):
             continue
         if size_rule is not None:
             expected_size = _number(size_rule.value)
@@ -365,6 +586,36 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
                     node_id=node.id,
                     fixable=True,
                 )
+
+    line_spacing_rule = rules.get("styles.body.line_spacing_pt")
+    if line_spacing_rule is not None:
+        expected_spacing = _number(line_spacing_rule.value)
+        for node in paragraphs:
+            if not _is_body_paragraph(node, body_style):
+                continue
+            actual_spacing, actual_multiple = _effective_line_spacing(node, body_detail)
+            if expected_spacing is None:
+                continue
+            if actual_spacing is not None:
+                if abs(actual_spacing - expected_spacing) <= 1.0:
+                    continue
+                message = f"正文行距不符：当前 {actual_spacing}pt"
+            elif actual_multiple is not None:
+                # 规则要的是固定磅值，1.5 倍行距无论折算成多少磅都不等于「固定 20 磅」。
+                message = f"正文行距不符：当前 {actual_multiple} 倍行距"
+            else:
+                continue
+            add(
+                severity=Severity.P2,
+                category="font",
+                rule=line_spacing_rule,
+                message=message,
+                locator=node.locator.uri,
+                current=actual_spacing if actual_spacing is not None else actual_multiple,
+                expected=expected_spacing,
+                node_id=node.id,
+                fixable=True,
+            )
 
     # ------------------------------------------------------------ 标题层级
     heading_nodes = [node for node in paragraphs if node.level]
@@ -435,32 +686,670 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
     if numbering_rule is not None:
         _check_heading_numbering(heading_nodes, numbering_rule, add)
 
-    # ---------------------------------------------------------- 一级标题字号
-    heading_size_rule = rules.get("styles.heading_1.size_pt")
-    if heading_size_rule is not None:
-        expected_size = _number(heading_size_rule.value)
+    # ------------------------------------------------------- 各级标题字号/字体
+    for level in (1, 2, 3):
+        size_rule = rules.get(f"styles.heading_{level}.size_pt")
+        font_rule = rules.get(f"styles.heading_{level}.font_cn")
+        if size_rule is None and font_rule is None:
+            continue
+        expected_size = _number(size_rule.value) if size_rule is not None else None
         for node in heading_nodes:
-            if node.level != 1:
+            if node.level != level or not (node.text or "").strip():
+                # 空标题没有可判定的字体字号；它由 headings.non_empty / 结构修复处理。
                 continue
             style_detail = ir.styles_detail.get(node.style or "", {})
-            sizes = _effective_sizes(node, style_detail)
-            wrong = [
-                size
-                for size in sizes
-                if expected_size is not None and abs(size - expected_size) > 0.2
-            ]
-            if wrong:
+            if size_rule is not None:
+                wrong = [
+                    size
+                    for size in _effective_sizes(node, style_detail)
+                    if expected_size is not None and abs(size - expected_size) > 0.2
+                ]
+                if wrong:
+                    add(
+                        severity=Severity.P2,
+                        category="heading",
+                        rule=size_rule,
+                        message=f"{level} 级标题字号不符：当前 {wrong[0]}pt",
+                        locator=node.locator.uri,
+                        current=wrong[0],
+                        expected=expected_size,
+                        node_id=node.id,
+                        fixable=True,
+                    )
+            if font_rule is not None:
+                fonts = _effective_fonts_cn(node, style_detail)
+                if fonts and str(font_rule.value) not in fonts:
+                    add(
+                        severity=Severity.P2,
+                        category="heading",
+                        rule=font_rule,
+                        message=f"{level} 级标题中文字体不符：当前 {'/'.join(fonts)}",
+                        locator=node.locator.uri,
+                        current="/".join(fonts),
+                        expected=font_rule.value,
+                        node_id=node.id,
+                        fixable=True,
+                    )
+
+    # ------------------------------------------------ 摘要/关键词/参考文献
+
+    def _check_section_typography(
+        key: str,
+        size_path: str,
+        font_path: str,
+        line_path: str,
+        *,
+        latin: bool = False,
+        category: str = "text",
+    ) -> None:
+        section = sections.get(key)
+        if section is None:
+            return
+        size_rule = rules.get(size_path)
+        font_rule = rules.get(font_path)
+        line_rule = rules.get(line_path)
+        if size_rule is None and font_rule is None and line_rule is None:
+            return
+        for node in section.nodes:
+            if node.kind is not NodeKind.paragraph or not (node.text or "").strip():
+                continue
+            style_detail = ir.styles_detail.get(node.style or "", {})
+            if size_rule is not None:
+                expected_size = _number(size_rule.value)
+                wrong = [
+                    size
+                    for size in _effective_sizes(node, style_detail)
+                    if expected_size is not None and abs(size - expected_size) > 0.2
+                ]
+                if wrong:
+                    add(
+                        severity=Severity.P2,
+                        category=category,
+                        rule=size_rule,
+                        message=f"{key} 字号不符：当前 {wrong[0]}pt",
+                        locator=node.locator.uri,
+                        current=wrong[0],
+                        expected=expected_size,
+                        node_id=node.id,
+                        fixable=True,
+                    )
+            if font_rule is not None:
+                fonts = (
+                    _effective_fonts_latin(node, style_detail)
+                    if latin
+                    else _effective_fonts_cn(node, style_detail)
+                )
+                if fonts and str(font_rule.value) not in fonts:
+                    add(
+                        severity=Severity.P2,
+                        category=category,
+                        rule=font_rule,
+                        message=f"{key} 字体不符：当前 {'/'.join(fonts)}",
+                        locator=node.locator.uri,
+                        current="/".join(fonts),
+                        expected=font_rule.value,
+                        node_id=node.id,
+                        fixable=True,
+                    )
+            if line_rule is not None:
+                expected_spacing = _number(line_rule.value)
+                actual_spacing, actual_multiple = _effective_line_spacing(node, style_detail)
+                if expected_spacing is None:
+                    continue
+                if actual_spacing is not None and abs(actual_spacing - expected_spacing) <= 1.0:
+                    continue
+                if actual_spacing is None and actual_multiple is None:
+                    continue
+                current = actual_spacing if actual_spacing is not None else actual_multiple
                 add(
                     severity=Severity.P2,
-                    category="heading",
-                    rule=heading_size_rule,
-                    message=f"一级标题字号不符：当前 {wrong[0]}pt",
+                    category=category,
+                    rule=line_rule,
+                    message=f"{key} 行距不符：当前 {current}",
                     locator=node.locator.uri,
-                    current=wrong[0],
-                    expected=expected_size,
+                    current=current,
+                    expected=expected_spacing,
                     node_id=node.id,
                     fixable=True,
                 )
+
+    _check_section_typography(
+        "abstract_zh",
+        "abstract.zh.size_pt",
+        "abstract.zh.font_cn",
+        "abstract.zh.line_spacing_pt",
+        category="abstract",
+    )
+    _check_section_typography(
+        "keywords_zh",
+        "keywords.zh.size_pt",
+        "keywords.zh.font_cn",
+        "",
+        category="keywords",
+    )
+    _check_section_typography(
+        "abstract_en",
+        "abstract.en.size_pt",
+        "abstract.en.font_en",
+        "abstract.en.line_spacing_pt",
+        latin=True,
+        category="abstract",
+    )
+    _check_section_typography(
+        "keywords_en",
+        "keywords.en.size_pt",
+        "keywords.en.font_en",
+        "",
+        latin=True,
+        category="keywords",
+    )
+    _check_section_typography(
+        "references",
+        "references.entry.size_pt",
+        "references.entry.font_cn",
+        "references.entry.line_spacing_pt",
+        category="references",
+    )
+
+    keywords_zh = sections.get("keywords_zh")
+    if keywords_zh is not None:
+        marker = keywords_zh.marker
+        text = marker.text or ""
+        body_text = re.sub(r"^关键词(?:\s*[：:]|\s+)", "", text).strip()
+        terms = [item.strip() for item in re.split(r"[，,]", body_text) if item.strip()]
+        min_rule = rules.get("keywords.zh.count_min")
+        max_rule = rules.get("keywords.zh.count_max")
+        min_count = int(_number(min_rule.value) or 0) if min_rule is not None else None
+        max_count = int(_number(max_rule.value) or 9999) if max_rule is not None else None
+        if min_count is not None or max_count is not None:
+            too_few = min_count is not None and len(terms) < min_count
+            too_many = max_count is not None and len(terms) > max_count
+            if too_few or too_many:
+                selected_rule = min_rule if min_rule is not None else max_rule
+                assert selected_rule is not None
+                expected = (
+                    f"{min_count}-{max_count} 个"
+                    if min_count is not None and max_count is not None
+                    else min_count
+                    if min_count is not None
+                    else max_count
+                )
+                add(
+                    severity=Severity.P2,
+                    category="keywords",
+                    rule=selected_rule,
+                    message=f"中文关键词数量不符：当前 {len(terms)} 个",
+                    locator=marker.locator.uri,
+                    current=len(terms),
+                    expected=expected,
+                    node_id=marker.id,
+                )
+        separator_rule = rules.get("keywords.zh.separator")
+        if separator_rule is not None and re.search(r"[，,]", body_text):
+            expected_sep = str(separator_rule.value)
+            if expected_sep == "，" and "," in body_text:
+                add(
+                    severity=Severity.P3,
+                    category="keywords",
+                    rule=separator_rule,
+                    message="中文关键词使用了英文逗号",
+                    locator=marker.locator.uri,
+                    current=",",
+                    expected=expected_sep,
+                    node_id=marker.id,
+                )
+
+    equation_rule = rules.get("equations.caption.prefix")
+    if equation_rule is not None:
+        for node in paragraphs:
+            text = (node.text or "").lstrip()
+            if not node.meta.get("caption_candidate"):
+                continue
+            if "式" not in text and "公式" not in text:
+                continue
+            if not text.startswith(str(equation_rule.value)):
+                add(
+                    severity=Severity.P3,
+                    category="caption",
+                    rule=equation_rule,
+                    message=f"公式题注前缀不符：当前「{text[:2]}」",
+                    locator=node.locator.uri,
+                    current=text[:2],
+                    expected=equation_rule.value,
+                    node_id=node.id,
+                )
+
+    # ------------------------------------- 模板已提取、但此前没有判定的规则
+    body_font_en_rule = rules.get("styles.body.font_en")
+    if body_font_en_rule is not None:
+        for node in paragraphs:
+            if not _is_body(node):
+                continue
+            fonts = _effective_fonts_latin(node, body_detail)
+            if fonts and str(body_font_en_rule.value) not in fonts:
+                add(
+                    severity=Severity.P2,
+                    category="font",
+                    rule=body_font_en_rule,
+                    message=f"正文西文字体不符：当前 {'/'.join(fonts)}",
+                    locator=node.locator.uri,
+                    current="/".join(fonts),
+                    expected=body_font_en_rule.value,
+                    node_id=node.id,
+                    fixable=True,
+                )
+
+    body_indent_rule = rules.get("styles.body.first_line_indent_pt")
+    if body_indent_rule is not None:
+        expected_indent = _number(body_indent_rule.value)
+        for node in paragraphs:
+            if not _is_body(node):
+                continue
+            actual_indent = _effective_first_line_indent(node, body_detail)
+            if expected_indent is None or actual_indent is None:
+                continue
+            if abs(actual_indent - expected_indent) > 1.0:
+                add(
+                    severity=Severity.P2,
+                    category="font",
+                    rule=body_indent_rule,
+                    message=f"正文首行缩进不符：当前 {actual_indent}pt",
+                    locator=node.locator.uri,
+                    current=actual_indent,
+                    expected=expected_indent,
+                    node_id=node.id,
+                    fixable=True,
+                )
+
+    body_alignment_rule = rules.get("styles.body.alignment")
+    if body_alignment_rule is not None:
+        expected_alignment = str(body_alignment_rule.value).lower()
+        for node in paragraphs:
+            if not _is_body(node):
+                continue
+            actual = _effective_alignment(node, body_detail)
+            if actual is None or actual == expected_alignment:
+                continue
+            add(
+                severity=Severity.P2,
+                category="font",
+                rule=body_alignment_rule,
+                message=f"正文对齐方式不符：当前 {actual}",
+                locator=node.locator.uri,
+                current=actual,
+                expected=expected_alignment,
+                node_id=node.id,
+                fixable=True,
+            )
+
+    for key, rule_path in (
+        ("space_before_pt", "styles.body.space_before_pt"),
+        ("space_after_pt", "styles.body.space_after_pt"),
+    ):
+        spacing_rule = rules.get(rule_path)
+        if spacing_rule is None:
+            continue
+        expected_spacing = _number(spacing_rule.value)
+        if expected_spacing is None:
+            continue
+        for node in paragraphs:
+            if not _is_body(node):
+                continue
+            actual_spacing = _effective_spacing(node, body_detail, key)
+            if actual_spacing is None or abs(actual_spacing - expected_spacing) <= 1.0:
+                continue
+            add(
+                severity=Severity.P2,
+                category="font",
+                rule=spacing_rule,
+                message=(
+                    f"正文段{'前' if key == 'space_before_pt' else '后'}距不符："
+                    f"当前 {actual_spacing}pt"
+                ),
+                locator=node.locator.uri,
+                current=actual_spacing,
+                expected=expected_spacing,
+                node_id=node.id,
+                fixable=True,
+            )
+
+    for level in (1, 2, 3):
+        keep_rule = rules.get(f"styles.heading_{level}.keep_with_next")
+        if keep_rule is None:
+            continue
+        expected_keep = bool(keep_rule.value)
+        for node in heading_nodes:
+            if node.level != level or not (node.text or "").strip():
+                continue
+            style_detail = ir.styles_detail.get(node.style or "", {})
+            actual_keep = _effective_keep_with_next(node, style_detail)
+            if actual_keep is None or actual_keep == expected_keep:
+                continue
+            add(
+                severity=Severity.P3,
+                category="heading",
+                rule=keep_rule,
+                message=f"标题{'未' if expected_keep else '不应'}设置“与下段同页”",
+                locator=node.locator.uri,
+                current=actual_keep,
+                expected=expected_keep,
+                node_id=node.id,
+                fixable=True,
+            )
+
+    body_line_multiple_rule = rules.get("styles.body.line_spacing")
+    if body_line_multiple_rule is not None:
+        expected_multiple = _number(body_line_multiple_rule.value)
+        for node in paragraphs:
+            if not _is_body(node):
+                continue
+            _exact, actual_multiple = _effective_line_spacing(node, body_detail)
+            if expected_multiple is None or actual_multiple is None:
+                continue
+            if abs(actual_multiple - expected_multiple) > 0.05:
+                add(
+                    severity=Severity.P2,
+                    category="font",
+                    rule=body_line_multiple_rule,
+                    message=f"正文行距不符：当前 {actual_multiple} 倍",
+                    locator=node.locator.uri,
+                    current=actual_multiple,
+                    expected=expected_multiple,
+                    node_id=node.id,
+                )
+
+    for level in (1, 2, 3):
+        bold_rule = rules.get(f"styles.heading_{level}.bold")
+        style_rule = rules.get(f"styles.heading_{level}.style_name")
+        if bold_rule is None and style_rule is None:
+            continue
+        for node in heading_nodes:
+            if node.level != level or not (node.text or "").strip():
+                continue
+            style_detail = ir.styles_detail.get(node.style or "", {})
+            if bold_rule is not None:
+                expected_bold = bool(bold_rule.value)
+                actual_bold = _effective_bold(node, style_detail)
+                if actual_bold is not None and actual_bold != expected_bold:
+                    add(
+                        severity=Severity.P2,
+                        category="heading",
+                        rule=bold_rule,
+                        message=f"{level} 级标题{'未加粗' if expected_bold else '不应加粗'}",
+                        locator=node.locator.uri,
+                        current=actual_bold,
+                        expected=expected_bold,
+                        node_id=node.id,
+                    )
+            if style_rule is not None and (node.style or "") != str(style_rule.value):
+                add(
+                    severity=Severity.P2,
+                    category="heading",
+                    rule=style_rule,
+                    message=f"{level} 级标题样式不符：当前 {node.style or '(无)'}",
+                    locator=node.locator.uri,
+                    current=node.style,
+                    expected=style_rule.value,
+                    node_id=node.id,
+                )
+
+    # 伪标题：有编号、短、像标题，但用的是正文样式
+    numbering_rule = rules.get("headings.numbering")
+    if numbering_rule is not None:
+        for node in paragraphs:
+            if node.level is not None or node.locator.uri not in body_locators:
+                continue
+            text = (node.text or "").strip()
+            if not text or len(text) > 30 or not is_plausible_heading(text):
+                continue
+            if node.meta.get("caption_candidate") or "\t" in text or "…" in text:
+                continue
+            if _REF_ENTRY.match(text):
+                continue
+            parsed = heading_numbers(text)
+            if parsed is None:
+                continue
+            if (node.style or "Normal") != body_style:
+                continue
+            style_name = next(
+                (
+                    candidate
+                    for candidate in (f"标题{len(parsed[0])}", f"Heading {len(parsed[0])}")
+                    if candidate in ir.styles_detail
+                ),
+                None,
+            )
+            add(
+                severity=Severity.P2,
+                category="heading",
+                rule=numbering_rule,
+                message=f"像标题但用了正文样式：「{text[:20]}」",
+                locator=node.locator.uri,
+                current=node.style or "Normal",
+                expected=style_name or "对应标题样式",
+                node_id=node.id,
+                fixable=style_name is not None,
+            )
+
+    # ------------------------------------------------------------ 参考文献条目
+    reference_entries = extract_reference_entries(ir)
+    type_rule = rules.get("references.entry.type_markers")
+    if type_rule is not None:
+        allowed = [
+            normalize_reference_text(str(item)).upper()
+            for item in (type_rule.value if isinstance(type_rule.value, list) else [])
+        ]
+        for entry in reference_entries:
+            normal = normalize_reference_text(entry.text).upper()
+            if allowed and not any(marker in normal for marker in allowed):
+                add(
+                    severity=Severity.P3,
+                    category="references",
+                    rule=type_rule,
+                    message="参考文献条目缺少文献类型标识（如 [J]/[M]/[EB/OL]）",
+                    locator=entry.locator,
+                    current=entry.text[:80],
+                    expected="/".join(allowed),
+                )
+
+    fields_rule = rules.get("references.entry.required_fields")
+    if fields_rule is not None and isinstance(fields_rule.value, list):
+        required_fields = {str(item).lower() for item in fields_rule.value}
+        for entry in reference_entries:
+            normal = normalize_reference_text(entry.text)
+            missing: list[str] = []
+            if "year" in required_fields and not _REF_YEAR.search(normal):
+                missing.append("年份")
+            if "pages" in required_fields and not _REF_PAGES.search(normal):
+                missing.append("页码范围")
+            if missing:
+                add(
+                    severity=Severity.P3,
+                    category="references",
+                    rule=fields_rule,
+                    message=f"参考文献条目缺少{'/'.join(missing)}",
+                    locator=entry.locator,
+                    current=entry.text[:80],
+                    expected="/".join(missing),
+                )
+
+    punctuation_rule = rules.get("references.entry.end_punctuation")
+    if punctuation_rule is not None and bool(punctuation_rule.value):
+        for entry in reference_entries:
+            if not normalize_reference_text(entry.text).rstrip().endswith("."):
+                add(
+                    severity=Severity.P3,
+                    category="references",
+                    rule=punctuation_rule,
+                    message="参考文献条目未以句点结尾",
+                    locator=entry.locator,
+                    current=entry.text[-20:],
+                    expected=".",
+                )
+
+    sequence_rule = rules.get("references.entry.sequence")
+    if sequence_rule is not None and bool(sequence_rule.value):
+        ordinal = 0
+        for entry in reference_entries:
+            if entry.number is None:
+                continue
+            ordinal += 1
+            if entry.number != ordinal:
+                add(
+                    severity=Severity.P2,
+                    category="references",
+                    rule=sequence_rule,
+                    message=f"参考文献编号不连续：当前 [{entry.number}]，应为 [{ordinal}]",
+                    locator=entry.locator,
+                    current=entry.number,
+                    expected=ordinal,
+                )
+
+    # ------------------------------------------------------------ 论文结构清单
+    required_rule = rules.get("structure.required_sections")
+    if required_rule is None:
+        required_rule = rules.get("structure.required_front_matter")
+    presence = {item.key: item for item in inspect_structure(ir)}
+    if required_rule is not None:
+        required = (
+            required_rule.value if isinstance(required_rule.value, list) else [required_rule.value]
+        )
+        for raw in required:
+            key = section_key(str(raw))
+            if key is None or key in presence:
+                continue
+            add(
+                severity=Severity.P2,
+                category="structure",
+                rule=required_rule,
+                message=f"缺少章节：{raw}",
+                locator="docx:document",
+                current=None,
+                expected=str(raw),
+            )
+
+    order_rule = rules.get("structure.section_order")
+    if order_rule is not None and isinstance(order_rule.value, list):
+        ordered: list[tuple[str, str, int]] = []
+        for item in order_rule.value:
+            key = section_key(str(item))
+            if key is not None and key in presence:
+                ordered.append((key, str(item), presence[key].index))
+        for (_previous, previous_label, previous_index), (
+            current,
+            current_label,
+            current_index,
+        ) in itertools.pairwise(ordered):
+            if previous_index > current_index:
+                add(
+                    severity=Severity.P2,
+                    category="structure",
+                    rule=order_rule,
+                    message=(f"章节顺序不符：{current_label} 出现在 {previous_label} 之前"),
+                    locator=presence[current].locator,
+                    current=current_label,
+                    expected=f"{previous_label} 之后",
+                )
+                break
+
+    # ------------------------------------------------------------ 表格/图片版式
+    first_section = ir.sections[0] if ir.sections else None
+    usable_width_mm: float | None = None
+    if first_section is not None and first_section.page_width_mm:
+        left = _number(first_section.margins_mm.get("left")) or 0.0
+        right = _number(first_section.margins_mm.get("right")) or 0.0
+        usable_width_mm = float(first_section.page_width_mm) - left - right
+
+    table_alignment_rule = rules.get("tables.alignment")
+    header_repeat_rule = rules.get("tables.header_repeat")
+    three_line_rule = rules.get("tables.style.three_line")
+    for node in ir.of_kind(NodeKind.table):
+        actual_alignment = node.meta.get("alignment")
+        if table_alignment_rule is not None and actual_alignment is not None:
+            expected_alignment = str(table_alignment_rule.value).lower()
+            if str(actual_alignment).lower() != expected_alignment:
+                add(
+                    severity=Severity.P2,
+                    category="table",
+                    rule=table_alignment_rule,
+                    message=f"表格对齐方式不符：当前 {actual_alignment}",
+                    locator=node.locator.uri,
+                    current=actual_alignment,
+                    expected=expected_alignment,
+                    node_id=node.id,
+                    fixable=True,
+                )
+        actual_header = node.meta.get("header_repeat")
+        rows = int(node.meta.get("rows") or 0)
+        if header_repeat_rule is not None and actual_header is not None and rows >= 2:
+            expected_header = bool(header_repeat_rule.value)
+            if bool(actual_header) != expected_header:
+                add(
+                    severity=Severity.P2,
+                    category="table",
+                    rule=header_repeat_rule,
+                    message=(
+                        "表格首行未设置跨页重复标题行"
+                        if expected_header
+                        else "表格首行不应重复为标题行"
+                    ),
+                    locator=node.locator.uri,
+                    current=bool(actual_header),
+                    expected=expected_header,
+                    node_id=node.id,
+                    fixable=True,
+                )
+        actual_three_line = node.meta.get("three_line")
+        if three_line_rule is not None and actual_three_line is not None:
+            expected_three_line = bool(three_line_rule.value)
+            if bool(actual_three_line) != expected_three_line:
+                add(
+                    severity=Severity.P2,
+                    category="table",
+                    rule=three_line_rule,
+                    message="表格不是三线表（存在左右/内部框线或缺少顶/底线）",
+                    locator=node.locator.uri,
+                    current=bool(actual_three_line),
+                    expected=expected_three_line,
+                    node_id=node.id,
+                    fixable=True,
+                )
+
+    figure_alignment_rule = rules.get("figures.alignment")
+    fit_width_rule = rules.get("figures.fit_content_width")
+    for node in ir.of_kind(NodeKind.figure):
+        actual_alignment = node.meta.get("alignment")
+        if figure_alignment_rule is not None and actual_alignment is not None:
+            expected_alignment = str(figure_alignment_rule.value).lower()
+            if str(actual_alignment).lower() != expected_alignment:
+                add(
+                    severity=Severity.P2,
+                    category="figure",
+                    rule=figure_alignment_rule,
+                    message=f"图片对齐方式不符：当前 {actual_alignment}",
+                    locator=node.locator.uri,
+                    current=actual_alignment,
+                    expected=expected_alignment,
+                    node_id=node.id,
+                )
+        width_mm = _number(node.meta.get("width_mm"))
+        if (
+            fit_width_rule is not None
+            and bool(fit_width_rule.value)
+            and width_mm is not None
+            and usable_width_mm is not None
+            and width_mm > usable_width_mm + 0.5
+        ):
+            add(
+                severity=Severity.P2,
+                category="figure",
+                rule=fit_width_rule,
+                message=f"图片宽度超出版心：{width_mm}mm > {round(usable_width_mm, 1)}mm",
+                locator=node.locator.uri,
+                current=width_mm,
+                expected=round(usable_width_mm, 1),
+                node_id=node.id,
+            )
 
     # ------------------------------------------------------------ 题注
     nodes = ir.nodes

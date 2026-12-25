@@ -5,6 +5,88 @@
  * 所有错误都收敛成带 code 的 Error，供页面直接展示。
  */
 
+import type {
+  ApplyEditsResult,
+  ApplyResult,
+  Artifact,
+  AuditReport,
+  AutoApplyResult,
+  ChatMessage,
+  Confirmation,
+  ConfirmationItem,
+  Conversation,
+  DiffSegment,
+  EditList,
+  EditProposal,
+  ExportBundle,
+  ExportPreview,
+  ExportRequest,
+  ExportRequestResult,
+  Finding,
+  GenerateSuggestions,
+  HealthCheck,
+  HealthReport,
+  ManualItem,
+  ManualItemList,
+  PreviewBlock,
+  PreviewDocument,
+  RelationIssue,
+  RelationsReport,
+  RuleCompare,
+  RulePack,
+  RulePackExport,
+  RuleVersions,
+  SendMessageResult,
+  Step,
+  Suggestion,
+  SuggestionList,
+  Task,
+  TaskDetail,
+  TimelineEvent,
+  ToolTrace,
+} from "./types";
+
+export type {
+  ApplyEditsResult,
+  ApplyResult,
+  Artifact,
+  AuditReport,
+  AutoApplyResult,
+  ChatMessage,
+  Confirmation,
+  ConfirmationItem,
+  Conversation,
+  DiffSegment,
+  EditList,
+  EditProposal,
+  ExportBundle,
+  ExportPreview,
+  ExportRequest,
+  ExportRequestResult,
+  Finding,
+  GenerateSuggestions,
+  HealthCheck,
+  HealthReport,
+  ManualItem,
+  ManualItemList,
+  PreviewBlock,
+  PreviewDocument,
+  RelationIssue,
+  RelationsReport,
+  RuleCompare,
+  RulePack,
+  RulePackExport,
+  RuleVersions,
+  SendMessageResult,
+  Step,
+  Suggestion,
+  SuggestionList,
+  Task,
+  TaskDetail,
+  TimelineEvent,
+  ToolTrace,
+};
+
 const API_BASE = process.env.NEXT_PUBLIC_TSW_API_BASE_URL ?? "http://127.0.0.1:8000";
 
 export function apiBaseUrl(): string {
@@ -14,258 +96,6 @@ export function apiBaseUrl(): string {
 export function fileUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
-
-export type HealthCheck = {
-  status: "ok" | "unavailable" | "disabled" | "error";
-  detail: string;
-  required: boolean;
-  latency_ms: number | null;
-};
-
-export type HealthReport = {
-  status: "ok" | "degraded" | "unavailable";
-  version: string;
-  app_env: string;
-  checked_at: string;
-  checks: Record<string, HealthCheck>;
-};
-
-export type Step = {
-  id: string;
-  seq: number;
-  name: string;
-  kind: string;
-  status: string;
-  started_at: string | null;
-  completed_at: string | null;
-  output: Record<string, unknown> | null;
-};
-
-export type Artifact = {
-  id: string;
-  kind: string;
-  name: string;
-  sha256: string;
-  size_bytes: number;
-  confirmed: boolean;
-  created_at: string;
-  role: string | null;
-  filename: string | null;
-  media_type: string | null;
-  origin: string;
-  download_path: string | null;
-};
-
-export type ConfirmationItem = {
-  id?: string;
-  label?: string;
-  detail?: string;
-  risk?: string;
-  [key: string]: unknown;
-};
-
-export type Confirmation = {
-  id: string;
-  kind: string;
-  status: string;
-  title: string;
-  summary: string | null;
-  items: ConfirmationItem[];
-  payload: Record<string, unknown> | null;
-  result: Record<string, unknown> | null;
-  requested_at: string;
-  resolved_at: string | null;
-  resolved_by: string | null;
-  decision_note: string | null;
-};
-
-export type Task = {
-  id: string;
-  status: string;
-  goal: string;
-  current_step_id: string | null;
-  pause_reason: string | null;
-  failure_reason: string | null;
-  source_artifact_ids: string[];
-  content_review: boolean;
-  created_at: string;
-  updated_at: string;
-};
-
-export type TaskDetail = {
-  task: Task;
-  steps: Step[];
-  artifacts: Artifact[];
-  confirmations: Confirmation[];
-  pending_confirmation: Confirmation | null;
-};
-
-export type DiffSegment = { op: "equal" | "insert" | "delete" | string; text: string };
-
-export type Suggestion = {
-  id: string;
-  task_id: string;
-  paragraph_node_id: string;
-  locator: string;
-  original: string;
-  suggested: string;
-  reason: string;
-  risk: string;
-  status: string;
-  violations: string[];
-  diff: DiffSegment[];
-  model_provider: string | null;
-  model_name: string | null;
-  created_at: string;
-  decided_at: string | null;
-};
-
-export type SuggestionList = {
-  task_id: string;
-  suggestions: Suggestion[];
-  counts: Record<string, number>;
-};
-
-export type GenerateSuggestions = {
-  suggestions: Suggestion[];
-  pending: number;
-  needs_review: number;
-  skipped: Record<string, unknown>[];
-  warnings: string[];
-  sending_scope: { destination: string; external: boolean; paragraphs: string[] };
-  degraded: boolean;
-};
-
-export type Finding = {
-  id: string;
-  severity: string;
-  rule_path: string;
-  message: string;
-  locator: string;
-  node_id?: string | null;
-  current?: unknown;
-  expected?: unknown;
-  fixable?: boolean;
-};
-
-export type AuditReport = {
-  counts: Record<string, number>;
-  findings: Finding[];
-  checksum: string;
-  rule_pack?: Record<string, unknown>;
-};
-
-export type RelationIssue = {
-  code: string;
-  severity: string;
-  message: string;
-  locator: string;
-  details?: Record<string, unknown>;
-};
-
-export type RelationsReport = {
-  counts: Record<string, number>;
-  issues: RelationIssue[];
-  checksum: string;
-};
-
-export type ApplyResult = {
-  artifact: Artifact;
-  changes: { locator: string; op: string; old: unknown; new: unknown }[];
-  applied_suggestion_ids: string[];
-  reused: boolean;
-};
-
-export type ExportBundle = {
-  artifact: Artifact;
-  manifest: Record<string, unknown>;
-  warnings: string[];
-};
-
-export type ExportRequest = {
-  id: string;
-  task_id: string;
-  kind: string;
-  status: string;
-  include_pdf: boolean;
-  artifact_id: string | null;
-  created_at: string;
-  resolved_at: string | null;
-};
-
-export type ExportRequestResult = {
-  request: ExportRequest;
-  artifact: Artifact | null;
-  manifest: Record<string, unknown> | null;
-  warnings: string[];
-};
-
-export type TimelineEvent = {
-  id: string;
-  seq: number;
-  type: string;
-  occurred_at: string;
-  actor: string;
-  payload: Record<string, unknown>;
-};
-
-/**
- * 阅读视图的块。与审计用的 IR 不同，这里保留段落全文与表格的全部单元格。
- */
-export type PreviewBlock = {
-  seq: number;
-  kind: "heading" | "paragraph" | "table" | "figure" | string;
-  text?: string;
-  level?: number | null;
-  style?: string | null;
-  rows?: string[][];
-  image_id?: string;
-  caption?: string | null;
-  /** 与 parser 同口径的原稿位置（docx:body/p[3]），点击后预览定位到它。 */
-  locator?: string | null;
-};
-
-export type PreviewDocument = {
-  artifact_id: string;
-  role: string | null;
-  filename: string;
-  format: string;
-  blocks: PreviewBlock[];
-  stats: Record<string, number>;
-  warnings: string[];
-};
-
-export type ToolTrace = {
-  name: string;
-  arguments: Record<string, unknown>;
-  status: string;
-  detail: string;
-};
-
-export type ChatMessage = {
-  id: string;
-  seq: number;
-  role: string;
-  content: string;
-  tool_traces: ToolTrace[] | null;
-  stopped_reason: string | null;
-  created_at: string;
-};
-
-export type Conversation = {
-  conversation_id: string;
-  task_id: string;
-  messages: ChatMessage[];
-};
-
-export type SendMessageResult = {
-  conversation_id: string;
-  user_message: ChatMessage;
-  reply: ChatMessage;
-  stopped_reason: string;
-  pending_tool: string | null;
-  pending_confirmation_id: string | null;
-};
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -348,10 +178,88 @@ export const workbench = {
   apply: (taskId: string) =>
     request<ApplyResult>(`/api/v1/tasks/${taskId}/suggestions/apply`, { method: "POST" }),
 
-  exportBundle: (taskId: string) =>
+  edits: (taskId: string) => request<EditList>(`/api/v1/tasks/${taskId}/edits`),
+
+  rules: (taskId: string) => request<RulePack>(`/api/v1/tasks/${taskId}/rules`),
+
+  updateRules: (taskId: string, rules: { path: string; value: unknown; status: string }[]) =>
+    request<RulePack>(`/api/v1/tasks/${taskId}/rules`, {
+      method: "PUT",
+      body: JSON.stringify({ rules }),
+    }),
+
+  requestRuleConfirmation: (taskId: string) =>
+    request<Confirmation>(`/api/v1/tasks/${taskId}/rules/request-confirmation`, {
+      method: "POST",
+    }),
+
+  confirmRules: (taskId: string) =>
+    request<RulePack>(`/api/v1/tasks/${taskId}/rules/confirm`, { method: "POST" }),
+
+  ruleVersions: (packId: string) => request<RuleVersions>(`/api/v1/rule-packs/${packId}/versions`),
+
+  compareRuleVersions: (packId: string, fromVersion: number, toVersion: number) =>
+    request<RuleCompare>(
+      `/api/v1/rule-packs/${packId}/compare?from_version=${fromVersion}&to_version=${toVersion}`,
+    ),
+
+  exportRulePack: (packId: string, version?: number) =>
+    request<RulePackExport>(
+      `/api/v1/rule-packs/${packId}/export${version ? `?version=${version}` : ""}`,
+    ),
+
+  importRulePack: (taskId: string, pack: Record<string, unknown>, status = "draft") =>
+    request<RulePack>("/api/v1/rule-packs/import", {
+      method: "POST",
+      body: JSON.stringify({ task_id: taskId, pack, status }),
+    }),
+
+  activateArtifact: (taskId: string, artifactId: string) =>
+    request<TaskDetail>(`/api/v1/tasks/${taskId}/active-artifact`, {
+      method: "POST",
+      body: JSON.stringify({ artifact_id: artifactId }),
+    }),
+
+  manualItems: (taskId: string) => request<ManualItemList>(`/api/v1/tasks/${taskId}/manual-items`),
+
+  decideManualItem: (
+    taskId: string,
+    issueId: string,
+    status: "acknowledged" | "ignored" | "fixed",
+    note?: string,
+  ) =>
+    request<ManualItem>(`/api/v1/tasks/${taskId}/manual-items/${issueId}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ status, note }),
+    }),
+
+  decideEdit: (editId: string, decision: "accepted" | "rejected") =>
+    request<EditProposal>(`/api/v1/edits/${editId}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    }),
+
+  applyEdits: (taskId: string) =>
+    request<ApplyEditsResult>(`/api/v1/tasks/${taskId}/edits/apply`, { method: "POST" }),
+
+  applyPendingEdits: (taskId: string) =>
+    request<ApplyEditsResult>(`/api/v1/tasks/${taskId}/edits/apply-pending`, {
+      method: "POST",
+    }),
+
+  setAutoApply: (taskId: string, enabled: boolean) =>
+    request<AutoApplyResult>(`/api/v1/tasks/${taskId}/auto-apply`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+
+  exportPreview: (taskId: string) =>
+    request<ExportPreview>(`/api/v1/tasks/${taskId}/export-preview`),
+
+  exportBundle: (taskId: string, acknowledgedRisks = false) =>
     request<ExportBundle>(`/api/v1/tasks/${taskId}/exports`, {
       method: "POST",
-      body: JSON.stringify({ acknowledged_risks: true }),
+      body: JSON.stringify({ acknowledged_risks: acknowledgedRisks }),
     }),
 
   requestExport: (taskId: string, includePdf = false) =>

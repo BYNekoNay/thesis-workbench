@@ -18,12 +18,15 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 
 from app import __version__
+from app.api.analysis import router as analysis_router
 from app.api.artifacts import router as artifacts_router
 from app.api.audit_export import router as audit_export_router
 from app.api.catalog import router as catalog_router
 from app.api.conversations import router as conversations_router
+from app.api.edits import router as edits_router
 from app.api.exports import router as exports_router
 from app.api.health import router as health_router
+from app.api.issues import router as issues_router
 from app.api.patches import router as patches_router
 from app.api.preview import router as preview_router
 from app.api.relations import router as relations_router
@@ -110,7 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=resolved.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["content-type", "x-request-id", "authorization"],
         expose_headers=["x-request-id"],
     )
@@ -130,6 +133,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(exports_router)
     app.include_router(catalog_router)
     app.include_router(conversations_router)
+    app.include_router(edits_router)
+    app.include_router(analysis_router)
+    app.include_router(issues_router)
 
     @app.get("/", include_in_schema=False)
     def index() -> dict[str, str]:

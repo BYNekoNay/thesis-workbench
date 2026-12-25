@@ -29,6 +29,7 @@ from app.models.agent import (
     ArtifactRow,
     ConfirmationRow,
     ConversationRow,
+    EditRow,
     EventRow,
     IdempotencyRow,
     MessageRow,
@@ -135,6 +136,61 @@ class TaskStore:
             .order_by(ArtifactRow.created_at, ArtifactRow.name)
         )
         return list(self.session.execute(statement).scalars())
+
+    def active_artifact(self, task_id: str) -> ArtifactRow | None:
+        task = self.require_task(task_id)
+        if not task.active_artifact_id:
+            return None
+        row = self.session.get(ArtifactRow, task.active_artifact_id)
+        if row is None or row.task_id != task_id or not row.storage_path:
+            return None
+        return row
+
+    def set_active_artifact(self, task_id: str, artifact_id: str) -> ArtifactRow:
+        """切换当前派生稿；只允许本任务的 DOCX 文件型 Artifact。"""
+        task = self.require_task(task_id)
+        row = self.session.get(ArtifactRow, artifact_id)
+        if row is None or row.task_id != task_id:
+            raise NotFoundError("Artifact", artifact_id)
+        if row.kind not in {"source_file", "edited_docx", "patched_docx", "rewritten_docx"}:
+            raise ConflictError("该 Artifact 不是可回退的论文版本", code="artifact_not_versionable")
+        if not row.storage_path:
+            raise ConflictError("该 Artifact 没有文件内容", code="artifact_file_missing")
+        task.active_artifact_id = artifact_id
+        self.touch(task)
+        self.session.flush()
+        return row
+
+    def artifact_lineage(self, task_id: str, artifact_id: str) -> list[ArtifactRow]:
+        """从指定版本沿 parent_artifact_id 回溯，返回 [自身, 父, 祖父...]。"""
+        lineage: list[ArtifactRow] = []
+        seen: set[str] = set()
+        current: str | None = artifact_id
+        while current and current not in seen:
+            seen.add(current)
+            row = self.session.get(ArtifactRow, current)
+            if row is None or row.task_id != task_id:
+                break
+            lineage.append(row)
+            current = row.parent_artifact_id
+        return lineage
+
+    def rollback_applied_edits(self, task_id: str, active_artifact_id: str) -> list[EditRow]:
+        """回退到某版本时，把不在该谱系上的“已应用”提案退回 pending。
+
+        这样再次应用修改时不会把回退掉的后续编辑重新带回来；用户仍可在
+        修改卡里重新确认这些提案。
+        """
+        lineage_ids = {row.id for row in self.artifact_lineage(task_id, active_artifact_id)}
+        reverted: list[EditRow] = []
+        for row in self.edits(task_id):
+            if row.status == "applied" and row.applied_artifact_id not in lineage_ids:
+                row.status = "pending"
+                row.applied_artifact_id = None
+                row.applied_at = None
+                reverted.append(row)
+        self.session.flush()
+        return reverted
 
     def record_artifact(
         self,
@@ -643,8 +699,96 @@ class TaskStore:
         self.session.flush()
         return row
 
+    # ------------------------------------------------------------ 修改提案（edits）
+
+    def save_edit(
+        self,
+        *,
+        task_id: str,
+        paragraph_node_id: str,
+        locator: str,
+        original: str,
+        suggested: str,
+        reason: str,
+        operation: str = "replace",
+    ) -> EditRow:
+        existing = self.session.execute(
+            select(EditRow).where(
+                EditRow.task_id == task_id,
+                EditRow.locator == locator,
+                EditRow.suggested == suggested,
+                EditRow.operation == operation,
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing
+        row = EditRow(
+            id=new_id("edit"),
+            task_id=task_id,
+            paragraph_node_id=paragraph_node_id,
+            locator=locator,
+            operation=operation,
+            original=original,
+            suggested=suggested,
+            reason=reason,
+            status="pending",
+            created_at=utcnow(),
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def edits(self, task_id: str) -> list[EditRow]:
+        statement = (
+            select(EditRow)
+            .where(EditRow.task_id == task_id)
+            .order_by(EditRow.created_at, EditRow.id)
+        )
+        return list(self.session.execute(statement).scalars())
+
+    def get_edit(self, edit_id: str) -> EditRow:
+        row = self.session.get(EditRow, edit_id)
+        if row is None:
+            raise NotFoundError("修改提案", edit_id)
+        return row
+
+    def decide_edit(self, edit_id: str, *, decision: str) -> EditRow:
+        """pending → accepted/rejected；已应用不可改；同一决议重复提交幂等。"""
+        row = self.get_edit(edit_id)
+        if decision not in {"accepted", "rejected"}:
+            raise ConflictError("decision 只能是 accepted 或 rejected", code="invalid_decision")
+        if row.status == decision:
+            return row
+        if row.status in {"accepted", "rejected", "applied"}:
+            raise ConflictError(
+                f"修改提案已经是 {row.status}，不能再改为 {decision}",
+                code="edit_already_decided",
+            )
+        row.status = decision
+        row.decided_at = utcnow()
+        self.session.flush()
+        return row
+
+    def mark_edits_applied(self, edit_ids: list[str], *, artifact_id: str) -> None:
+        for edit_id in edit_ids:
+            row = self.get_edit(edit_id)
+            row.status = "applied"
+            row.applied_artifact_id = artifact_id
+            row.applied_at = utcnow()
+        self.session.flush()
+
+    def reset_accepted_edits(self, task_id: str) -> list[EditRow]:
+        """把已接受但还没应用的提案撤回为 pending（应用失败时回滚状态）。"""
+        rows = [row for row in self.edits(task_id) if row.status == "accepted"]
+        for row in rows:
+            row.status = "pending"
+            row.decided_at = None
+        self.session.flush()
+        return rows
+
 
 __all__ = [
+    "EditRow",
     "PatchPlanRow",
     "StepSpec",
     "SuggestionPlanRow",

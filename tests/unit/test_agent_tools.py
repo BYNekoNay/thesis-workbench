@@ -63,6 +63,33 @@ def test_tool_names_are_valid_function_names() -> None:
         assert spec.name.replace("_", "").replace("-", "").isalnum(), spec.name
 
 
+def test_typography_tool_is_write_scoped() -> None:
+    """排版修复会写派生副本，必须走授权卡，不能被当成只读工具直执行。"""
+    spec = build_agent_tool_map()["fix_typography_issues"]
+    assert spec.access == "write"
+    assert "fix_typography_issues" in {item.name for item in build_agent_tools()}
+
+
+def test_edit_producing_tools_are_write_scoped() -> None:
+    """生成修改提案也会写任务记录，且自动应用时会写派生副本，必须经授权。"""
+    tools = build_agent_tool_map()
+    for name in ("propose_edits", "fix_structure_issues", "fix_numbering_issues"):
+        assert tools[name].access == "write", name
+
+
+def test_read_only_tools_never_require_authorization() -> None:
+    tools = build_agent_tool_map()
+    read_tools = {
+        "get_document_overview",
+        "list_format_findings",
+        "list_relation_issues",
+        "list_rules",
+        "list_paragraphs",
+    }
+    assert {name for name, spec in tools.items() if spec.access == "read"} == read_tools
+    assert tools["propose_rewrites"].access == "external"
+
+
 def test_overview_reports_structure_without_inventing_fields(tmp_path: Path) -> None:
     payload = _call("get_document_overview", _Ctx(_ir(tmp_path)))
 
@@ -116,3 +143,26 @@ def test_paragraphs_carry_locator_for_citation(tmp_path: Path) -> None:
     first = payload["paragraphs"][0]
     assert first["locator"].startswith("docx:")
     assert first["node_id"]
+
+
+def test_paragraphs_can_start_from_an_empty_heading_locator(tmp_path: Path) -> None:
+    """空标题也要能用 from_locator 定位：它是 AI 提修改提案的入口。"""
+    from docx import Document
+
+    path = tmp_path / "empty-heading.docx"
+    document = Document()
+    document.add_paragraph("正文第一段")
+    document.add_paragraph("", style="Heading 1")
+    document.save(str(path))
+    ir = parse_docx(path, filename=path.name, sha256="e" * 64, size_bytes=path.stat().st_size)
+
+    payload = _call(
+        "list_paragraphs",
+        _Ctx(ir),
+        {"from_locator": "docx:body/p[1]", "limit": 2},
+    )
+
+    assert "error" not in payload
+    assert payload["paragraphs"][0]["locator"] == "docx:body/p[1]"
+    assert payload["paragraphs"][0]["text"] == ""
+    assert payload["paragraphs"][0]["kind"] == "heading"

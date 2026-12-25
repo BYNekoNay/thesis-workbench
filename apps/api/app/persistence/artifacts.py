@@ -11,6 +11,7 @@ from app.models.agent import ArtifactRow
 from app.persistence.store import TaskStore
 from app.storage.local import LocalArtifactStore
 from document_ir import DocumentIR
+from docx_engine import parse_docx
 
 
 def make_artifact_lookup(session: Session, storage: LocalArtifactStore) -> ArtifactLookup:
@@ -60,6 +61,33 @@ def load_task_ir(session: Session, task_id: str) -> DocumentIR:
     return DocumentIR.from_dict(ir_row.content)
 
 
+def load_active_ir(
+    session: Session, task_id: str, storage: LocalArtifactStore | None
+) -> DocumentIR:
+    """当前补丁基线的 DocumentIR：有 active 派生稿就现场解析，否则退回原稿缓存。
+
+    应用修改前要用基稿自己的段落文本核对 ``original``；拿原稿 IR 去核对
+    active 副本会把已经改过的段落判成“原文已变”。
+    """
+    if storage is None:
+        return load_task_ir(session, task_id)
+    active = TaskStore(session).active_artifact(task_id)
+    if (
+        active is None
+        or active.role == "thesis"
+        or active.kind == "source_file"
+        or not active.storage_path
+    ):
+        return load_task_ir(session, task_id)
+    path = storage.resolve(active.storage_path)
+    return parse_docx(
+        path,
+        filename=active.filename or active.name,
+        sha256=active.sha256,
+        size_bytes=active.size_bytes,
+    )
+
+
 def find_artifact(session: Session, task_id: str, artifact_id: str) -> ArtifactRow:
     row = session.get(ArtifactRow, artifact_id)
     if row is None or row.task_id != task_id:
@@ -74,4 +102,10 @@ def find_by_checksum(session: Session, task_id: str, sha256: str) -> ArtifactRow
     return session.execute(statement).scalars().first()
 
 
-__all__ = ["find_artifact", "find_by_checksum", "load_task_ir", "make_artifact_lookup"]
+__all__ = [
+    "find_artifact",
+    "find_by_checksum",
+    "load_active_ir",
+    "load_task_ir",
+    "make_artifact_lookup",
+]

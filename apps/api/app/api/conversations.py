@@ -3,8 +3,9 @@
 一轮对话 = 一次 Agent 循环：模型自己决定调哪些只读工具，循环结束后把
 "用户问题 + AI 回答 + 工具调用摘要"落库。工具原始返回值不入库（太大且可重算）。
 
-**中断-授权-恢复**：模型想调用会对外发送正文的工具（``access="external"``）时，
-编排层不会执行它，而是让循环停下；这里为它建一张确认单，界面上表现为"确认卡"。
+**中断-授权-恢复**：模型想调用会写任务记录/文件或对外发送正文的工具
+（``access="write"`` / ``"external"``）时，编排层不会执行它，而是让循环停下；
+这里为它建一张确认单，界面上表现为"确认卡"。
 人批准后调 ``/resume``——该端点**只接受 confirmation_id，不接受任何执行参数**：
 要执行什么、发给谁，全部从确认单里读，客户端与模型都无法在恢复时偷换内容。
 """
@@ -18,18 +19,63 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from app.agent.agent_tools import AgentToolContext, build_agent_tool_map
+from app.agent.edit_apply import apply_accepted_edits
 from app.agent.orchestrator import AgentLoop, AgentTurn
 from app.api.tasks import SessionDep, _iso_utc
 from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.domain.errors import ConflictError, NotFoundError
-from app.models.agent import MessageRow
+from app.models.agent import MessageRow, TaskRow
+from app.persistence.artifacts import load_task_ir
 from app.persistence.store import TaskStore, utcnow
 from model_gateway.types import Message, ToolCall
+from rule_engine import get_preset_rule_pack
 
 router = APIRouter(prefix="/api/v1", tags=["conversations"])
 
 MAX_MESSAGE_CHARS = 4000
 HISTORY_LIMIT = 40
+
+# 写类工具的授权卡文案：标题与说明要能让人看懂"批准之后会发生什么"。
+_WRITE_PENDING_COPY: dict[str, tuple[str, str]] = {
+    "extract_rules_from_template": (
+        "确认从模板提取格式规则",
+        "确认后才会读取学校模板并生成草稿规则包；草稿不参与审计，模板与原稿都不会被修改。",
+    ),
+    "confirm_rules": (
+        "确认规则包",
+        "确认后这批规则会被当作学校要求参与格式审计；如果条目里有模板笔误，请先拒绝并在对话里说明。",
+    ),
+    "use_standard_rules": (
+        "确认使用内置标准格式",
+        "确认后会用国标基线（A4、页边距、正文宋体 12pt）参与格式审计。"
+        "这是通用标准，不是你们学校的具体规定；有学校模板时建议上传后再提取。",
+    ),
+    "fix_typography_issues": (
+        "确认按规则包修排版",
+        "确认后会按已确认的规则包修改页边距、正文字号/中文字体、固定行距和各级标题字号，"
+        "写入新的派生副本；之前的编号/结构修复会保留，原稿不变。",
+    ),
+    "propose_edits": (
+        "确认记录修改提案",
+        "确认后才会把修改提案写入任务记录，不改原稿；若任务开启「自动应用修改」，"
+        "本轮会直接写入新的派生副本。拒绝则不记录提案、不写任何文件。",
+    ),
+    "fix_structure_issues": (
+        "确认生成标题修复提案",
+        "确认后才会检查标题并生成修复提案（补空格、删空标题、补全编号并套用标题样式、"
+        "章内编号重排）；若任务开启「自动应用修改」，本轮会直接写入新的派生副本，原稿不变。"
+        "拒绝则不检查、不写任何文件。",
+    ),
+    "fix_numbering_issues": (
+        "确认生成编号修复提案",
+        "确认后才会检查图表/公式题注、参考文献与正文引用并生成修复提案；"
+        "若任务开启「自动应用修改」，本轮会直接写入新的派生副本，原稿不变。"
+        "拒绝则不检查、不写任何文件。",
+    ),
+}
+
+# 会产生修改提案、并可能在自动应用开启时写派生副本的写类工具。
+_EDIT_WRITE_TOOLS = frozenset({"propose_edits", "fix_structure_issues", "fix_numbering_issues"})
 
 
 class SendMessageIn(BaseModel):
@@ -106,6 +152,131 @@ def _context(request: Request, session: Any, store: TaskStore, task_id: str) -> 
         task_id=task_id,
         gateway=request.app.state.model_gateway,
         registry=request.app.state.tool_registry,
+        artifact_store=request.app.state.artifact_store,
+        storage=request.app.state.artifact_store,
+        max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+    )
+
+
+def _rule_preview(store: TaskStore, task_id: str) -> list[dict[str, Any]]:
+    """授权卡里列出当前规则包的前几条，让人能在点头前看见要确认什么。"""
+    row = store.current_rule_pack(task_id)
+    if row is None:
+        return []
+    rules = (row.content or {}).get("rules") or []
+    return [
+        {
+            "label": str(item.get("path", "")),
+            "detail": f"{item.get('value')}（{item.get('status')}）",
+        }
+        for item in rules[:10]
+    ]
+
+
+def _preset_preview(name: str) -> list[dict[str, Any]]:
+    """标准格式授权卡：直接列出将要生效的默认取值。"""
+    preset = get_preset_rule_pack(name)
+    if preset is None:
+        return []
+    return [
+        {"label": rule.path, "detail": f"{rule.value}（默认标准）"}
+        for rule in sorted(preset.rules.values(), key=lambda item: item.path)
+    ]
+
+
+def _pending_edit_ids(store: TaskStore, task_id: str) -> set[str]:
+    return {row.id for row in store.edits(task_id) if row.status == "pending"}
+
+
+def _auto_apply_note(
+    request: Request,
+    session: Any,
+    store: TaskStore,
+    task: TaskRow,
+    before_ids: set[str],
+) -> str:
+    """自动应用模式：把**本轮新产生**的提案一次性写入副本，返回补充说明。
+
+    只处理本轮新增的提案：历史遗留的待确认条目仍留在预览里，避免把用户还没看过的
+    旧提案（比如 AI 的占位标题）一起改掉。失败则回滚为待确认，不静默吞掉。
+    """
+    if not getattr(task, "auto_apply_edits", False):
+        return ""
+    pending = [
+        row for row in store.edits(task.id) if row.status == "pending" and row.id not in before_ids
+    ]
+    if not pending:
+        return ""
+    try:
+        for row in pending:
+            store.decide_edit(row.id, decision="accepted")
+        session.flush()
+        result = apply_accepted_edits(
+            store=store,
+            storage=request.app.state.artifact_store,
+            task_id=task.id,
+            ir=load_task_ir(session, task.id),
+            max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+        )
+        store.mark_edits_applied(list(result.applied_edit_ids), artifact_id=result.artifact.id)
+        return (
+            f"\n\n已自动应用 {len(result.applied_edit_ids)} 条修改："
+            "预览里绿色段落就是改后的副本，原稿未变。"
+        )
+    except Exception as exc:  # 应用失败要让用户看见，提案退回待确认
+        store.reset_accepted_edits(task.id)
+        return f"\n\n自动应用失败：{exc}。提案保留为待确认，可在预览里手动处理。"
+
+
+def _clip_detail(value: object, limit: int = 160) -> str:
+    text = str(value or "").strip()
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _edit_write_items(
+    tool_name: str, arguments: dict[str, Any], *, auto_apply: bool
+) -> list[dict[str, Any]]:
+    """授权卡里列出编辑类写工具将产生什么，以及是否会直接写入派生副本。"""
+    items: list[dict[str, Any]] = []
+    if tool_name == "propose_edits":
+        edits = arguments.get("edits")
+        if isinstance(edits, list):
+            for index, item in enumerate(edits[:5], 1):
+                if not isinstance(item, dict):
+                    continue
+                locator = str(item.get("locator") or "")
+                action = str(item.get("action") or "replace")
+                if action == "delete":
+                    detail = f"{locator} 删除整段"
+                else:
+                    detail = f"{locator} → {_clip_detail(item.get('new_text'))}"
+                reason = str(item.get("reason") or "").strip()
+                if reason:
+                    detail += f"（{_clip_detail(reason, 60)}）"
+                items.append({"label": f"修改 {index}", "detail": detail})
+            if len(edits) > 5:
+                items.append({"label": "其余修改", "detail": f"另有 {len(edits) - 5} 条"})
+    items.append(
+        {
+            "label": "写入方式",
+            "detail": (
+                "已开启自动应用：批准后会把新提案直接写入派生副本，原稿不变。"
+                if auto_apply
+                else "未开启自动应用：批准后只记录提案，需在预览里确认后再写入副本。"
+            ),
+        }
+    )
+    return items
+
+
+def _auto_apply_suffix(task: TaskRow) -> str | None:
+    if not getattr(task, "auto_apply_edits", False):
+        return None
+    return (
+        "本任务已开启「自动应用修改」：你调用 propose_edits、fix_structure_issues 或 "
+        "fix_numbering_issues 后，用户在授权卡上批准时系统会直接把新提案写入副本，"
+        "不需要再让用户逐条确认。请直接告诉用户改了哪些地方；空标题等需要用户决定的内容，"
+        "仍在对话里提问。"
     )
 
 
@@ -137,7 +308,7 @@ def send_message(
     task_id: str, payload: SendMessageIn, request: Request, session: SessionDep
 ) -> SendMessageOut:
     store = TaskStore(session)
-    store.require_task(task_id)
+    task = store.require_task(task_id)
     conversation = store.ensure_conversation(task_id)
 
     # 先把历史读出来再落用户消息，避免把本轮问题重复塞进上下文。
@@ -148,50 +319,88 @@ def send_message(
     # 万一下游失败，用户这条消息也仍然在。
     session.commit()
 
+    before_edit_ids = _pending_edit_ids(store, task_id)
     loop = AgentLoop(gateway=request.app.state.model_gateway, tools=build_agent_tool_map())
     turn = loop.run(
         _context(request, session, store, task_id),
         history,
         user_message=payload.content,
         task_id=task_id,
+        system_suffix=_auto_apply_suffix(task),
     )
 
+    auto_note = _auto_apply_note(request, session, store, task, before_edit_ids)
     reply_row = store.append_message(
         conversation.id,
         role="assistant",
-        content=turn.reply,
+        content=turn.reply + auto_note,
         tool_traces=_traces(turn),
         stopped_reason=turn.stopped_reason,
     )
 
     pending_confirmation_id: str | None = None
     if turn.stopped_reason == "needs_confirmation" and turn.pending_tool:
+        spec = build_agent_tool_map().get(turn.pending_tool)
+        access = spec.access if spec is not None else "external"
         destination = str(getattr(request.app.state.model_gateway, "destination", "") or "外部模型")
-        confirmation = store.create_confirmation(
-            task_id=task_id,
-            # 不属于步骤流，用固定值占位（导出确认也这么做）。
-            step_id="agent",
-            kind=ConfirmationKind.agent_external_call,
-            title="确认把论文段落发送到外部模型",
-            summary=(
+
+        if access == "write":
+            # 写类工具（提取规则 / 确认规则）不发送正文，授权卡只说明会发生什么。
+            title, summary = _WRITE_PENDING_COPY.get(
+                turn.pending_tool, ("确认执行这一步", "确认后才会执行；拒绝则不产生任何产物。")
+            )
+            items: list[dict[str, Any]] = [{"label": "操作", "detail": turn.pending_tool}]
+            if turn.pending_tool in _EDIT_WRITE_TOOLS:
+                items.extend(
+                    _edit_write_items(
+                        turn.pending_tool,
+                        turn.pending_arguments,
+                        auto_apply=bool(getattr(task, "auto_apply_edits", False)),
+                    )
+                )
+            if turn.pending_tool == "confirm_rules":
+                items.extend(_rule_preview(store, task_id))
+            elif turn.pending_tool == "use_standard_rules":
+                items.extend(
+                    _preset_preview(str(turn.pending_arguments.get("preset") or "gb_t_7713_2"))
+                )
+            payload_fields: dict[str, Any] = {
+                "message_id": reply_row.id,
+                "tool": turn.pending_tool,
+                "arguments": turn.pending_arguments,
+                "user_message": payload.content,
+            }
+        else:
+            title = "确认把论文段落发送到外部模型"
+            summary = (
                 f"确认后才会把选中段落发送到 {destination}；"
                 "拒绝则不发送、跳过这一步润色，原稿不受任何影响。"
-            ),
-            items=[
+            )
+            items = [
                 {"label": "工具", "detail": turn.pending_tool},
                 {
                     "label": "参数",
                     "detail": json.dumps(turn.pending_arguments, ensure_ascii=False),
                 },
                 {"label": "发送目的地", "detail": destination},
-            ],
-            payload={
+            ]
+            payload_fields = {
                 "message_id": reply_row.id,
                 "tool": turn.pending_tool,
                 "arguments": turn.pending_arguments,
                 "destination": destination,
                 "user_message": payload.content,
-            },
+            }
+
+        confirmation = store.create_confirmation(
+            task_id=task_id,
+            # 不属于步骤流，用固定值占位（导出确认也这么做）。
+            step_id="agent",
+            kind=ConfirmationKind.agent_external_call,
+            title=title,
+            summary=summary,
+            items=items,
+            payload=payload_fields,
         )
         pending_confirmation_id = confirmation.id
 
@@ -220,7 +429,7 @@ def resume_message(
     session: SessionDep,
 ) -> SendMessageOut:
     store = TaskStore(session)
-    store.require_task(task_id)
+    task = store.require_task(task_id)
 
     confirmation = next(
         (item for item in store.confirmations(task_id) if item.id == payload.confirmation_id),
@@ -268,7 +477,11 @@ def resume_message(
     )
     history = _history([row for row in rows if row.seq < user_row.seq])
 
+    # 恢复同样先提交再调模型：模型调用会写 model_calls，长事务会把它锁在 SQLite 外面。
+    session.commit()
+
     call = ToolCall(id=f"call_{confirmation.id}", name=tool_name, arguments=dict(arguments))
+    before_edit_ids = _pending_edit_ids(store, task_id)
     loop = AgentLoop(gateway=request.app.state.model_gateway, tools=build_agent_tool_map())
     turn = loop.run(
         _context(request, session, store, task_id),
@@ -276,12 +489,14 @@ def resume_message(
         user_message=str(info.get("user_message") or user_row.content),
         task_id=task_id,
         seed_calls=(call,),
+        system_suffix=_auto_apply_suffix(task),
     )
 
+    auto_note = _auto_apply_note(request, session, store, task, before_edit_ids)
     reply_row = store.append_message(
         conversation.id,
         role="assistant",
-        content=turn.reply,
+        content=turn.reply + auto_note,
         tool_traces=_traces(turn),
         stopped_reason=turn.stopped_reason,
     )

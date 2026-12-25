@@ -21,6 +21,85 @@ def _ir(path: Path):
     return parse_docx(path, filename=path.name, sha256="a" * 64, size_bytes=path.stat().st_size)
 
 
+def test_caption_chapter_mismatch_is_reported(tmp_path: Path) -> None:
+    """题注编号里的章号必须与它实际所在的章一致（表 2-5 出现在第 3 章）。"""
+    from docx import Document
+
+    path = tmp_path / "misplaced-caption.docx"
+    document = Document()
+    document.add_heading("3 需求分析", level=1)
+    document.add_paragraph("表 2.5 需求图")
+    document.save(str(path))
+
+    report = build_relations(_ir(path))
+    issue = next(item for item in report.issues if item.code == "caption_chapter_mismatch")
+
+    assert issue.severity == "P2"
+    assert issue.details["number"] == "2-5"
+    assert issue.details["chapter"] == 2
+    assert issue.details["actual_chapter"] == 3
+    assert issue.locator.startswith("docx:body/p[")
+
+
+def test_textbox_caption_is_counted_and_checked(tmp_path: Path) -> None:
+    """图题注放进浮动文本框时，也要被编号检查看见（它不是正文段落）。"""
+    from docx import Document
+
+    from tests.fixtures.docx_files import add_textbox_caption
+
+    path = tmp_path / "textbox-caption.docx"
+    document = Document()
+    document.add_heading("4 系统设计", level=1)
+    add_textbox_caption(document, "图3.5实体联系图")
+    document.save(str(path))
+
+    report = build_relations(_ir(path))
+    assert report.counts["captions"] == 1
+    assert report.captions[0].kind == "figure"
+    issue = next(item for item in report.issues if item.code == "caption_chapter_mismatch")
+    assert issue.details["textbox"] is True
+    assert issue.details["actual_chapter"] == 4
+
+
+def test_bare_caption_without_prefix_resolves_citation(tmp_path: Path) -> None:
+    """有的文档只写"4.1 新闻资讯"当题注（没有"图"前缀），紧挨着图片才能认。"""
+    from docx import Document
+
+    from tests.fixtures.docx_files import _PNG
+
+    image = tmp_path / "px.png"
+    image.write_bytes(_PNG)
+    path = tmp_path / "bare-caption.docx"
+    document = Document()
+    document.add_heading("4 系统设计", level=1)
+    document.add_picture(str(image))
+    document.add_paragraph("4.1 新闻资讯")
+    document.add_paragraph("如图4.1所示。")
+    document.save(str(path))
+
+    report = build_relations(_ir(path))
+
+    assert [(item.kind, item.number) for item in report.captions] == [("figure", "4-1")]
+    assert not [item for item in report.issues if item.code == "dangling_citation"]
+
+
+def test_equation_citation_without_captions_is_needs_review(tmp_path: Path) -> None:
+    """全文没有公式题注时，式引用无法核实，不能武断判成"悬空"。"""
+    from docx import Document
+
+    path = tmp_path / "equation-citation.docx"
+    document = Document()
+    document.add_heading("2 方法", level=1)
+    document.add_paragraph("如式（2.1）所示，目标函数可以写成……")
+    document.save(str(path))
+
+    report = build_relations(_ir(path))
+    issues = [item for item in report.issues if item.code == "equation_citation_unverified"]
+
+    assert issues and issues[0].details["needs_review"] is True
+    assert not [item for item in report.issues if item.code == "dangling_citation"]
+
+
 def test_parse_caption() -> None:
     assert parse_caption("图 1-2 系统结构") == ("figure", "1-2", 1, 2)
     assert parse_caption("表 2-1 参数") == ("table", "2-1", 2, 1)

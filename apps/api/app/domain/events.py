@@ -29,6 +29,7 @@ class EventType(StrEnum):
     confirmation_requested = "confirmation.requested"
     confirmation_resolved = "confirmation.resolved"
     artifact_created = "artifact.created"
+    artifact_activated = "artifact.activated"
     tool_called = "tool.called"
     audit_updated = "audit.updated"
 

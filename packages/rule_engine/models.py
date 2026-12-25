@@ -46,6 +46,8 @@ class PackStatus(StrEnum):
 class SourceKind(StrEnum):
     template = "template"
     guideline_pdf = "guideline_pdf"
+    # 学校规范文档（.doc/.docx 转文本后人工整理）：每条规则都必须带原文引文。
+    guideline_doc = "guideline_doc"
     user = "user"
     # 内置预设：代码里的默认值，没有可引用的原文，不能冒充学校规定。
     preset = "preset"

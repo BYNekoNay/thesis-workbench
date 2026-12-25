@@ -44,8 +44,13 @@ class TaskRow(Base):
     # 当前生效的规则包（U-005）。
     rule_pack_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     rule_pack_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 当前生效的派生稿（版本回退）：后续修复、预览、导出都基于它。
+    active_artifact_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     # 是否把润色建议纳入步骤流（默认 false：不自动把正文发给模型）。
     content_review: Mapped[bool] = mapped_column(default=False, nullable=False)
+    # 对话式修改是否自动应用：默认关闭，先生成提案等逐条/批量确认；
+    # 开启后授权批准写入类工具时会把新提案直接写入派生副本。
+    auto_apply_edits: Mapped[bool] = mapped_column(default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -85,6 +90,8 @@ class ArtifactRow(Base):
     confirmed: Mapped[bool] = mapped_column(default=False, nullable=False)
     # 文件型 Artifact（U-004）：role/filename/storage_path/media_type/origin。
     role: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # 派生稿谱系：新版本指向它的直接来源。原稿为 None。
+    parent_artifact_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     media_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
     storage_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -258,6 +265,67 @@ class SuggestionPlanRow(Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class EditRow(Base):
+    """对话式 Agent 提出的逐条修改提案（标红 → 确认 → 应用到副本 → 标绿）。
+
+    与 ``suggestions`` 的区别：建议是"模型改写整段文字"，修改是"按 locator 精确替换
+    一段文字（含空标题补文字、题注改编号）"。行本身不可变，只改 status。
+    """
+
+    __tablename__ = "edits"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    paragraph_node_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    locator: Mapped[str] = mapped_column(String(200), nullable=False)
+    # replace：把段落文字换成 suggested；delete：删除该段落（suggested 为空串）。
+    operation: Mapped[str] = mapped_column(String(16), nullable=False, default="replace")
+    original: Mapped[str] = mapped_column(Text, nullable=False)
+    suggested: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    applied_artifact_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("task_id", "locator", "suggested", name="uq_edits_task_locator_new"),
+    )
+
+
+class IssueDecisionRow(Base):
+    """人工项台账：不可自动修、被跳过或被安全守卫拦下的问题。
+
+    指纹由“问题代码 + locator + 当前值 + 期望值”稳定生成；同一任务同一指纹只有一行，
+    状态在多次运行之间保留，避免每次重跑都重新冒出同一批人工项。
+    """
+
+    __tablename__ = "issue_decisions"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    code: Mapped[str] = mapped_column(String(120), nullable=False)
+    severity: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    locator: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    current: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    expected: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    suggested_action: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open", index=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("task_id", "fingerprint", name="uq_issue_decisions_task_fp"),
+    )
+
+
 class ConversationRow(Base):
     """一个任务一条对话。
 
@@ -310,8 +378,10 @@ __all__ = [
     "Base",
     "ConfirmationRow",
     "ConversationRow",
+    "EditRow",
     "EventRow",
     "IdempotencyRow",
+    "IssueDecisionRow",
     "MessageRow",
     "ModelCallRow",
     "PatchPlanRow",
