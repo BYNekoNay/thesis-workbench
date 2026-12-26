@@ -89,7 +89,7 @@ try {
         $source = $item.FullName
         $target = Join-Path $OutputDir ($item.BaseName + '.docx')
 
-        if ((-not $Force) -and (Test-Path $target)) {
+        if ((-not $Force) -and (Test-Path -LiteralPath $target)) {
             $records += [pscustomobject]@{
                 source = $source
                 target = $target

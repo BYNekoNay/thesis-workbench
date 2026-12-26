@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,23 +62,36 @@ def convert_to_pdf(
         raise RenderUnavailable("未找到 LibreOffice(soffice)，无法把 DOCX 渲染成 PDF")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    completed = subprocess.run(
-        [
-            str(binary),
-            "--headless",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            str(out_dir),
-            str(source),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
     pdf_path = out_dir / f"{source.stem}.pdf"
+    pdf_path.unlink(missing_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="tsw-lo-profile-") as profile_dir:
+            completed = subprocess.run(
+                [
+                    str(binary),
+                    f"-env:UserInstallation={Path(profile_dir).resolve().as_uri()}",
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    str(out_dir),
+                    str(source),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+    except subprocess.TimeoutExpired as exc:
+        pdf_path.unlink(missing_ok=True)
+        raise RenderUnavailable(
+            f"LibreOffice 转换超时（>{timeout_s:.0f}s），未生成页面预览"
+        ) from exc
+    except OSError as exc:
+        pdf_path.unlink(missing_ok=True)
+        raise RenderUnavailable(f"LibreOffice 无法启动：{type(exc).__name__}") from exc
     if completed.returncode != 0 or not pdf_path.exists():
+        pdf_path.unlink(missing_ok=True)
         raise RenderUnavailable(
             f"LibreOffice 转换失败（exit={completed.returncode}），未生成页面预览"
         )

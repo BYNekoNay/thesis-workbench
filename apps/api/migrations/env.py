@@ -22,9 +22,10 @@ for candidate in (str(API_DIR), str(REPO_ROOT)):
         sys.path.insert(0, candidate)
 
 from app.core.config import get_settings  # noqa: E402
+from app.models.agent import Base  # noqa: E402
 
 config = context.config
-target_metadata = None
+target_metadata = Base.metadata
 
 
 def _database_url() -> str:

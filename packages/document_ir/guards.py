@@ -17,6 +17,11 @@ UNSAFE_DELETE_FACTS: tuple[tuple[str, str], ...] = (
     ("has_field", "含域/交叉引用"),
     ("has_bookmark", "含书签"),
     ("has_textbox", "含文本框"),
+    ("has_footnote", "含脚注/尾注"),
+    ("has_comment", "含批注"),
+    ("has_tracked_change", "含修订痕迹"),
+    ("has_hyperlink", "含超链接"),
+    ("has_sdt", "含内容控件"),
     ("has_non_whitespace_run", "仍有非空文字"),
 )
 

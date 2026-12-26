@@ -89,8 +89,25 @@ export type {
 
 const API_BASE = process.env.NEXT_PUBLIC_TSW_API_BASE_URL ?? "http://127.0.0.1:8000";
 
+export class ApiError extends Error {
+  status: number;
+  code: string | null;
+
+  constructor(message: string, status: number, code: string | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
 export function apiBaseUrl(): string {
   return API_BASE;
+}
+
+/** 非 local/test 环境后端要求 Bearer Token；未配置时不附带该请求头。 */
+export function apiToken(): string {
+  return process.env.NEXT_PUBLIC_TSW_API_TOKEN ?? "";
 }
 
 export function fileUrl(path: string): string {
@@ -102,24 +119,58 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!(init?.body instanceof FormData)) {
     headers.set("content-type", "application/json");
   }
+  const token = apiToken();
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  const timeoutSignal = AbortSignal.timeout(30_000);
+  const signal =
+    init?.signal !== undefined && init.signal !== null
+      ? AbortSignal.any([init.signal, timeoutSignal])
+      : timeoutSignal;
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers,
+    signal,
     cache: "no-store",
   });
   if (!response.ok) {
     let message = `请求失败（HTTP ${response.status}）`;
+    let code: string | null = null;
     try {
       const body = (await response.json()) as {
-        error?: { code?: string; message?: string };
+        error?: {
+          code?: string;
+          message?: string;
+          details?: { problems?: Array<{ path?: string; message?: string } | string> };
+        };
+        detail?: string | Array<{ loc?: Array<string | number>; msg?: string }>;
       };
+      if (body.error?.code) code = body.error.code;
       if (body.error?.message) {
         message = `${body.error.code ?? "error"}：${body.error.message}`;
+        const problems = body.error.details?.problems;
+        if (Array.isArray(problems) && problems.length > 0) {
+          const text = problems
+            .map((item) =>
+              typeof item === "string"
+                ? item
+                : `${item.path ?? "字段"} ${item.message ?? ""}`.trim(),
+            )
+            .join("；");
+          message = `${message}（${text}）`;
+        }
+      } else if (Array.isArray(body.detail)) {
+        const text = body.detail
+          .map((item) => `${(item.loc ?? []).join(".")}: ${item.msg ?? ""}`)
+          .join("；");
+        message = `请求校验失败：${text}`;
+        code = "validation_error";
+      } else if (typeof body.detail === "string") {
+        message = body.detail;
       }
     } catch {
       // 非 JSON 错误体：保留 HTTP 状态即可
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status, code);
   }
   return (await response.json()) as T;
 }
@@ -134,6 +185,17 @@ export const workbench = {
     }),
 
   task: (taskId: string) => request<TaskDetail>(`/api/v1/tasks/${taskId}`),
+
+  listTasks: () => request<{ tasks: Task[] }>("/api/v1/tasks?limit=50"),
+
+  runAudit: (taskId: string) =>
+    request<{
+      task_id: string;
+      report: AuditReport;
+      counts: Record<string, number>;
+      checksum: string;
+      warnings: string[];
+    }>(`/api/v1/tasks/${taskId}/audit/run`, { method: "POST" }),
 
   upload: (taskId: string, file: File, role: string) => {
     const form = new FormData();
@@ -191,6 +253,12 @@ export const workbench = {
   requestRuleConfirmation: (taskId: string) =>
     request<Confirmation>(`/api/v1/tasks/${taskId}/rules/request-confirmation`, {
       method: "POST",
+    }),
+
+  applySchoolPack: (taskId: string, preset: string) =>
+    request<RulePack>(`/api/v1/tasks/${taskId}/rules/school`, {
+      method: "POST",
+      body: JSON.stringify({ preset }),
     }),
 
   confirmRules: (taskId: string) =>
@@ -256,11 +324,27 @@ export const workbench = {
   exportPreview: (taskId: string) =>
     request<ExportPreview>(`/api/v1/tasks/${taskId}/export-preview`),
 
-  exportBundle: (taskId: string, acknowledgedRisks = false) =>
-    request<ExportBundle>(`/api/v1/tasks/${taskId}/exports`, {
+  exportWithApproval: async (taskId: string, includePdf = false): Promise<ExportBundle> => {
+    const pending = await request<ExportRequest>(`/api/v1/tasks/${taskId}/export-requests`, {
       method: "POST",
-      body: JSON.stringify({ acknowledged_risks: acknowledgedRisks }),
-    }),
+      body: JSON.stringify({ include_pdf: includePdf }),
+    });
+    const resolved = await request<ExportRequestResult>(
+      `/api/v1/tasks/${taskId}/export-requests/${pending.id}/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify({ decision: "approved" }),
+      },
+    );
+    if (!resolved.artifact) {
+      throw new Error("导出确认已批准，但后端没有生成导出包");
+    }
+    return {
+      artifact: resolved.artifact,
+      manifest: resolved.manifest ?? {},
+      warnings: resolved.warnings,
+    };
+  },
 
   requestExport: (taskId: string, includePdf = false) =>
     request<ExportRequest>(`/api/v1/tasks/${taskId}/export-requests`, {

@@ -15,8 +15,13 @@
 > 润色步骤通过创建任务时的 `content_review=true` 显式开启，且必须先确认发送范围才会调用模型。
 > 应用建议与导出都只读原稿、只写新的 Artifact；应用还支持 draft → confirm → apply 计划门禁。
 > 核心链路只依赖 Python 包；LibreOffice / OCR 都是可选增强，跨页与页码先用纯 Python 版式估算。
-> Web 端已有**最小工作台闭环**：上传 → 确认 → 审计/关系 → 润色决策/应用 → 导出 ZIP。
+> Web 端已有**单页工作台闭环**：任务历史切换 → 上传 → 确认 → 审计/关系 → 规则包编辑与学校预设 →
+> 润色建议/修复计划 → 导出 ZIP；SSE 具名事件自动重连、版本缓存清理与慢请求防覆盖已落地。
 > 页面渲染在没装 LibreOffice 的机器上会明确报不可用。
+>
+> 2026-12 已完成一轮 68 个 GitHub Issue 的系统性加固（数据库/SQLite 并发、路径与日志脱敏、Bearer 鉴权、
+> 文档引擎保真、版本链统一、确认/导出/审计事务、解析与规则覆盖、前端交互与部署）。
+> 详细追踪见 [docs/issue-tracking.md](docs/issue-tracking.md)。
 
 ## 快速开始（Windows）
 
@@ -49,6 +54,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1 -NoWeb
 # 先拿 2 篇小样验证，再跑全库
 python scripts/batch_theses.py --source "G:\毕业论文" --limit 2 --out var/batch/probe
 python scripts/batch_theses.py --source "G:\毕业论文" --out var/batch/full --school-pack panzhihua_thesis
+# 中断后从已有 run.json 续跑；只重跑失败项
+python scripts/batch_theses.py --source "G:\毕业论文" --out var/batch/full --resume --only-failed
 ```
 
 - `.doc`（Word 97-2003）会先经本机 **Word COM** 转成 `.docx`（`scripts/convert_legacy_doc.ps1`），
@@ -65,8 +72,10 @@ var/batch/<run_id>/
   <论文>/report.json      单篇报告（审计计数、关系缺陷、编辑原因、校验不变量）
   summary.md              总表 + 人工项清单（带 locator）
   summary.csv
-  run.json                逐篇结果与总 checksum（同一输入两次运行必须一致）
+  run.json                逐篇结果与总 checksum；每篇结束增量写 partial 清单，中断后可用 --resume 续跑
 ```
+
+- 启动批量前脚本会探测 `/api/v1/health`，API 不可用时直接以退出码 2 退出；`--limit` 拒绝负数。
 
 - 退出码：0 = 全部达标；1 = 有确定性缺陷未清零、自动可修残余未清零、规则覆盖不全，或仍有未处理的 P0/P1 人工项；2 = 环境/参数错误。
   批量会把“改前/改后/自动可修残余/人工项/规则覆盖率”写进 `summary.md` 与 `run.json`；
@@ -86,15 +95,17 @@ var/batch/<run_id>/
 
 `apps/web` 现在是可操作的单页工作台（客户端组件，调用同一套 REST API）：
 
-- 创建任务（可选 `content_review`）、上传模板/论文；
-- 处理确认卡片（批准/拒绝）、推进/暂停任务、查看步骤与事件；
-- 读取审计报告、图表/引用关系；
+- 创建任务（可选 `content_review`）、上传模板/论文，并在历史任务间切换（切换/重传时清理旧版本缓存）；
+- 处理确认卡片（批准/拒绝/人工项标记已修复或忽略并填写备注）、推进/暂停/恢复任务、查看步骤与 SSE 事件；
+- 读取审计报告与降级提示、图表/引用关系、附件预览（DOCX 段落/表格合并单元格）；
+- 规则包面板：应用学校预设、编辑草稿、比较版本、保存全部修改，确认不静默代签；
 - 生成润色建议、看逐段 diff、逐条接受/拒绝、应用已接受建议；
-- 导出 ZIP 并直接下载（含派生 DOCX 与审计记录）。
+- 导出走 `/export-requests` 正式确认单：先创建待确认导出，再 resolve 并下载 ZIP。
 
 启动：`scripts/dev.ps1` 会同时起 API(8000) 与 Web(3000)；单独启动 Web 用 `pnpm dev`。
 浏览器侧 API 地址由 `NEXT_PUBLIC_TSW_API_BASE_URL` 控制（默认 `http://127.0.0.1:8000`），
-后端 CORS 默认允许 `localhost:3000` / `127.0.0.1:3000`。
+后端 CORS 默认允许 `localhost:3000` / `127.0.0.1:3000`。非 `local`/`test` 环境后端启用 Bearer Token，
+前端通过 `NEXT_PUBLIC_TSW_API_TOKEN` 在 `fetch` 请求中附带 `Authorization: Bearer <token>`（留空则不附带）。
 
 默认 `mock` provider 现在会在 `purpose=rewrite` 时按 prompt 里的段落追加"（模拟润色）"，
 因此不配置任何 Key 也能把"生成建议 → 接受 → 应用 → 导出"整条链路走完；它仍然只是占位文本，
@@ -642,7 +653,7 @@ manifest.json         每个文件的 sha256/大小、规则包版本、审计 c
 | Agent 运行期 | `apps/api/app/agent/` | 步骤目录、处理器、推进/暂停/确认、崩溃恢复 |
 | 任务 API | `apps/api/app/api/tasks.py` | REST + SSE + 幂等 + 统一错误体 |
 | 持久化 | `apps/api/app/models/`、`app/persistence/` | ORM + 仓储；唯一约束承担幂等 |
-| 迁移 | `apps/api/migrations/` | `0001`…`0010_confirmation_payload`，upgrade 可重复 |
+| 迁移 | `apps/api/migrations/` | `0001`…`0018_wave1_hardening`，upgrade 可重复 |
 | 规则引擎 | `packages/rule_engine/` | 候选规则提取、层级合并、版本 diff、确定性审计 |
 | 关系检查 | `packages/document_ir/relations.py` | 图/表/公式/题注/引用关系图、重复/缺口/悬空引用、参考文献一致性 |
 | 润色规则 | `packages/rule_engine/rewrite.py` | 段落切片、发送范围、保护项校验、diff、建议 schema |
@@ -713,6 +724,9 @@ manifest.json         每个文件的 sha256/大小、规则包版本、审计 c
 | `TSW_MODEL_BACKOFF_S` | `0.2` | 重试退避基数，按尝试次数线性增长 |
 | `TSW_ARTIFACT_ROOT` | `var/artifacts` | 原稿存储根；相对路径锚定仓库根 |
 | `TSW_MAX_UPLOAD_MB` | `50` | 单文件上传上限 |
+| `TSW_API_TOKEN` | 空 | 非 `local`/`test` 环境必填；用于校验 `Authorization: Bearer` |
+| `TSW_CORS_ORIGINS` | `localhost:3000` / `127.0.0.1:3000` | 允许的前端来源列表（JSON 数组） |
+| `TSW_MODEL_ALLOW_EXTERNAL` | `false` | 显式允许向外部模型发送内容的隐私闸门 |
 
 拼错的 `TSW_*` 变量不会被 pydantic-settings 拒绝，因此应用启动时会扫描并记一条 warning。
 
@@ -732,14 +746,16 @@ manifest.json         每个文件的 sha256/大小、规则包版本、审计 c
 docker compose up --build
 ```
 
-**注意**：本机 Docker 守护进程未运行，所以这条路径只做了 `docker compose config` 语法校验（通过），
-**没有实际起过容器**。容器镜像不含 LibreOffice，因此容器里的健康报告同样是 `libreoffice: unavailable`。
-在没有 Docker 的机器上，`.ps1` 脚本 + SQLite + mock provider 是完全离线可用的路径。
+- 所有端口只绑定 `127.0.0.1`（5432/6379/8000/3000）；API 容器以非 root 用户 `appuser` 运行，Web 以 `node` 运行。
+- API 制品目录 `/app/var/artifacts` 挂载命名卷 `artifacts`，容器重建后原稿/派生稿不丢失；`TSW_MAX_UPLOAD_MB` 可覆盖上传上限。
+- Web 构建注入 `NEXT_PUBLIC_TSW_API_BASE_URL`（默认 `http://127.0.0.1:8000`）与可选 `NEXT_PUBLIC_TSW_API_TOKEN`。
+- 本机 Docker 守护进程未运行，上述配置仅通过配置/静态测试校验，**没有实际起过容器**；容器镜像不含 LibreOffice，
+  因此容器里的健康报告同样是 `libreoffice: unavailable`。在没有 Docker 的机器上，`.ps1` 脚本 + SQLite + mock provider 是完全离线可用的路径。
 
 ## 已知限制
 
-- **前端是最小闭环，不是完整产品**：只有单页工作台，没有登录/多用户/项目列表、没有实时 SSE
-  推送（靠手动刷新）、没有页面截图预览与移动端精修；确认卡片和 diff 已可用，但离成品 UI 还有距离。
+- **前端是单页工作台**：已支持任务历史、SSE 具名事件自动重连、规则包编辑/学校预设、润色建议与导出确认；
+  仍没有多用户登录界面、项目空间、移动端精修与页面截图预览（需 LibreOffice）。
 - **IR 存在 JSON 列里**：几百页论文的 IR 会明显膨胀 SQLite；文件型 IR 存储随对象存储适配器一起改。
 - **DOCX 读不到文本框/域/浮动锚点**：python-docx 只覆盖主文档流；文本框里的**题注**已在
   `parser` 里单独登记，可用 `rewrite_textbox` 补丁改写；域、交叉引用与浮动锚点坐标仍然读不到。
@@ -769,17 +785,20 @@ docker compose up --build
   截图路径只用假渲染器验证了打包逻辑，真实渲染仍需在装有 LibreOffice 的机器补跑。
 - **没有费用计算**：未配置价格表时 `cost_usd` 为 `null`，不编造。
 - **脱敏只到键名层**：日志/审计不写正文，但发送前对正文做 PII 掩码尚未实现。
-- **规则覆盖面仍非全校规范**：已覆盖页面、正文（含首行缩进/倍数行距）、标题层级/字号/加粗/样式、
-  摘要/关键词/参考文献字体字号行距、题注前缀与位置；页码、页眉页脚、目录字段、表格三线表/表头重复、
-  图表尺寸、参考文献条目类型标识仍需 P1 继续补。
+- **规则覆盖面持续补齐**：已覆盖页面尺寸/页边距、正文、摘要、关键词、H1–H3、题注前缀与位置、
+  公式题注、参考文献字体字号行距、页眉页脚/分节页码、表格单元格排版等；目录字段、表格三线表/表头重复、
+  图表尺寸、参考文献条目类型标识仍需继续按学校规范细化。`panzhihua_thesis` 中部分标题/页面规则值来自规则包补全，
+  仍需对照学校规范原文逐条复核。
 - **正文规则只在正文区间生效**：找不到章节标题（没有 `1 绪论`/`第一章` 之类）时，正文规则会跳过，
   宁可不查也不误改封面；这类文档会只剩摘要/关键词/参考文献检查。
 - **规则只从 DOCX 模板提取**：规范 PDF 的页码级证据提取（`extract_pdf_evidence`）还没做。
-- **没有规则编辑器界面**：规则确认/修改目前通过 API 完成。
+- **规则包可在工作台编辑**：单页工作台已支持应用学校预设、编辑草稿、版本比较与全部保存；
+  更复杂的批量规则导入/导出仍通过 API 完成。
 - **审计报告是 JSON Artifact**：`audit.json` 存在库里；`/audit-export` 已能一次导出全量记录，
   但 finding 的分页/筛选接口尚未做。
-- **评测语料只有 5 份 DOCX**：已覆盖内嵌图、浮动图、表、OMML/图片公式和引用；跨页表、
-  扫描 PDF、需要 OCR 的图片公式还没进入语料，指标只能当回归证据，不能当对外基准。
+- **真实论文回归范围**：已验证 `docs/毕业论文测试数据/` 中 9 份 `.docx` 可全部解析并生成审计报告
+  （结果写入 `var/eval/wave7_real_data.json`）；8 份旧版 `.doc` 与学校规范 `.doc` 需本机 Word COM/LibreOffice
+  转换后才能在真实数据上验证；未做人工黄金标注，因此不宣称误报率/漏报率达到生产标准。
 - **跨页是估算，不是渲染**：`table_cross_page` / `caption_cross_page` 来自
   `document_ir/layout.py` 的纯 Python 估算（标 `estimated` + `needs_review`）；
   精确分页仍需 LibreOffice 渲染，但该能力是可选的，不影响核心链路。

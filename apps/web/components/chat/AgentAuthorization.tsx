@@ -15,8 +15,9 @@ export function AgentAuthorization({
       <p className="text-xs font-medium text-amber-900">这一步需要你授权</p>
       <p className="mt-1 text-xs leading-5 text-amber-800">{confirmation.summary}</p>
       <ul className="mt-2 space-y-0.5 text-[11px] text-amber-800">
-        {confirmation.items.map((item) => (
-          <li key={String(item.label ?? item.id ?? "")}>
+        {confirmation.items.map((item, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 列表项可能缺少稳定 id，位置作兜底
+          <li key={`${String(item.label ?? item.id ?? "item")}-${index}`}>
             {String(item.label ?? "")}：{String(item.detail ?? "")}
           </li>
         ))}

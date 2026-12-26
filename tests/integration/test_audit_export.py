@@ -141,7 +141,7 @@ def test_export_contains_full_audit_trail(agent_client: TestClient, tmp_path: Pa
     assert len(body["checksum"]) == 64
     assert body["task"]["id"] == task_id
     assert body["task"]["status"] == "awaiting_confirmation"
-    assert body["task"]["rule_pack_version"] == 1
+    assert body["task"]["rule_pack_version"] == 2
     assert body["task"]["content_review"] is False
 
     # 解析器：模板与论文各一份 IR。

@@ -40,6 +40,12 @@ try {
 } finally {
     if ($webProcess -and -not $webProcess.HasExited) {
         Write-Step "停止 Web"
+        # pnpm/Next 会派生子进程；只杀包装进程会留下孤儿 node 占用 3000 端口。
+        try {
+            & taskkill.exe /PID $webProcess.Id /T /F 2>$null | Out-Null
+        } catch {
+            Write-Warning "taskkill 失败，退回 Stop-Process：$($_.Exception.Message)"
+        }
         Stop-Process -Id $webProcess.Id -Force -ErrorAction SilentlyContinue
     }
     Pop-Location

@@ -57,6 +57,15 @@ def prepare_edit_operations(
     deletes: list[PatchOperation] = []
     skipped: list[dict[str, Any]] = []
     applied_ids: list[str] = []
+    accepted_replace_text: dict[str, set[str]] = {}
+    for candidate in rows:
+        if candidate.operation in {"replace", "rewrite_textbox"} and candidate.status in {
+            ACCEPTED,
+            APPLIED,
+        }:
+            accepted_replace_text.setdefault(candidate.paragraph_node_id, set()).add(
+                candidate.suggested
+            )
 
     for row in rows:
         if row.status == APPLIED and row.id in contained_edit_ids:
@@ -88,7 +97,11 @@ def prepare_edit_operations(
             )
             applied_ids.append(row.id)
             continue
-        if (node.text or "") != row.original:
+        current_text = node.text or ""
+        expected_texts = {row.original}
+        if row.operation == "set_style":
+            expected_texts |= accepted_replace_text.get(row.paragraph_node_id, set())
+        if current_text not in expected_texts:
             skipped.append({"id": row.id, "reason": "original_changed"})
             continue
         if row.operation == "delete":

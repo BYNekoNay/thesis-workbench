@@ -92,6 +92,7 @@ def test_model_info_reflects_external_configuration(
         model_provider="openai_compatible",
         model_base_url="https://example.invalid/v1",
         model_name="demo-model",
+        model_allow_external=True,
     )
     _, client = build_app(settings)
     with client:
@@ -99,7 +100,7 @@ def test_model_info_reflects_external_configuration(
 
     assert body["provider"] == "openai_compatible"
     assert body["external"] is True
-    assert body["allow_external"] is True, "显式选择外部 provider 即视为授权"
+    assert body["allow_external"] is True, "显式配置 model_allow_external=true 才授权外部发送"
     assert body["configured"] is False, "没有 Key 时必须如实显示未配置"
     assert body["fallback"] == "mock"
     assert body["model"] == "demo-model"
@@ -156,6 +157,7 @@ def test_external_gateway_without_key_refuses_before_network(
         model_provider="openai_compatible",
         model_base_url="https://example.invalid/v1",
         model_name="demo-model",
+        model_allow_external=True,
     )
     app, client = build_app(settings)
     with client:

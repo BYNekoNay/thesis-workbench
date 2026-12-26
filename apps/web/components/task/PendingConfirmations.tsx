@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type {
   AuditReport,
   Confirmation,
@@ -13,6 +14,14 @@ import { Pill, severityTone } from "../common/Pill";
 const CONFIRMATION_KIND_LABEL: Record<string, string> = {
   export_review: "导出确认",
   patch_plan: "修复计划确认",
+  rule_batch: "规则包确认",
+};
+
+const MANUAL_STATUS_LABEL: Record<string, string> = {
+  open: "待处理",
+  acknowledged: "已处理",
+  fixed: "已修复",
+  ignored: "已忽略",
 };
 
 function PendingCard({
@@ -37,8 +46,9 @@ function PendingCard({
       ) : null}
       {confirmation.items.length > 0 ? (
         <ul className="mt-2 space-y-0.5 text-[11px] text-amber-800">
-          {confirmation.items.map((item) => (
-            <li key={String(item.id ?? item.label ?? "")}>
+          {confirmation.items.map((item, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: 确认项可能缺少稳定 id，位置作兜底
+            <li key={`${String(item.id ?? item.label ?? "item")}-${index}`}>
               {String(item.label ?? "")}：{String(item.detail ?? "")}
             </li>
           ))}
@@ -92,16 +102,33 @@ export function PendingConfirmations({
   onRequestExport: () => void;
   onOpenExportPreview: () => void;
   onResolvePending: (confirmation: Confirmation, decision: "approved" | "rejected") => void;
-  onDecideManualItem: (item: ManualItem, status: "acknowledged" | "ignored") => void;
+  onDecideManualItem: (
+    item: ManualItem,
+    status: "acknowledged" | "ignored" | "fixed",
+    note?: string,
+  ) => void;
   onLocate: (locator: string) => void;
 }) {
+  const [manualExpanded, setManualExpanded] = useState(false);
+  const [auditExpanded, setAuditExpanded] = useState(false);
+  const [relationsExpanded, setRelationsExpanded] = useState(false);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+
   const pendingItems = task.confirmations.filter(
     (item) => item.status === "pending" && item.kind !== "agent_external_call",
   );
   const openManual = manualItems.filter((item) => item.status === "open");
+  const closedManual = manualItems.filter((item) => item.status !== "open");
+  const visibleManual = manualExpanded ? openManual : openManual.slice(0, 5);
+  const visibleFindings = auditExpanded
+    ? (audit?.findings ?? [])
+    : (audit?.findings ?? []).slice(0, 5);
+  const visibleRelations = relationsExpanded
+    ? (relations?.issues ?? [])
+    : (relations?.issues ?? []).slice(0, 5);
 
   return (
-    <div className="max-h-[30vh] shrink-0 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+    <div className="max-h-[40vh] shrink-0 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-xs font-semibold text-slate-900">待确认与证据</h2>
         <div className="flex gap-1">
@@ -111,7 +138,7 @@ export function PendingConfirmations({
             onClick={onAudit}
             className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            审计
+            重新审计
           </button>
           <button
             type="button"
@@ -164,8 +191,12 @@ export function PendingConfirmations({
             <span className="ml-1 font-normal text-slate-400">（P0/P1 未处理会阻止批量验收）</span>
           </p>
           <ul className="mt-1 space-y-1.5">
-            {openManual.slice(0, 8).map((item) => (
-              <li key={item.id} className="rounded border border-slate-200 px-2 py-1.5">
+            {visibleManual.map((item, index) => (
+              <li
+                // biome-ignore lint/suspicious/noArrayIndexKey: 人工项列表可能缺少稳定 id，位置作兜底
+                key={`${item.id}-${index}`}
+                className="rounded border border-slate-200 px-2 py-1.5"
+              >
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Pill tone={severityTone(item.severity ?? "P3")}>{item.severity ?? "P3"}</Pill>
                   <span className="min-w-0 flex-1 text-[11px] leading-5 text-slate-600">
@@ -176,11 +207,31 @@ export function PendingConfirmations({
                 {item.suggested_action ? (
                   <p className="mt-1 text-[10px] text-slate-400">{item.suggested_action}</p>
                 ) : null}
-                <div className="mt-1 flex gap-1.5">
+                <input
+                  value={notes[item.id] ?? item.note ?? ""}
+                  onChange={(event) =>
+                    setNotes((current) => ({ ...current, [item.id]: event.target.value }))
+                  }
+                  placeholder="处理备注（可选，例如：已人工调整页边距）"
+                  className="mt-1 w-full rounded border border-slate-200 px-1.5 py-1 text-[10px] text-slate-600"
+                />
+                <div className="mt-1 flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     disabled={busy !== null}
-                    onClick={() => onDecideManualItem(item, "acknowledged")}
+                    onClick={() =>
+                      onDecideManualItem(item, "fixed", notes[item.id] ?? item.note ?? "")
+                    }
+                    className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    已修复
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      onDecideManualItem(item, "acknowledged", notes[item.id] ?? item.note ?? "")
+                    }
                     className="rounded bg-slate-800 px-2 py-0.5 text-[10px] text-white hover:bg-slate-900 disabled:opacity-50"
                   >
                     已处理
@@ -188,7 +239,9 @@ export function PendingConfirmations({
                   <button
                     type="button"
                     disabled={busy !== null}
-                    onClick={() => onDecideManualItem(item, "ignored")}
+                    onClick={() =>
+                      onDecideManualItem(item, "ignored", notes[item.id] ?? item.note ?? "")
+                    }
                     className="rounded border border-slate-300 px-2 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                   >
                     忽略
@@ -197,26 +250,70 @@ export function PendingConfirmations({
               </li>
             ))}
           </ul>
-          {openManual.length > 8 ? (
-            <p className="mt-1 text-[10px] text-slate-400">
-              还有 {openManual.length - 8} 条，见批次报告 summary.md
-            </p>
+          {openManual.length > 5 ? (
+            <button
+              type="button"
+              onClick={() => setManualExpanded((value) => !value)}
+              className="mt-1 text-[10px] text-sky-700 hover:underline"
+            >
+              {manualExpanded ? "收起" : `展开全部 ${openManual.length} 条`}
+            </button>
           ) : null}
         </div>
+      ) : null}
+
+      {closedManual.length > 0 ? (
+        <details className="mt-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+          <summary className="cursor-pointer font-medium text-slate-700">
+            已处理项 {closedManual.length} 条（回看）
+          </summary>
+          <ul className="mt-1 space-y-1">
+            {closedManual.map((item, index) => (
+              <li
+                // biome-ignore lint/suspicious/noArrayIndexKey: 已处理项回看列表，位置作兜底
+                key={`${item.id}-closed-${index}`}
+                className="rounded border border-slate-100 px-2 py-1"
+              >
+                <span className="mr-1 text-slate-400">
+                  {MANUAL_STATUS_LABEL[item.status] ?? item.status}
+                </span>
+                <span>{item.message}</span>
+                {item.note ? <span className="ml-1 text-slate-400">备注：{item.note}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
 
       {audit ? (
         <div className="mt-2 border-t border-slate-100 pt-2">
           <p className="text-[11px] font-medium text-slate-700">审计 {audit.findings.length} 条</p>
+          {audit.warnings && audit.warnings.length > 0 ? (
+            <ul className="mt-1 space-y-0.5 text-[10px] text-amber-700">
+              {audit.warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          ) : null}
           <ul className="mt-1 space-y-0.5 text-[11px]">
-            {audit.findings.slice(0, 5).map((finding) => (
-              <li key={finding.id} className="flex items-center gap-1.5">
+            {visibleFindings.map((finding, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: 审计发现项可能缺少稳定 id，位置作兜底
+              <li key={`${finding.id}-${index}`} className="flex items-center gap-1.5">
                 <Pill tone={severityTone(finding.severity)}>{finding.severity}</Pill>
                 <span className="truncate text-slate-600">{finding.message}</span>
                 <LocatorChip locator={finding.locator} onLocate={onLocate} />
               </li>
             ))}
           </ul>
+          {audit.findings.length > 5 ? (
+            <button
+              type="button"
+              onClick={() => setAuditExpanded((value) => !value)}
+              className="mt-1 text-[10px] text-sky-700 hover:underline"
+            >
+              {auditExpanded ? "收起" : `展开全部 ${audit.findings.length} 条`}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -226,14 +323,27 @@ export function PendingConfirmations({
             关系 {relations.issues.length} 条
           </p>
           <ul className="mt-1 space-y-0.5 text-[11px]">
-            {relations.issues.slice(0, 5).map((issue) => (
-              <li key={`${issue.code}-${issue.locator}`} className="flex items-center gap-1.5">
+            {visibleRelations.map((issue, index) => (
+              <li
+                // biome-ignore lint/suspicious/noArrayIndexKey: 关系问题可能缺少稳定 id，位置作兜底
+                key={`${issue.code}-${issue.locator}-${index}`}
+                className="flex items-center gap-1.5"
+              >
                 <Pill tone={severityTone(issue.severity)}>{issue.severity}</Pill>
                 <span className="truncate text-slate-600">{issue.message}</span>
                 <LocatorChip locator={issue.locator} onLocate={onLocate} />
               </li>
             ))}
           </ul>
+          {relations.issues.length > 5 ? (
+            <button
+              type="button"
+              onClick={() => setRelationsExpanded((value) => !value)}
+              className="mt-1 text-[10px] text-sky-700 hover:underline"
+            >
+              {relationsExpanded ? "收起" : `展开全部 ${relations.issues.length} 条`}
+            </button>
+          ) : null}
         </div>
       ) : null}
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -33,6 +33,22 @@ def _ensure_parent(path: str | None) -> None:
         logger.warning("sqlite.parent_unavailable", extra={"check": "db"})
 
 
+def _install_sqlite_pragmas(engine: Engine, *, file_backed: bool) -> None:
+    """SQLite 连接初始化：外键级联、WAL 与忙等待。"""
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection: object, _connection_record: object) -> None:
+        cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            if file_backed:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
+
+
 def create_engine_from_settings(settings: Settings) -> Engine:
     url = make_url(settings.resolved_database_url)
     backend = url.get_backend_name()
@@ -42,17 +58,20 @@ def create_engine_from_settings(settings: Settings) -> Engine:
         in_memory = url.database in (None, "", ":memory:")
         if in_memory:
             # 内存库必须共用一条连接，否则每个请求看到的是不同的库。
-            return create_engine(
+            engine = create_engine(
                 url,
                 future=True,
                 poolclass=StaticPool,
                 connect_args={"check_same_thread": False},
             )
-        return create_engine(
-            url,
-            future=True,
-            connect_args={"check_same_thread": False, "timeout": 10},
-        )
+        else:
+            engine = create_engine(
+                url,
+                future=True,
+                connect_args={"check_same_thread": False, "timeout": 10},
+            )
+        _install_sqlite_pragmas(engine, file_backed=not in_memory)
+        return engine
 
     return create_engine(url, future=True, pool_pre_ping=True, pool_size=5, max_overflow=5)
 

@@ -85,10 +85,11 @@ export function ChatPanel({
           value={input}
           onChange={(event) => onInputChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              onSend();
-            }
+            if (event.key !== "Enter" || event.shiftKey) return;
+            // 中文输入法组合态按 Enter 是上屏候选词，不能当作发送。
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            if (!chatBusy && input.trim()) onSend();
           }}
           rows={2}
           placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"

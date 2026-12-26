@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { LOCATABLE_PATTERN, LOCATOR_PATTERN } from "../components/common/LocatorChip";
 import { severityTone, suggestionTone, taskTone } from "../components/common/Pill";
-import { apiBaseUrl, fileUrl, workbench } from "../lib/workbench";
+import { ApiError, apiBaseUrl, fileUrl, workbench } from "../lib/workbench";
 
 describe("Frontend Workbench & Utilities", () => {
   it("URL helper functions work as expected", () => {
@@ -44,32 +44,135 @@ describe("Frontend Workbench & Utilities", () => {
     expect(LOCATABLE_PATTERN.test("docx:body/tbl[1]")).toBe(true);
   });
 
-  it("workbench exportBundle sends acknowledged_risks payload and supports safety gating", async () => {
-    let requestedUrl = "";
-    let requestBody = "";
+  it("exportWithApproval goes through export-requests and resolve instead of raw /exports", async () => {
+    const requestedUrls: string[] = [];
+    const requestBodies: string[] = [];
+    const responses = [
+      { id: "req-1", task_id: "task-test-123", kind: "export_review", status: "pending" },
+      {
+        request: { id: "req-1", status: "approved" },
+        artifact: { id: "art-1", name: "export.zip" },
+        manifest: { files: [] },
+        warnings: ["注意风险"],
+      },
+    ];
 
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      requestedUrl = String(url);
-      requestBody = String(init?.body ?? "");
+      requestedUrls.push(String(url));
+      requestBodies.push(String(init?.body ?? ""));
       return {
         ok: true,
-        json: async () => ({
-          artifact: { id: "art-1", name: "export.zip" },
-          manifest: {},
-          warnings: [],
-        }),
+        status: 200,
+        json: async () => responses.shift(),
       } as unknown as Response;
     });
 
     try {
-      await workbench.exportBundle("task-test-123", true);
-      expect(requestedUrl).toContain("/api/v1/tasks/task-test-123/exports");
-      let parsed = JSON.parse(requestBody);
-      expect(parsed.acknowledged_risks).toBe(true);
+      const bundle = await workbench.exportWithApproval("task-test-123");
+      expect(requestedUrls[0]).toContain("/api/v1/tasks/task-test-123/export-requests");
+      expect(requestedUrls[1]).toContain(
+        "/api/v1/tasks/task-test-123/export-requests/req-1/resolve",
+      );
+      expect(requestedUrls.some((url) => url.endsWith("/exports"))).toBe(false);
+      expect(JSON.parse(requestBodies[0] ?? "{}").include_pdf).toBe(false);
+      expect(JSON.parse(requestBodies[1] ?? "{}").decision).toBe("approved");
+      expect(bundle.artifact.id).toBe("art-1");
+      expect(bundle.warnings).toEqual(["注意风险"]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 
-      await workbench.exportBundle("task-test-123", false);
-      parsed = JSON.parse(requestBody);
-      expect(parsed.acknowledged_risks).toBe(false);
+  it("preserves HTTP status and error code on ApiError (e.g. 415 preview_unsupported)", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 415,
+      json: async () => ({
+        error: { code: "preview_unsupported", message: "PDF 不支持在线预览" },
+      }),
+    } as unknown as Response);
+
+    try {
+      await expect(workbench.preview("task-1", "art-1")).rejects.toMatchObject({
+        name: "ApiError",
+        status: 415,
+        code: "preview_unsupported",
+      });
+      const error = await workbench.preview("task-1", "art-1").catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(ApiError);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("surfaces details.problems and FastAPI 422 detail arrays in error messages", async () => {
+    let responseBody: unknown = {
+      error: { code: "bad_request", message: "输入有误", details: { problems: ["缺少标题"] } },
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => responseBody,
+      } as unknown as Response;
+    });
+
+    try {
+      await expect(workbench.preview("task-1", "art-1")).rejects.toThrow("缺少标题");
+      responseBody = {
+        detail: [{ loc: ["body", "goal"], msg: "字段必填" }],
+      };
+      await expect(workbench.preview("task-1", "art-1")).rejects.toThrow("body.goal: 字段必填");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("adds Authorization header when NEXT_PUBLIC_TSW_API_TOKEN is configured", async () => {
+    const previous = process.env.NEXT_PUBLIC_TSW_API_TOKEN;
+    process.env.NEXT_PUBLIC_TSW_API_TOKEN = "secret-token";
+    let authHeader = "";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      authHeader = new Headers(init?.headers).get("authorization") ?? "";
+      return { ok: true, status: 200, json: async () => ({ tasks: [] }) } as unknown as Response;
+    });
+    try {
+      await workbench.listTasks();
+      expect(authHeader).toBe("Bearer secret-token");
+    } finally {
+      process.env.NEXT_PUBLIC_TSW_API_TOKEN = previous;
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("listTasks and runAudit hit the expected workspace endpoints", async () => {
+    const requestedUrls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      requestedUrls.push(String(url));
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          String(url).endsWith("/audit/run")
+            ? {
+                task_id: "task-1",
+                report: { findings: [] },
+                counts: {},
+                checksum: "x",
+                warnings: [],
+              }
+            : { tasks: [{ id: "task-1", goal: "测试", status: "running" }] },
+      } as unknown as Response;
+    });
+
+    try {
+      const list = await workbench.listTasks();
+      expect(requestedUrls[0]).toContain("/api/v1/tasks?limit=50");
+      expect(list.tasks[0]?.id).toBe("task-1");
+
+      const audit = await workbench.runAudit("task-1");
+      expect(requestedUrls[1]).toContain("/api/v1/tasks/task-1/audit/run");
+      expect(audit.warnings).toEqual([]);
     } finally {
       fetchSpy.mockRestore();
     }

@@ -8,17 +8,24 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
-UNIT_RE = re.compile(r"(?<=\d)\s*(?:mm|cm|m|kg|g|ms|s|%|℃|°C|pt|页|章|节|倍)")
+NUMBER_PATTERN = r"(?<![A-Za-z0-9_.-])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+UNIT_PATTERN = (
+    r"(?:GHz|MHz|kWh|km|cm|mm|kg|mg|ms|min|GB|MB|KB|dB|μm|um|"
+    r"m|g|s|h|%|℃|°C|pt|页|章|节|倍)"
+)
+NUMBER_RE = re.compile(NUMBER_PATTERN)
+UNIT_RE = re.compile(rf"(?<=\d)\s*{UNIT_PATTERN}(?![A-Za-z])")
+NUMBER_UNIT_RE = re.compile(rf"({NUMBER_PATTERN})\s*({UNIT_PATTERN})(?![A-Za-z])")
 CITATION_RE = re.compile(
     r"(?:\[\d+(?:\s*[-–,，]\s*\d+)*\])|(?:图\s*\d+\s*[-–—.]\s*\d+)|"
     r"(?:表\s*\d+\s*[-–—.]\s*\d+)|(?:式\s*[（(]\s*\d+\s*[-–—.]\s*\d+\s*[）)])"
 )
 FORMULA_RE = re.compile(r"[A-Za-z0-9（）()+\-*/^]{1,}\s*=\s*[A-Za-z0-9（）()+\-*/^]{1,20}")
-LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9\-]{1,}")
+LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9\-]+|(?<![A-Za-z])[A-Za-z](?![A-Za-z])")
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,36 +43,56 @@ class DiffSegment:
         return {"op": self.op, "text": self.text}
 
 
+def _extract_protected(text: str) -> list[ProtectedToken]:
+    tokens: list[ProtectedToken] = []
+    for kind, pattern in (
+        ("formula", FORMULA_RE),
+        ("citation", CITATION_RE),
+        ("number", NUMBER_RE),
+        ("unit", UNIT_RE),
+        ("latin", LATIN_RE),
+    ):
+        for match in pattern.finditer(text):
+            value = match.group(0).strip()
+            if value:
+                tokens.append(ProtectedToken(kind=kind, text=value))
+    for match in NUMBER_UNIT_RE.finditer(text):
+        value = f"{match.group(1).strip()} {match.group(2).strip()}"
+        tokens.append(ProtectedToken(kind="quantity", text=value))
+    return tokens
+
+
 def protected_tokens(text: str) -> list[ProtectedToken]:
     """按类别收集"不许被改写掉"的片段（去重、保留出现顺序）。"""
     tokens: list[ProtectedToken] = []
     seen: set[tuple[str, str]] = set()
-
-    def collect(kind: str, pattern: re.Pattern[str]) -> None:
-        for match in pattern.finditer(text):
-            value = match.group(0).strip()
-            key = (kind, value)
-            if value and key not in seen:
-                seen.add(key)
-                tokens.append(ProtectedToken(kind=kind, text=value))
-
-    collect("formula", FORMULA_RE)
-    collect("citation", CITATION_RE)
-    collect("number", NUMBER_RE)
-    collect("latin", LATIN_RE)
+    for token in _extract_protected(text):
+        key = (token.kind, token.text)
+        if key not in seen:
+            seen.add(key)
+            tokens.append(token)
     return tokens
 
 
 def check_protected(original: str, suggested: str) -> list[str]:
-    """返回被改掉/丢失的保护项；空列表表示通过。"""
+    """返回被改掉、减少或凭空新增的保护项；空列表表示通过。"""
+    before = Counter((token.kind, token.text) for token in _extract_protected(original))
+    after = Counter((token.kind, token.text) for token in _extract_protected(suggested))
     violations: list[str] = []
-    for token in protected_tokens(original):
-        if token.text not in suggested:
-            violations.append(f"{token.kind}:{token.text}")
-    unit_sources = {match.group(0).strip() for match in UNIT_RE.finditer(original)}
-    for unit in unit_sources:
-        if unit not in suggested:
-            violations.append(f"unit:{unit}")
+    seen: set[str] = set()
+    for kind, text in sorted(set(before) | set(after)):
+        if before[(kind, text)] == after[(kind, text)]:
+            continue
+        if before[(kind, text)] > after[(kind, text)]:
+            label = f"{kind}:{text}"
+            if label not in seen:
+                seen.add(label)
+                violations.append(label)
+        else:
+            label = f"{kind}+:{text}"
+            if label not in seen:
+                seen.add(label)
+                violations.append(label)
     return violations
 
 

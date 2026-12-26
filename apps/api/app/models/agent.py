@@ -42,7 +42,7 @@ class TaskRow(Base):
     # 上传到本任务的文件 Artifact ID 列表；解析步骤据此决定解析哪些文件。
     source_artifact_ids: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     # 当前生效的规则包（U-005）。
-    rule_pack_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    rule_pack_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     rule_pack_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 当前生效的派生稿（版本回退）：后续修复、预览、导出都基于它。
     active_artifact_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -193,9 +193,11 @@ class RulePackRow(Base):
 
     __tablename__ = "rule_packs"
 
-    pack_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    pack_id: Mapped[str] = mapped_column(String(120), primary_key=True)
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
-    task_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    task_id: Mapped[str | None] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     checksum: Mapped[str] = mapped_column(String(64), nullable=False)
     content: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
@@ -210,7 +212,9 @@ class PatchPlanRow(Base):
     __tablename__ = "patch_plans"
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    task_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     base_artifact_id: Mapped[str] = mapped_column(String(40), nullable=False)
     base_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -229,7 +233,9 @@ class SuggestionRow(Base):
     __tablename__ = "suggestions"
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    task_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     paragraph_node_id: Mapped[str] = mapped_column(String(40), nullable=False)
     locator: Mapped[str] = mapped_column(String(200), nullable=False)
     original: Mapped[str] = mapped_column(Text, nullable=False)
@@ -251,7 +257,9 @@ class SuggestionPlanRow(Base):
     __tablename__ = "suggestion_plans"
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    task_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     base_artifact_id: Mapped[str] = mapped_column(String(40), nullable=False)
     base_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -275,7 +283,9 @@ class EditRow(Base):
     __tablename__ = "edits"
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    task_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     paragraph_node_id: Mapped[str] = mapped_column(String(40), nullable=False)
     locator: Mapped[str] = mapped_column(String(200), nullable=False)
     # replace：把段落文字换成 suggested；delete：删除该段落（suggested 为空串）。
@@ -290,7 +300,9 @@ class EditRow(Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
-        UniqueConstraint("task_id", "locator", "suggested", name="uq_edits_task_locator_new"),
+        UniqueConstraint(
+            "task_id", "locator", "operation", "suggested", name="uq_edits_task_locator_new"
+        ),
     )
 
 

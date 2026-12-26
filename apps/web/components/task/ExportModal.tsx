@@ -38,7 +38,9 @@ export function ExportModal({
                 {preview.derived?.name ? String(preview.derived.name) : "与原稿相同"}
               </li>
               <li>审计校验和：{preview.audit_checksum.slice(0, 12)}</li>
-              <li>待决定润色建议：{preview.pending_suggestions} 条</li>
+              <li>
+                待决定润色建议：{preview.pending_suggestions} 条（可在右侧「润色建议」面板审阅）
+              </li>
             </ul>
           </div>
 

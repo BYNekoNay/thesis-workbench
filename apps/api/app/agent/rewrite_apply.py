@@ -52,6 +52,7 @@ def prepare_rewrite_operations(
     operations: list[PatchOperation] = []
     skipped: list[dict[str, Any]] = []
     applied_ids: list[str] = []
+    seen_paragraphs: set[str] = set()
 
     for row in rows:
         if row.id in contained_suggestion_ids:
@@ -59,6 +60,9 @@ def prepare_rewrite_operations(
             continue
         if row.status != ACCEPTED:
             skipped.append({"id": row.id, "reason": f"status={row.status}"})
+            continue
+        if row.paragraph_node_id in seen_paragraphs:
+            skipped.append({"id": row.id, "reason": "duplicate_paragraph"})
             continue
         node = ir.by_id(row.paragraph_node_id)
         if node is None:
@@ -89,6 +93,7 @@ def prepare_rewrite_operations(
             )
         )
         applied_ids.append(row.id)
+        seen_paragraphs.add(row.paragraph_node_id)
 
     return operations, skipped, applied_ids
 

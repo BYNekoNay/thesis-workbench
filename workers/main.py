@@ -1,7 +1,7 @@
-"""后台任务入口。
+"""队列探测入口（不是异步 worker 消费者）。
 
-0.1 阶段还没有队列消费者：Celery/RQ 与真正的 job 调度在 U-002 落地。
-这里只提供一件**诚实**的事——探测队列后端是否可用，并把结论作为退出码，
+当前版本的任务全部在 API 请求内同步执行，没有 Celery/RQ job 调度。
+这里只做一件**诚实**的事——探测 Redis 配置是否可用，并把结论作为退出码，
 让 CI 和脚本不会误以为“worker 已经在跑”。
 """
 
@@ -20,9 +20,10 @@ def probe() -> tuple[int, dict[str, Any]]:
     settings = get_settings()
     redis_check = check_redis(settings.redis_url, timeout_s=settings.short_timeout_s)
     payload: dict[str, Any] = {
-        "stage": "u-002",
+        "stage": "sync-inline",
         "queue_driver": "synchronous-inline",
-        "note": "任务在请求内同步执行；异步队列（Celery/RQ）在长文档解析单元引入",
+        "async_worker_enabled": False,
+        "note": "任务在 API 请求内同步执行，未启用异步 worker；本入口仅探测 Redis 配置状态",
         "redis": {
             "status": redis_check.status,
             "detail": redis_check.detail,

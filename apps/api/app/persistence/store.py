@@ -368,6 +368,22 @@ class TaskStore:
         )
         return list(self.session.execute(statement).scalars())
 
+    def recent_messages(
+        self,
+        conversation_id: str,
+        *,
+        limit: int = 40,
+        before_seq: int | None = None,
+    ) -> list[MessageRow]:
+        """按时间顺序返回最近 limit 条消息（可限定在 before_seq 之前）。"""
+        statement = select(MessageRow).where(MessageRow.conversation_id == conversation_id)
+        if before_seq is not None:
+            statement = statement.where(MessageRow.seq < before_seq)
+        statement = statement.order_by(MessageRow.seq.desc()).limit(limit)
+        rows = list(self.session.execute(statement).scalars())
+        rows.reverse()
+        return rows
+
     def append_message(
         self,
         conversation_id: str,
@@ -377,29 +393,39 @@ class TaskStore:
         tool_traces: list[dict[str, Any]] | None = None,
         stopped_reason: str | None = None,
     ) -> MessageRow:
-        current = self.session.execute(
-            select(func.coalesce(func.max(MessageRow.seq), 0)).where(
-                MessageRow.conversation_id == conversation_id
+        last_error: IntegrityError | None = None
+        for _ in range(5):
+            current = self.session.execute(
+                select(func.coalesce(func.max(MessageRow.seq), 0)).where(
+                    MessageRow.conversation_id == conversation_id
+                )
+            ).scalar_one()
+            row = MessageRow(
+                id=new_id("msg"),
+                conversation_id=conversation_id,
+                seq=int(current) + 1,
+                role=role,
+                content=content,
+                tool_traces=tool_traces,
+                stopped_reason=stopped_reason,
+                created_at=utcnow(),
             )
-        ).scalar_one()
+            try:
+                with self.session.begin_nested():
+                    self.session.add(row)
+                    self.session.flush()
+            except IntegrityError as exc:
+                last_error = exc
+                if row in self.session:
+                    self.session.expunge(row)
+                continue
 
-        row = MessageRow(
-            id=new_id("msg"),
-            conversation_id=conversation_id,
-            seq=int(current) + 1,
-            role=role,
-            content=content,
-            tool_traces=tool_traces,
-            stopped_reason=stopped_reason,
-            created_at=utcnow(),
-        )
-        self.session.add(row)
-        self.session.flush()
-
-        conversation = self.session.get(ConversationRow, conversation_id)
-        if conversation is not None:
-            conversation.updated_at = row.created_at
-        return row
+            conversation = self.session.get(ConversationRow, conversation_id)
+            if conversation is not None:
+                conversation.updated_at = row.created_at
+            return row
+        assert last_error is not None
+        raise last_error
 
     # ---------------------------------------------------------------- 幂等记录
 
@@ -447,6 +473,8 @@ class TaskStore:
         version: int,
         parent_version: int | None,
     ) -> RulePackRow:
+        if len(pack.pack_id) > 120:
+            raise ConflictError("规则包 pack_id 不能超过 120 字符", code="rule_pack_id_too_long")
         payload = replace(pack, version=version, status=PackStatus(status)).to_dict()
         row = RulePackRow(
             pack_id=pack.pack_id,
@@ -463,9 +491,14 @@ class TaskStore:
         return row
 
     def confirm_rule_pack(self, task: TaskRow) -> RulePackRow:
+        """生成一个独立的 confirmed 版本，原草稿行保持不可变。"""
         row = self.current_rule_pack(task.id)
         if row is None:
             raise NotFoundError("规则包", task.id)
+        if row.status == PackStatus.confirmed.value:
+            task.rule_pack_id = row.pack_id
+            task.rule_pack_version = row.version
+            return row
 
         pack = RulePack.from_dict(row.content)
         confirmed = {
@@ -473,17 +506,32 @@ class TaskStore:
             for path, rule in pack.rules.items()
             if rule.status is not RuleStatus.disabled
         }
-        pack = replace(pack, rules=confirmed, status=PackStatus.confirmed)
-
-        row.status = PackStatus.confirmed.value
-        row.confirmed_at = utcnow()
-        row.checksum = pack.checksum
-        row.content = pack.to_dict()
-        task.rule_pack_id = row.pack_id
-        task.rule_pack_version = row.version
+        next_version = row.version + 1
+        pack = replace(
+            pack,
+            version=next_version,
+            parent_version=row.version,
+            rules=confirmed,
+            status=PackStatus.confirmed,
+        )
+        payload = pack.to_dict()
+        new_row = RulePackRow(
+            pack_id=row.pack_id,
+            version=next_version,
+            task_id=task.id,
+            status=PackStatus.confirmed.value,
+            checksum=pack.checksum,
+            content=payload,
+            parent_version=row.version,
+            created_at=utcnow(),
+            confirmed_at=utcnow(),
+        )
+        self.session.add(new_row)
+        task.rule_pack_id = new_row.pack_id
+        task.rule_pack_version = new_row.version
         self.touch(task)
         self.session.flush()
-        return row
+        return new_row
 
     def rule_pack_versions(self, pack_id: str) -> list[RulePackRow]:
         statement = (
@@ -777,9 +825,16 @@ class TaskStore:
             row.applied_at = utcnow()
         self.session.flush()
 
-    def reset_accepted_edits(self, task_id: str) -> list[EditRow]:
+    def reset_accepted_edits(
+        self, task_id: str, *, edit_ids: list[str] | set[str] | None = None
+    ) -> list[EditRow]:
         """把已接受但还没应用的提案撤回为 pending（应用失败时回滚状态）。"""
-        rows = [row for row in self.edits(task_id) if row.status == "accepted"]
+        allowed = set(edit_ids) if edit_ids is not None else None
+        rows = [
+            row
+            for row in self.edits(task_id)
+            if row.status == "accepted" and (allowed is None or row.id in allowed)
+        ]
         for row in rows:
             row.status = "pending"
             row.decided_at = None

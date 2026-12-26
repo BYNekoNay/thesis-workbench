@@ -6,6 +6,7 @@ import { DocumentPreview } from "@/components/preview/DocumentPreview";
 import { ExportModal } from "@/components/task/ExportModal";
 import { PendingConfirmations } from "@/components/task/PendingConfirmations";
 import { RulePackPanel } from "@/components/task/RulePackPanel";
+import { SuggestionPanel } from "@/components/task/SuggestionPanel";
 import { TaskHeader } from "@/components/task/TaskHeader";
 import { TaskSidebar } from "@/components/task/TaskSidebar";
 import { watchTaskEvents } from "@/lib/taskEvents";
@@ -21,9 +22,11 @@ import type {
   ManualItem,
   PreviewDocument,
   RelationsReport,
+  Suggestion,
+  Task,
   TaskDetail,
 } from "@/lib/types";
-import { workbench } from "@/lib/workbench";
+import { ApiError, workbench } from "@/lib/workbench";
 
 const DEFAULT_GOAL = "按学校模板检查并润色我的论文";
 
@@ -75,6 +78,10 @@ export default function Page() {
   const [relations, setRelations] = useState<RelationsReport | null>(null);
   const [exported, setExported] = useState<ExportBundle | null>(null);
   const [exportPreviewData, setExportPreviewData] = useState<ExportPreview | null>(null);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [unsupportedArtifact, setUnsupportedArtifact] = useState<Artifact | null>(null);
+  const [auditWarnings, setAuditWarnings] = useState<string[]>([]);
   const [rulePackOpen, setRulePackOpen] = useState(false);
   const [templateFile, setTemplateFile] = useState<File | null>(null);
   const [thesisFile, setThesisFile] = useState<File | null>(null);
@@ -85,6 +92,8 @@ export default function Page() {
 
   const chatEnd = useRef<HTMLDivElement | null>(null);
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const loadTaskSeq = useRef(0);
+  const loadPreviewSeq = useRef(0);
   const [highlightLocator, setHighlightLocator] = useState<string | null>(null);
   const [locatorMiss, setLocatorMiss] = useState<string | null>(null);
   const highlightTimer = useRef<number | null>(null);
@@ -133,29 +142,37 @@ export default function Page() {
   }, []);
 
   const loadTask = useCallback(async (taskId: string) => {
+    const seq = ++loadTaskSeq.current;
     const detail = await workbench.task(taskId);
+    if (seq !== loadTaskSeq.current) return detail;
     setTask(detail);
-    try {
-      const list = await workbench.edits(taskId);
-      setEdits(list.edits);
-    } catch {
-      setEdits([]);
-    }
-    try {
-      const list = await workbench.manualItems(taskId);
-      setManualItems(list.issues);
-    } catch {
-      setManualItems([]);
-    }
+    const [editsList, manualList, suggestionList] = await Promise.all([
+      workbench.edits(taskId).catch(() => null),
+      workbench.manualItems(taskId).catch(() => null),
+      workbench.suggestions(taskId).catch(() => null),
+    ]);
+    if (seq !== loadTaskSeq.current) return detail;
+    setEdits(editsList?.edits ?? []);
+    setManualItems(manualList?.issues ?? []);
+    setSuggestions(suggestionList?.suggestions ?? []);
     return detail;
   }, []);
 
-  const loadPreview = useCallback(async (taskId: string, artifactId: string) => {
+  const loadPreview = useCallback(async (taskId: string, artifact: Artifact) => {
+    const seq = ++loadPreviewSeq.current;
+    setUnsupportedArtifact(null);
     try {
-      setPreview(await workbench.preview(taskId, artifactId));
-    } catch {
+      const result = await workbench.preview(taskId, artifact.id);
+      if (seq !== loadPreviewSeq.current) return;
+      setPreview(result);
+    } catch (err) {
+      if (seq !== loadPreviewSeq.current) return;
       setPreview(null);
+      if (err instanceof ApiError && (err.status === 415 || err.code === "preview_unsupported")) {
+        setUnsupportedArtifact(artifact);
+      }
     }
+    if (seq !== loadPreviewSeq.current) return;
     setHighlightLocator(null);
     setLocatorMiss(null);
   }, []);
@@ -164,11 +181,49 @@ export default function Page() {
     async (taskId: string) => {
       const detail = await loadTask(taskId);
       const target = previewTargetOf(detail);
-      if (target) await loadPreview(taskId, target.id);
+      if (target) await loadPreview(taskId, target);
       return detail;
     },
     [loadTask, loadPreview],
   );
+
+  const refreshTasks = useCallback(async () => {
+    try {
+      const list = await workbench.listTasks();
+      setTasks(list.tasks);
+    } catch {
+      // 历史任务列表失败不影响当前工作台
+    }
+  }, []);
+
+  const resetTaskScopedState = useCallback(() => {
+    // 让仍在途中的旧任务/旧版本响应失效，避免慢响应回写覆盖新状态。
+    loadTaskSeq.current += 1;
+    loadPreviewSeq.current += 1;
+    setMessages([]);
+    setInput("");
+    setChatBusy(false);
+    setPreview(null);
+    setUnsupportedArtifact(null);
+    setAudit(null);
+    setAuditWarnings([]);
+    setRelations(null);
+    setExported(null);
+    setExportPreviewData(null);
+    setEdits([]);
+    setManualItems([]);
+    setSuggestions([]);
+    setRulePackOpen(false);
+    setTemplateFile(null);
+    setThesisFile(null);
+    setFileKey((value) => value + 1);
+    setHighlightLocator(null);
+    setLocatorMiss(null);
+    setError(null);
+    setNotice(null);
+    setBusyEditId(null);
+    setApplyingEdits(false);
+  }, []);
 
   const loadChat = useCallback(async (taskId: string) => {
     try {
@@ -189,13 +244,14 @@ export default function Page() {
       } catch {
         if (!cancelled) setHealth(null);
       }
+      void refreshTasks();
       const savedId = window.localStorage.getItem("tsw.lastTaskId");
       if (!savedId) return;
       try {
         const detail = await loadTask(savedId);
         if (cancelled) return;
         const target = previewTargetOf(detail);
-        if (target) void loadPreview(savedId, target.id);
+        if (target) void loadPreview(savedId, target);
         await loadChat(savedId);
       } catch {
         window.localStorage.removeItem("tsw.lastTaskId");
@@ -204,29 +260,36 @@ export default function Page() {
     return () => {
       cancelled = true;
     };
-  }, [loadTask, loadPreview, loadChat]);
+  }, [loadTask, loadPreview, loadChat, refreshTasks]);
 
   const currentTaskId = task?.task.id;
-  const currentTaskStatus = task?.task.status;
+  const currentTaskTerminal = task ? ["completed", "failed"].includes(task.task.status) : false;
 
-  // 实时 SSE 监听：当任务处于活跃状态时自动同步事件与步骤更新 (P2)
+  // 实时 SSE 监听：仅在 taskId 或终态变化时重建连接，并对高频事件轻量防抖。
   useEffect(() => {
-    if (!currentTaskId || !currentTaskStatus) return;
-    const isTerminal = ["completed", "failed"].includes(currentTaskStatus);
-    if (isTerminal) return;
+    if (!currentTaskId || currentTaskTerminal) return;
 
     let closeStream: (() => void) | null = null;
+    let timer: number | null = null;
+    const scheduleReload = (taskId: string) => {
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void loadTask(taskId).catch(() => {});
+      }, 350);
+    };
     try {
       // 后端发送的是具名事件，必须按事件名订阅，不能只挂 onmessage。
-      closeStream = watchTaskEvents(currentTaskId, loadTask);
+      closeStream = watchTaskEvents(currentTaskId, scheduleReload);
     } catch {
       // 浏览器环境不支持或网络异常时不阻塞主流程
     }
 
     return () => {
+      if (timer !== null) window.clearTimeout(timer);
       closeStream?.();
     };
-  }, [currentTaskId, currentTaskStatus, loadTask]);
+  }, [currentTaskId, currentTaskTerminal, loadTask]);
 
   useEffect(() => {
     if (messages.length === 0) return;
@@ -260,6 +323,10 @@ export default function Page() {
         window.localStorage.setItem("tsw.lastTaskId", created.task.id);
         setTask(created);
         setMessages([]);
+        setAudit(null);
+        setRelations(null);
+        setExported(null);
+        setSuggestions([]);
         taskId = created.task.id;
       }
       if (templateFile) await workbench.upload(taskId, templateFile, "template");
@@ -268,10 +335,23 @@ export default function Page() {
       setThesisFile(null);
       setFileKey((value) => value + 1);
       await loadTask(taskId);
+      void refreshTasks();
       if (uploaded) {
-        await loadPreview(taskId, uploaded.id);
+        // 新论文属于新的内容版本，旧版本的审计/关系/导出结果立即失效。
+        setAudit(null);
+        setAuditWarnings([]);
+        setRelations(null);
+        setExported(null);
+        setExportPreviewData(null);
+        await loadPreview(taskId, uploaded);
+        setSuggestions([]);
         await loadChat(taskId);
-        setNotice("论文已上传并解析完成，直接在右侧提问即可。");
+        const isPdf = (uploaded.filename ?? uploaded.name).toLowerCase().endsWith(".pdf");
+        setNotice(
+          isPdf
+            ? "PDF 已上传：仅支持文本与结构核查，不支持样式/版式审计，请下载原文件人工核对。"
+            : "论文已上传并解析完成，直接在右侧提问即可。",
+        );
       } else {
         setNotice("模板已上传。还需要上传论文原稿才能开始检查。");
       }
@@ -358,7 +438,7 @@ export default function Page() {
     try {
       const result = await workbench.applyEdits(task.task.id);
       await loadTask(task.task.id);
-      await loadPreview(task.task.id, result.artifact.id);
+      await loadPreview(task.task.id, result.artifact);
       setNotice(
         `已把 ${result.applied_edit_ids.length} 条修改写入副本（绿色为已改动段落），原稿未动。`,
       );
@@ -384,16 +464,86 @@ export default function Page() {
     }
   }
 
-  async function handleDecideManualItem(item: ManualItem, status: "acknowledged" | "ignored") {
+  async function handleDecideManualItem(
+    item: ManualItem,
+    status: "acknowledged" | "ignored" | "fixed",
+    note?: string,
+  ) {
     if (!task) return;
     await act("处理人工项", async () => {
-      await workbench.decideManualItem(task.task.id, item.id, status);
+      await workbench.decideManualItem(task.task.id, item.id, status, note);
       await loadTask(task.task.id);
       setNotice(
         status === "ignored"
           ? "已忽略该人工项；它不会再阻止批量验收。"
-          : "已标记为已处理；报告会保留这条记录。",
+          : status === "fixed"
+            ? "已标记为已修复；报告会保留处理记录与备注。"
+            : "已标记为已处理；报告会保留这条记录。",
       );
+    });
+  }
+
+  async function handleGenerateSuggestions() {
+    if (!task) return;
+    await act("生成润色建议", async () => {
+      const result = await workbench.generateSuggestions(task.task.id);
+      const list = await workbench.suggestions(task.task.id);
+      setSuggestions(list.suggestions);
+      await loadTask(task.task.id);
+      setNotice(
+        result.warnings.length > 0
+          ? `已生成润色建议：${result.suggestions.length} 条；${result.warnings.join("；")}`
+          : `已生成润色建议：新生成 ${result.suggestions.length} 条，待决定 ${result.pending} 条。`,
+      );
+    });
+  }
+
+  async function handleDecideSuggestion(suggestion: Suggestion, decision: "accepted" | "rejected") {
+    if (!task) return;
+    await act("处理润色建议", async () => {
+      await workbench.decide(suggestion.id, decision);
+      const list = await workbench.suggestions(task.task.id);
+      setSuggestions(list.suggestions);
+    });
+  }
+
+  async function handleApplySuggestions() {
+    if (!task) return;
+    await act("应用润色建议", async () => {
+      const result = await workbench.apply(task.task.id);
+      await loadTaskAndPreview(task.task.id);
+      const list = await workbench.suggestions(task.task.id);
+      setSuggestions(list.suggestions);
+      setNotice(`已写入 ${result.changes.length} 处润色修改，原稿未动。`);
+    });
+  }
+
+  async function handleSwitchTask(taskId: string) {
+    if (task?.task.id === taskId) return;
+    await act("切换任务", async () => {
+      resetTaskScopedState();
+      window.localStorage.setItem("tsw.lastTaskId", taskId);
+      await loadTaskAndPreview(taskId);
+      await loadChat(taskId);
+      void refreshTasks();
+    });
+  }
+
+  async function handlePauseTask() {
+    if (!task) return;
+    await act("暂停任务", async () => {
+      await workbench.pause(task.task.id);
+      await loadTask(task.task.id);
+      setNotice("任务已暂停，可随时点击「继续任务」。");
+    });
+  }
+
+  async function handleResumeTask() {
+    if (!task) return;
+    await act("继续任务", async () => {
+      await workbench.run(task.task.id);
+      await loadTaskAndPreview(task.task.id);
+      setNotice("任务已继续推进。");
     });
   }
 
@@ -412,8 +562,12 @@ export default function Page() {
 
   async function handleAudit() {
     if (!task) return;
-    await act("读取审计报告", async () => {
-      setAudit(await workbench.audit(task.task.id));
+    await act("重新审计", async () => {
+      const result = await workbench.runAudit(task.task.id);
+      setAudit(result.report);
+      setAuditWarnings(result.warnings ?? []);
+      await loadTask(task.task.id);
+      if (result.warnings.length > 0) setNotice(result.warnings.join("；"));
     });
   }
 
@@ -432,15 +586,15 @@ export default function Page() {
     });
   }
 
-  async function handleConfirmExport(acknowledgedRisks: boolean) {
+  async function handleConfirmExport(_acknowledgedRisks: boolean) {
     if (!task) return;
     const taskId = task.task.id;
     await act("导出打包", async () => {
-      const bundle = await workbench.exportBundle(taskId, acknowledgedRisks);
+      const bundle = await workbench.exportWithApproval(taskId, false);
       setExported(bundle);
       setExportPreviewData(null);
       await loadTask(taskId);
-      setNotice("已完成导出打包，请点击下方下载链接保存。");
+      setNotice("已完成导出确认并生成导出包，请点击下方下载链接保存。");
     });
   }
 
@@ -481,7 +635,13 @@ export default function Page() {
     const taskId = task.task.id;
     await act("切换版本", async () => {
       await workbench.activateArtifact(taskId, artifact.id);
+      setAudit(null);
+      setAuditWarnings([]);
+      setRelations(null);
+      setExported(null);
+      setExportPreviewData(null);
       await loadTaskAndPreview(taskId);
+      setNotice("已切换当前版本，请重新运行审计与导出。");
     });
   }
 
@@ -505,25 +665,22 @@ export default function Page() {
         <TaskHeader
           health={health}
           task={task}
+          tasks={tasks}
           templateFile={templateFile}
           thesisFile={thesisFile}
+          fileKey={fileKey}
           busy={busy}
           error={error}
           notice={notice}
           onPickTemplate={setTemplateFile}
           onPickThesis={setThesisFile}
           onUpload={handleUpload}
+          onSwitchTask={(taskId) => void handleSwitchTask(taskId)}
           onNewTask={() => {
             window.localStorage.removeItem("tsw.lastTaskId");
             setTask(null);
-            setMessages([]);
-            setPreview(null);
-            setAudit(null);
-            setRelations(null);
-            setExported(null);
-            setExportPreviewData(null);
-            setEdits([]);
-            setManualItems([]);
+            resetTaskScopedState();
+            void refreshTasks();
           }}
         />
       </div>
@@ -532,9 +689,11 @@ export default function Page() {
         <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[220px_minmax(0,1fr)_420px]">
           <TaskSidebar
             task={task}
-            onPreviewArtifact={(item) => void loadPreview(task.task.id, item.id)}
+            onPreviewArtifact={(item) => void loadPreview(task.task.id, item)}
             onActivateArtifact={(item) => void handleActivateArtifact(item)}
             onOpenRules={() => setRulePackOpen(true)}
+            onPauseTask={() => void handlePauseTask()}
+            onResumeTask={() => void handleResumeTask()}
           />
 
           <DocumentPreview
@@ -549,13 +708,8 @@ export default function Page() {
             busyEditId={busyEditId}
             applyingEdits={applyingEdits}
             autoApply={autoApply}
-            templateFile={templateFile}
-            thesisFile={thesisFile}
-            fileKey={fileKey}
-            busy={busy !== null}
-            onPickTemplate={setTemplateFile}
-            onPickThesis={setThesisFile}
-            onUpload={handleUpload}
+            unsupportedArtifact={unsupportedArtifact}
+            auditWarnings={auditWarnings}
             onDecideEdit={(edit, decision) => void handleDecideEdit(edit, decision)}
             onApplyEdits={() => void handleApplyEdits()}
             onApplyPending={() => void handleApplyPending()}
@@ -575,6 +729,17 @@ export default function Page() {
               onDecide={(msg, conf, dec) => void handleDecide(msg, conf, dec)}
             />
 
+            {task.task.content_review || suggestions.length > 0 ? (
+              <SuggestionPanel
+                suggestions={suggestions}
+                busy={busy}
+                onGenerate={() => void handleGenerateSuggestions()}
+                onDecide={(item, decision) => void handleDecideSuggestion(item, decision)}
+                onApply={() => void handleApplySuggestions()}
+                onLocate={scrollToLocator}
+              />
+            ) : null}
+
             <PendingConfirmations
               task={task}
               audit={audit}
@@ -582,12 +747,14 @@ export default function Page() {
               exported={exported}
               manualItems={manualItems}
               busy={busy}
-              onAudit={handleAudit}
-              onRelations={handleRelations}
-              onRequestExport={handleRequestExport}
-              onOpenExportPreview={handleOpenExportPreview}
+              onAudit={() => void handleAudit()}
+              onRelations={() => void handleRelations()}
+              onRequestExport={() => void handleRequestExport()}
+              onOpenExportPreview={() => void handleOpenExportPreview()}
               onResolvePending={(conf, dec) => void handleResolvePending(conf, dec)}
-              onDecideManualItem={(item, status) => void handleDecideManualItem(item, status)}
+              onDecideManualItem={(item, status, note) =>
+                void handleDecideManualItem(item, status, note)
+              }
               onLocate={scrollToLocator}
             />
           </aside>

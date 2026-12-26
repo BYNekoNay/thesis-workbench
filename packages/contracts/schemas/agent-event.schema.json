@@ -30,6 +30,7 @@
         "confirmation.resolved",
         "artifact.created",
         "artifact.activated",
+        "artifact.role_updated",
         "tool.called",
         "audit.updated"
       ]

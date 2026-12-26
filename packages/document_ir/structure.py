@@ -26,13 +26,13 @@ SECTION_KEYS: tuple[str, ...] = (
 
 _MARKER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("abstract_zh", re.compile(r"^摘\s*要$")),
-    ("keywords_zh", re.compile(r"^关键词")),
+    ("keywords_zh", re.compile(r"^关键词(?:\s*[：:]|\s+|$)")),
     ("abstract_en", re.compile(r"^ABSTRACT$", re.IGNORECASE)),
-    ("keywords_en", re.compile(r"^KEYWORDS", re.IGNORECASE)),
+    ("keywords_en", re.compile(r"^KEY\s*WORDS(?:\s*[：:]|\s+|$)", re.IGNORECASE)),
     ("toc", re.compile(r"^目\s*录$")),
     ("references", re.compile(r"^参\s*考\s*文\s*献$")),
     ("acknowledgements", re.compile(r"^致\s*谢$")),
-    ("appendix", re.compile(r"^附\s*录")),
+    ("appendix", re.compile(r"^附\s*录(?:\s*[A-Za-z\d一二三四五六七八九十]+)?$")),
 )
 _CHAPTER = re.compile(r"^(?:\d+(?:\.\d+)*|第\s*(?:\d+|[零一二三四五六七八九十百]+)\s*章)")
 _FRONT_KEYS = (
@@ -90,7 +90,7 @@ class SectionPresence:
 
 
 def _node_marker(node: DocumentNode) -> str | None:
-    text = re.sub(r"\s+", "", (node.text or ""))
+    text = (node.text or "").strip()
     for key, pattern in _MARKER_PATTERNS:
         if pattern.match(text):
             return key

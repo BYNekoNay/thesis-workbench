@@ -10,7 +10,16 @@ RUN pnpm install --frozen-lockfile
 
 COPY apps/web ./apps/web
 
-RUN pnpm --filter @tsw/web build
+# 浏览器直连 API 的地址必须在 Next 构建期注入（NEXT_PUBLIC_* 会被内联进客户端包）。
+ARG NEXT_PUBLIC_TSW_API_BASE_URL=http://127.0.0.1:8000
+ENV NEXT_PUBLIC_TSW_API_BASE_URL=${NEXT_PUBLIC_TSW_API_BASE_URL}
+ARG NEXT_PUBLIC_TSW_API_TOKEN=
+ENV NEXT_PUBLIC_TSW_API_TOKEN=${NEXT_PUBLIC_TSW_API_TOKEN}
+
+RUN pnpm --filter @tsw/web build \
+    && chown -R node:node /app
+
+USER node
 
 EXPOSE 3000
 

@@ -38,6 +38,7 @@ class AuditRunOut(BaseModel):
     report: dict[str, Any]
     counts: dict[str, int]
     checksum: str
+    warnings: list[str] = Field(default_factory=list)
 
 
 class FixIn(BaseModel):
@@ -80,11 +81,20 @@ def run_audit(task_id: str, request: Request, session: SessionDep) -> AuditRunOu
     # 审计当前版本（active 派生稿），而不是永远审计上传时的原稿。
     ir = load_active_ir(session, task_id, request.app.state.artifact_store)
     report = audit_document(ir, pack)
+    warnings: list[str] = []
+    if ir.source.media_type == "application/pdf" or ir.source.filename.lower().endswith(".pdf"):
+        warnings.append(
+            "PDF 来源仅支持文本与结构层面的核查，暂不支持样式、页边距、页眉页脚、"
+            "图表题注等版式审计；相关规则在 PDF 文档上不会产生问题项，请下载原文件人工核对。"
+        )
+    payload = report.to_dict()
+    payload["warnings"] = warnings
     return AuditRunOut(
         task_id=task_id,
-        report=report.to_dict(),
+        report=payload,
         counts=report.counts,
         checksum=report.checksum,
+        warnings=warnings,
     )
 
 

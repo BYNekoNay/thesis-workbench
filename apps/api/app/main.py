@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import time
 import uuid
@@ -14,6 +15,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -109,12 +111,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved, SqlModelCallRecorder(app.state.session_factory)
     )
 
+    @app.middleware("http")
+    async def require_api_token(request: Request, call_next: object) -> Response:
+        # OPTIONS 预检与健康检查始终放行；local/test 保持单机零配置体验。
+        if (
+            resolved.app_env.value not in {"local", "test"}
+            and request.method != "OPTIONS"
+            and request.url.path.startswith("/api/v1/")
+            and not request.url.path.startswith("/api/v1/health")
+        ):
+            expected = resolved.api_token.get_secret_value() if resolved.api_token else ""
+            header = request.headers.get("authorization", "")
+            provided = header[7:] if header.lower().startswith("bearer ") else ""
+            if not expected or not hmac.compare_digest(provided, expected):
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": {
+                            "code": "authentication_required",
+                            "message": "需要有效的 Bearer Token",
+                            "details": {},
+                        }
+                    },
+                )
+        return await call_next(request)  # type: ignore[operator]
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=resolved.cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["content-type", "x-request-id", "authorization"],
+        allow_headers=[
+            "content-type",
+            "x-request-id",
+            "authorization",
+            "idempotency-key",
+            "last-event-id",
+        ],
         expose_headers=["x-request-id"],
     )
     app.add_middleware(RequestContextMiddleware)

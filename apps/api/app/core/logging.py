@@ -20,9 +20,30 @@ _SENSITIVE = re.compile(
 _REDACTED = "***redacted***"
 _EXTRA_FIELDS = ("request_id", "task_id", "event_id", "step_id", "duration_ms", "status", "check")
 
+_STRING_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1" + _REDACTED),
+    (
+        re.compile(
+            r"(?i)((?:api[_-]?key|access[_-]?token|token|secret|password|passwd|pwd)\s*[:=]\s*)"
+            r"([^\s&,;]+)"
+        ),
+        r"\1" + _REDACTED,
+    ),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{4,}\b"), _REDACTED),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}\b"), _REDACTED),
+    (re.compile(r"(://[^/\s:@]+:)([^@\s/]+)(@)"), r"\1" + _REDACTED + r"\3"),
+)
+
+
+def _redact_string(value: str) -> str:
+    result = value
+    for pattern, replacement in _STRING_SECRET_PATTERNS:
+        result = pattern.sub(replacement, result)
+    return result
+
 
 def redact(value: Any) -> Any:
-    """递归脱敏；对 dict 的键名判断，对字符串只做密钥形态的遮蔽。"""
+    """递归脱敏；对 dict 的键名判断，对字符串做密钥形态的遮蔽。"""
     if isinstance(value, dict):
         return {
             key: (_REDACTED if _SENSITIVE.search(str(key)) else redact(item))
@@ -30,6 +51,8 @@ def redact(value: Any) -> Any:
         }
     if isinstance(value, (list, tuple)):
         return [redact(item) for item in value]
+    if isinstance(value, str):
+        return _redact_string(value)
     return value
 
 

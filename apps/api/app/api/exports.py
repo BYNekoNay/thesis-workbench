@@ -108,6 +108,31 @@ def _created_at_key(row: ArtifactRow) -> float:
     return aware.timestamp()
 
 
+def _document_extension(row: ArtifactRow) -> str:
+    filename = row.filename or row.name or ""
+    suffix = Path(filename).suffix.lower()
+    if suffix in {".docx", ".pdf"}:
+        return suffix
+    media_type = (row.media_type or "").lower()
+    if "pdf" in media_type:
+        return ".pdf"
+    if "wordprocessingml" in media_type or "docx" in media_type:
+        return ".docx"
+    return suffix or ".docx"
+
+
+def _read_artifact_bytes(storage: LocalArtifactStore, row: ArtifactRow) -> bytes:
+    relative = row.storage_path or ""
+    try:
+        return storage.resolve(relative).read_bytes()
+    except (FileNotFoundError, OSError) as exc:
+        raise ConflictError(
+            f"Artifact {row.id} 的文件缺失，无法导出",
+            code="artifact_file_missing",
+            details={"artifact_id": row.id, "name": row.name},
+        ) from exc
+
+
 def _source_artifact(artifacts: list[ArtifactRow]) -> ArtifactRow | None:
     return next(
         (row for row in artifacts if row.role == "thesis" and row.storage_path),
@@ -159,11 +184,16 @@ def _preview(store: TaskStore, task: TaskRow, audit: AuditExportOut) -> ExportPr
 
 def _build_change_log(audit: dict[str, Any]) -> dict[str, Any]:
     rule_pack = audit.get("rule_pack")
+    task_data = audit.get("task") or {}
     return {
         "schema_version": CHANGE_LOG_SCHEMA,
         "task_id": audit["task"]["id"],
         "generated_at": audit["generated_at"],
         "audit_checksum": audit["checksum"],
+        "active_artifact_id": task_data.get("active_artifact_id"),
+        "auto_apply_edits": bool(task_data.get("auto_apply_edits")),
+        "edits": audit.get("edits") or [],
+        "issue_decisions": audit.get("issue_decisions") or [],
         "rule_pack": (
             {
                 "pack_id": rule_pack["pack_id"],
@@ -186,6 +216,7 @@ def _build_change_log(audit: dict[str, Any]) -> dict[str, Any]:
             for plan in audit["patch_plans"]
         ],
         "rewrite_applications": audit["rewrite_applications"],
+        "suggestion_plans": audit.get("suggestion_plans") or [],
         "suggestions": [
             {
                 "id": item["id"],
@@ -248,6 +279,38 @@ def _change_log_markdown(change_log: dict[str, Any]) -> str:
         lines.extend(["", "## 润色建议决策", ""])
         for suggestion in change_log["suggestions"]:
             lines.append(f"- {suggestion['id']}：{suggestion['status']}（{suggestion['locator']}）")
+    lines.extend(["", "## 润色应用计划", ""])
+    if not change_log.get("suggestion_plans"):
+        lines.append("- 没有润色应用计划。")
+    else:
+        for plan in change_log["suggestion_plans"]:
+            lines.append(
+                f"- {plan['id']}：{plan['status']}，"
+                f"{len(plan.get('operations') or [])} 个操作，"
+                f"{len(plan.get('skipped') or [])} 项跳过"
+            )
+    if change_log.get("edits"):
+        lines.extend(["", "## 对话式修改提案", ""])
+        for edit in change_log["edits"]:
+            lines.append(
+                f"- {edit.get('id')}：{edit.get('status')}（{edit.get('locator')}，"
+                f"{edit.get('operation')}）"
+            )
+    if change_log.get("issue_decisions"):
+        lines.extend(["", "## 人工项决策", ""])
+        for issue in change_log["issue_decisions"]:
+            lines.append(
+                f"- {issue.get('fingerprint')}：{issue.get('status')}"
+                f"（{issue.get('severity') or '-'}，{issue.get('locator') or '-'}）"
+            )
+    lines.extend(["", "## 用户确认记录", ""])
+    if not change_log.get("confirmations"):
+        lines.append("- 没有用户确认记录。")
+    else:
+        for confirmation in change_log["confirmations"]:
+            lines.append(
+                f"- {confirmation['id']}：{confirmation['kind']} → {confirmation['status']}"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -315,27 +378,31 @@ def _build_bundle(
     }
 
     if source is not None:
-        source_bytes = storage.resolve(source.storage_path or "").read_bytes()
+        source_bytes = _read_artifact_bytes(storage, source)
         result_row = derived or source
         result_bytes = (
-            source_bytes
-            if result_row is source
-            else storage.resolve(result_row.storage_path or "").read_bytes()
+            source_bytes if result_row is source else _read_artifact_bytes(storage, result_row)
         )
-        entries["documents/source.docx"] = source_bytes
-        entries["documents/result.docx"] = result_bytes
+        source_ext = _document_extension(source)
+        result_ext = _document_extension(result_row)
+        entries[f"documents/source{source_ext}"] = source_bytes
+        entries[f"documents/result{result_ext}"] = result_bytes
 
         if include_pdf:
-            with tempfile.TemporaryDirectory() as tmp:
-                docx_path = Path(tmp) / "result.docx"
-                docx_path.write_bytes(result_bytes)
-                try:
-                    rendered = render_docx(docx_path, Path(tmp) / "render")
-                except RenderUnavailable as exc:
-                    raise ConflictError(str(exc), code="render_unavailable") from exc
-                entries["documents/result.pdf"] = rendered.pdf_path.read_bytes()
-                for image in rendered.page_images:
-                    entries[f"documents/pages/{image.name}"] = image.read_bytes()
+            if result_ext == ".pdf":
+                # 原稿本身就是 PDF 且没有派生 DOCX：直接复用原 PDF，不交给 render_docx。
+                entries["documents/result.pdf"] = result_bytes
+            else:
+                with tempfile.TemporaryDirectory() as tmp:
+                    docx_path = Path(tmp) / "result.docx"
+                    docx_path.write_bytes(result_bytes)
+                    try:
+                        rendered = render_docx(docx_path, Path(tmp) / "render")
+                    except RenderUnavailable as exc:
+                        raise ConflictError(str(exc), code="render_unavailable") from exc
+                    entries["documents/result.pdf"] = rendered.pdf_path.read_bytes()
+                    for image in rendered.page_images:
+                        entries[f"documents/pages/{image.name}"] = image.read_bytes()
 
     warnings = _warnings_for(source, derived)
     manifest = {
@@ -434,9 +501,23 @@ def create_export(
 
     # 导出必须有人批准过范围；不再接受客户端传一个 acknowledged_risks=true 就放行。
     # 确认单由 /export-requests 创建、经 /confirmations/{id} 批准。
-    require_approval(store, task_id, EXPORT_APPROVAL)
+    require_approval(
+        store,
+        task_id,
+        EXPORT_APPROVAL,
+        match=lambda row: (
+            bool((row.payload or {}).get("include_pdf", False)) == payload.include_pdf
+        ),
+    )
 
     audit = build_audit_export(session, task_id)
+    preview = _preview(store, task, audit)
+    if preview.requires_acknowledgement and not payload.acknowledged_risks:
+        raise ConflictError(
+            "导出包包含未确认节点或 P0/P1 风险，请显式确认 acknowledged_risks=true",
+            code="export_acknowledgement_required",
+            details={"preview": preview.model_dump(mode="json")},
+        )
 
     result = _build_bundle(
         store=store,
@@ -615,6 +696,13 @@ def resolve_export_request(
         return ResolveExportRequestOut(request=_export_request_out(row))
 
     data = dict(row.payload or {})
+    # 原子占用确认单，防止并发批准时重复打包；构建失败由事务回滚一并释放。
+    claimed = store.consume_confirmation(
+        row.id,
+        marker={"consumed_at": utcnow().isoformat(), "resolved_by": Actor.user.value},
+    )
+    if not claimed:
+        raise ConflictError("这张导出确认已经被处理", code="confirmation_already_consumed")
     audit = build_audit_export(session, task_id)
     bundle = _build_bundle(
         store=store,

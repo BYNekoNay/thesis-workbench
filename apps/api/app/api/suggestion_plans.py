@@ -16,11 +16,13 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from app.agent.guards import WRITE_COPY_APPROVAL, require_approval_or_local
+from app.agent.layout_fix import latest_base_artifact
 from app.agent.rewrite_apply import apply_rewrite_operations, prepare_rewrite_operations
 from app.api.tasks import ArtifactOut, SessionDep, artifact_out
 from app.domain.errors import ConflictError, NotFoundError
 from app.models.agent import ArtifactRow, SuggestionPlanRow
-from app.persistence.artifacts import load_task_ir
+from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore
 from docx_engine.patches import PatchOperation
 
@@ -81,18 +83,15 @@ def _plan_out(row: SuggestionPlanRow) -> SuggestionPlanOut:
     status_code=201,
     summary="从已接受建议生成润色应用计划（draft，快照操作）",
 )
-def create_suggestion_plan(task_id: str, session: SessionDep) -> SuggestionPlanOut:
+def create_suggestion_plan(
+    task_id: str, request: Request, session: SessionDep
+) -> SuggestionPlanOut:
     store = TaskStore(session)
     store.require_task(task_id)
-    ir = load_task_ir(session, task_id)
-
-    artifacts = store.artifacts(task_id)
-    thesis = next(
-        (item for item in artifacts if item.role == "thesis" and item.storage_path),
-        None,
-    )
-    if thesis is None:
+    base = latest_base_artifact(store, task_id)
+    if base is None or base.storage_path is None:
         raise ConflictError("没有可应用的论文原稿", code="no_thesis_artifact")
+    ir = load_active_ir(session, task_id, request.app.state.artifact_store)
 
     rows = store.suggestions(task_id)
     if not any(row.status == ACCEPTED for row in rows):
@@ -108,8 +107,8 @@ def create_suggestion_plan(task_id: str, session: SessionDep) -> SuggestionPlanO
 
     row = store.create_suggestion_plan(
         task_id=task_id,
-        base_artifact_id=thesis.id,
-        base_sha256=thesis.sha256,
+        base_artifact_id=base.id,
+        base_sha256=base.sha256,
         suggestion_ids=applied_ids,
         operations=[operation.to_dict() for operation in operations],
         skipped=skipped,
@@ -132,8 +131,12 @@ def get_suggestion_plan(plan_id: str, session: SessionDep) -> SuggestionPlanOut:
     response_model=SuggestionPlanOut,
     summary="确认润色应用计划（唯一能解锁 apply 的动作）",
 )
-def confirm_suggestion_plan(plan_id: str, session: SessionDep) -> SuggestionPlanOut:
+def confirm_suggestion_plan(
+    plan_id: str, request: Request, session: SessionDep
+) -> SuggestionPlanOut:
     store = TaskStore(session)
+    existing = store.get_suggestion_plan(plan_id)
+    require_approval_or_local(store, request, existing.task_id, WRITE_COPY_APPROVAL)
     row = store.confirm_suggestion_plan(plan_id)
     session.commit()
     return _plan_out(row)

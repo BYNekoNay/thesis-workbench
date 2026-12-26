@@ -125,6 +125,15 @@ class SectionInfo:
     has_page_number: bool | None = None
     # 页码格式（decimal/upperRoman/lowerRoman/...），来自 w:pgNumType/@w:fmt。
     page_number_format: str | None = None
+    page_number_start: int | None = None
+    different_first_page: bool = False
+    even_odd_headers: bool = False
+    first_page_header_text: str | None = None
+    first_page_footer_text: str | None = None
+    first_page_has_page_number: bool | None = None
+    even_page_header_text: str | None = None
+    even_page_footer_text: str | None = None
+    even_page_has_page_number: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -140,6 +149,15 @@ class SectionInfo:
             "footer_distance_mm": self.footer_distance_mm,
             "has_page_number": self.has_page_number,
             "page_number_format": self.page_number_format,
+            "page_number_start": self.page_number_start,
+            "different_first_page": self.different_first_page,
+            "even_odd_headers": self.even_odd_headers,
+            "first_page_header_text": self.first_page_header_text,
+            "first_page_footer_text": self.first_page_footer_text,
+            "first_page_has_page_number": self.first_page_has_page_number,
+            "even_page_header_text": self.even_page_header_text,
+            "even_page_footer_text": self.even_page_footer_text,
+            "even_page_has_page_number": self.even_page_has_page_number,
         }
 
 
@@ -247,6 +265,15 @@ class DocumentIR:
                 footer_distance_mm=item.get("footer_distance_mm"),
                 has_page_number=item.get("has_page_number"),
                 page_number_format=item.get("page_number_format"),
+                page_number_start=item.get("page_number_start"),
+                different_first_page=bool(item.get("different_first_page", False)),
+                even_odd_headers=bool(item.get("even_odd_headers", False)),
+                first_page_header_text=item.get("first_page_header_text"),
+                first_page_footer_text=item.get("first_page_footer_text"),
+                first_page_has_page_number=item.get("first_page_has_page_number"),
+                even_page_header_text=item.get("even_page_header_text"),
+                even_page_footer_text=item.get("even_page_footer_text"),
+                even_page_has_page_number=item.get("even_page_has_page_number"),
             )
             for item in payload.get("sections", [])
         ]

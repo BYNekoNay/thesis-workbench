@@ -23,10 +23,17 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.tasks import SessionDep
-from app.models.agent import ArtifactRow, EventRow, ModelCallRow
+from app.models.agent import (
+    ArtifactRow,
+    EditRow,
+    EventRow,
+    IssueDecisionRow,
+    ModelCallRow,
+)
 from app.persistence.model_calls import model_calls_for_task
 from app.persistence.store import TaskStore, canonical_json, sha256_text, utcnow
 from document_ir import DocumentIR, DocumentParseError
@@ -51,6 +58,8 @@ class AuditExportOut(BaseModel):
     derived_artifacts: list[dict[str, Any]]
     artifacts: list[dict[str, Any]]
     suggestions: list[dict[str, Any]]
+    edits: list[dict[str, Any]]
+    issue_decisions: list[dict[str, Any]]
     model_calls: list[dict[str, Any]]
     events: list[dict[str, Any]]
     summary: dict[str, Any]
@@ -195,6 +204,42 @@ def _suggestion_summary(row: Any) -> dict[str, Any]:
     }
 
 
+def _edit_summary(row: EditRow) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "paragraph_node_id": row.paragraph_node_id,
+        "locator": row.locator,
+        "operation": row.operation,
+        "original": row.original,
+        "suggested": row.suggested,
+        "reason": row.reason,
+        "status": row.status,
+        "applied_artifact_id": row.applied_artifact_id,
+        "created_at": _iso(row.created_at),
+        "decided_at": _iso(row.decided_at),
+        "applied_at": _iso(row.applied_at),
+    }
+
+
+def _issue_decision_summary(row: IssueDecisionRow) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "fingerprint": row.fingerprint,
+        "category": row.category,
+        "code": row.code,
+        "severity": row.severity,
+        "locator": row.locator,
+        "message": row.message,
+        "current": row.current,
+        "expected": row.expected,
+        "suggested_action": row.suggested_action,
+        "status": row.status,
+        "note": row.note,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+    }
+
+
 def _model_call_summary(row: ModelCallRow) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -257,6 +302,14 @@ def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
     plans = store.patch_plans(task_id)
     suggestion_plans = store.suggestion_plans(task_id)
     suggestions = store.suggestions(task_id)
+    edits = store.edits(task_id)
+    issue_decisions = list(
+        session.execute(
+            select(IssueDecisionRow)
+            .where(IssueDecisionRow.task_id == task_id)
+            .order_by(IssueDecisionRow.severity, IssueDecisionRow.locator)
+        ).scalars()
+    )
     model_calls = model_calls_for_task(session, task_id)
     events = _all_events(store, task_id)
 
@@ -306,7 +359,11 @@ def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
         "rewrite_applications": len(rewrite_applications),
         "model_calls": dict(Counter(item["status"] for item in model_calls_data)),
         "suggestions": dict(Counter(row.status for row in suggestions)),
+        "edits": dict(Counter(row.status for row in edits)),
+        "issue_decisions": dict(Counter(row.status for row in issue_decisions)),
         "events": len(events),
+        "active_artifact_id": task.active_artifact_id,
+        "auto_apply_edits": bool(task.auto_apply_edits),
         "audit_counts": latest_audit.get("counts") if latest_audit else None,
     }
 
@@ -321,6 +378,8 @@ def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
             "rule_pack_id": task.rule_pack_id,
             "rule_pack_version": task.rule_pack_version,
             "content_review": task.content_review,
+            "auto_apply_edits": task.auto_apply_edits,
+            "active_artifact_id": task.active_artifact_id,
             "source_artifact_ids": list(task.source_artifact_ids or []),
             "created_at": _iso(task.created_at),
             "updated_at": _iso(task.updated_at),
@@ -335,6 +394,8 @@ def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
         "derived_artifacts": derived,
         "artifacts": [_artifact_summary(row) for row in artifacts],
         "suggestions": [_suggestion_summary(row) for row in suggestions],
+        "edits": [_edit_summary(row) for row in edits],
+        "issue_decisions": [_issue_decision_summary(row) for row in issue_decisions],
         "model_calls": model_calls_data,
         "events": [_event_summary(row) for row in events],
         "summary": summary,
@@ -363,8 +424,9 @@ def export_task_audit(
 ) -> AuditExportOut:
     result = build_audit_export(session, task_id)
     if download:
+        safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in task_id)
         response.headers["Content-Disposition"] = (
-            f'attachment; filename="task-{task_id}-audit.json"'
+            f'attachment; filename="task-{safe_name}-audit.json"'
         )
     return result
 

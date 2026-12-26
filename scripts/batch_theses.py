@@ -71,6 +71,18 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _probe_api(api: str, timeout: float) -> str | None:
+    """批量转换前先确认 API 可达；离线时秒退，避免先跑完耗时的 .doc 转换。"""
+    try:
+        with httpx.Client(base_url=api, timeout=min(timeout, 5.0)) as client:
+            response = client.get("/api/v1/health")
+    except httpx.HTTPError as exc:
+        return f"API 不可用：{api}（{type(exc).__name__}: {exc}）"
+    if response.status_code != 200:
+        return f"API 不可用：{api}（HTTP {response.status_code}）"
+    return None
+
+
 def _conversion_payload(result: object) -> dict[str, object]:
     files = [asdict(item) for item in getattr(result, "files", ())]
     return {
@@ -82,12 +94,19 @@ def _conversion_payload(result: object) -> dict[str, object]:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    if args.limit is not None and args.limit < 0:
+        print("--limit 必须是非负整数", file=sys.stderr)
+        return 2
     if not args.source:
         print("需要 --source 或环境变量 TSW_LIBRARY_DIR", file=sys.stderr)
         return 2
     source = Path(args.source)
     if not source.is_dir():
         print(f"输入目录不存在：{source}", file=sys.stderr)
+        return 2
+    offline = _probe_api(args.api, args.timeout)
+    if offline is not None:
+        print(offline, file=sys.stderr)
         return 2
 
     out_dir = Path(args.out)
@@ -115,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             prepared.append(PreparedInput(source=src, docx=docx, converted=True))
 
     prepared.sort(key=lambda item: item.source.name)
-    if args.limit:
+    if args.limit is not None:
         prepared = prepared[: args.limit]
 
     with httpx.Client(base_url=args.api, timeout=args.timeout) as client:

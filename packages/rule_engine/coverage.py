@@ -28,6 +28,10 @@ SUPPORTED_RULE_PATHS: frozenset[str] = frozenset(
         "page.header.distance_mm",
         "page.footer.distance_mm",
         "page.sections.start_new_page",
+        "page.sections.different_first_page",
+        "page.sections.even_odd_headers",
+        "page.sections.page_number_start",
+        "page.sections.body_page_number_start",
         "styles.body.style_name",
         "styles.body.size_pt",
         "styles.body.font_cn",
@@ -46,22 +50,59 @@ SUPPORTED_RULE_PATHS: frozenset[str] = frozenset(
         "headings.numbering",
         "styles.heading_1.size_pt",
         "styles.heading_1.font_cn",
+        "styles.heading_1.font_en",
+        "styles.heading_1.alignment",
+        "styles.heading_1.space_before_pt",
+        "styles.heading_1.space_after_pt",
+        "styles.heading_1.line_spacing_pt",
         "styles.heading_1.bold",
         "styles.heading_1.style_name",
         "styles.heading_2.size_pt",
         "styles.heading_2.font_cn",
+        "styles.heading_2.font_en",
+        "styles.heading_2.alignment",
+        "styles.heading_2.space_before_pt",
+        "styles.heading_2.space_after_pt",
+        "styles.heading_2.line_spacing_pt",
         "styles.heading_2.bold",
         "styles.heading_2.style_name",
         "styles.heading_3.size_pt",
         "styles.heading_3.font_cn",
+        "styles.heading_3.font_en",
+        "styles.heading_3.alignment",
+        "styles.heading_3.space_before_pt",
+        "styles.heading_3.space_after_pt",
+        "styles.heading_3.line_spacing_pt",
         "styles.heading_3.bold",
         "styles.heading_3.style_name",
         "figures.caption.position",
         "figures.caption.prefix",
+        "figures.caption.font_cn",
+        "figures.caption.font_en",
+        "figures.caption.size_pt",
+        "figures.caption.bold",
+        "figures.caption.alignment",
+        "figures.caption.space_before_pt",
+        "figures.caption.space_after_pt",
+        "figures.caption.line_spacing_pt",
         "figures.alignment",
         "figures.fit_content_width",
         "tables.caption.position",
         "tables.caption.prefix",
+        "tables.caption.font_cn",
+        "tables.caption.font_en",
+        "tables.caption.size_pt",
+        "tables.caption.bold",
+        "tables.caption.alignment",
+        "tables.caption.space_before_pt",
+        "tables.caption.space_after_pt",
+        "tables.caption.line_spacing_pt",
+        "tables.cell.font_cn",
+        "tables.cell.font_en",
+        "tables.cell.size_pt",
+        "tables.cell.bold",
+        "tables.cell.alignment",
+        "tables.cell.line_spacing_pt",
         "tables.alignment",
         "tables.header_repeat",
         "tables.style.three_line",
@@ -76,11 +117,18 @@ SUPPORTED_RULE_PATHS: frozenset[str] = frozenset(
         "abstract.en.size_pt",
         "abstract.en.font_en",
         "abstract.en.line_spacing_pt",
+        "keywords.zh.line_spacing_pt",
         "keywords.en.size_pt",
         "keywords.en.font_en",
+        "keywords.en.line_spacing_pt",
+        "keywords.en.count_min",
+        "keywords.en.count_max",
+        "keywords.en.separator",
         "references.entry.size_pt",
         "references.entry.font_cn",
         "references.entry.line_spacing_pt",
+        "references.entry.hanging_indent_pt",
+        "references.entry.first_line_indent_pt",
         "references.entry.type_markers",
         "references.entry.required_fields",
         "references.entry.end_punctuation",
@@ -92,18 +140,12 @@ SUPPORTED_RULE_PATHS: frozenset[str] = frozenset(
     }
 )
 
-SUPPORTED_RULE_PREFIXES: tuple[str, ...] = (
-    "page.margins.",
-    "figures.caption.",
-    "tables.caption.",
-)
+SUPPORTED_RULE_PREFIXES: tuple[str, ...] = ()
 
 
 def rule_has_checker(path: str) -> bool:
-    """该规则路径是否真的有审计检查器。"""
-    if path in SUPPORTED_RULE_PATHS:
-        return True
-    return any(path.startswith(prefix) for prefix in SUPPORTED_RULE_PREFIXES)
+    """该规则路径是否真的有审计检查器（精确匹配，避免通配虚报）。"""
+    return path in SUPPORTED_RULE_PATHS
 
 
 def _rule_list(rules: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:

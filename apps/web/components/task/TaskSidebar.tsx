@@ -2,6 +2,10 @@ import type { Artifact, TaskDetail } from "@/lib/types";
 import { fileUrl } from "@/lib/workbench";
 import { Pill, STEP_STATUS, TASK_STATUS, taskTone } from "../common/Pill";
 
+function isPreviewable(artifact: Artifact): boolean {
+  return (artifact.filename ?? "").toLowerCase().endsWith(".docx");
+}
+
 function ArtifactRow({
   artifact,
   onPreview,
@@ -9,8 +13,7 @@ function ArtifactRow({
   artifact: Artifact;
   onPreview: (artifact: Artifact) => void;
 }) {
-  const previewable =
-    artifact.kind === "source_file" && (artifact.filename ?? "").toLowerCase().endsWith(".docx");
+  const previewable = artifact.kind === "source_file" && isPreviewable(artifact);
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 py-2">
       <div className="min-w-0">
@@ -75,6 +78,7 @@ function VersionList({
       <ul className="mt-2 space-y-2">
         {versions.map((artifact) => {
           const active = artifact.id === task.task.active_artifact_id;
+          const previewable = isPreviewable(artifact);
           return (
             <li
               key={artifact.id}
@@ -94,8 +98,12 @@ function VersionList({
               <div className="mt-1 flex flex-wrap gap-2">
                 <button
                   type="button"
+                  disabled={!previewable}
+                  title={
+                    previewable ? "在线预览此版本" : "仅支持 DOCX 版本在线预览，PDF 请下载后查看"
+                  }
                   onClick={() => onPreviewArtifact(artifact)}
-                  className="rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+                  className="rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   预览
                 </button>
@@ -130,11 +138,15 @@ export function TaskSidebar({
   onPreviewArtifact,
   onActivateArtifact,
   onOpenRules,
+  onPauseTask,
+  onResumeTask,
 }: {
   task: TaskDetail;
   onPreviewArtifact: (artifact: Artifact) => void;
   onActivateArtifact: (artifact: Artifact) => void;
   onOpenRules: () => void;
+  onPauseTask: () => void;
+  onResumeTask: () => void;
 }) {
   return (
     <aside className="flex flex-col gap-3 lg:min-h-0 lg:overflow-y-auto">
@@ -146,6 +158,23 @@ export function TaskSidebar({
             {TASK_STATUS[task.task.status] ?? task.task.status}
           </Pill>
           {task.task.content_review ? <Pill tone="blue">含润色</Pill> : null}
+          {task.task.status === "paused" ? (
+            <button
+              type="button"
+              onClick={onResumeTask}
+              className="rounded border border-emerald-300 px-2 py-1 text-[11px] text-emerald-700 hover:bg-emerald-50"
+            >
+              继续任务
+            </button>
+          ) : task.task.status === "running" ? (
+            <button
+              type="button"
+              onClick={onPauseTask}
+              className="rounded border border-amber-300 px-2 py-1 text-[11px] text-amber-700 hover:bg-amber-50"
+            >
+              暂停任务
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onOpenRules}

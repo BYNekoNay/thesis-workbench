@@ -38,28 +38,49 @@ def rules_step(task: TaskRow, step: StepRow, ctx: StepContext) -> StepOutcome:
         raise RuntimeError("规则提取失败，但工具没有返回错误详情")
 
     pack = RulePack.from_dict(result.data["pack"])
+    template_sha256 = str(getattr(ir_row, "sha256", "") or "")
+    artifacts = ctx.store.artifacts(task.id)
+    existing_artifact = next(
+        (item for item in artifacts if item.kind == "rule_pack" and item.name == "rules.json"),
+        None,
+    )
+    existing_sha = (
+        str((existing_artifact.content or {}).get("template_sha256") or "")
+        if existing_artifact is not None
+        else ""
+    )
+    same_template = bool(template_sha256 and existing_sha == template_sha256)
     current = ctx.store.current_rule_pack(task.id)
-    version = (current.version + 1) if current is not None else 1
-    pack = replace(
-        pack,
-        pack_id=f"rp_{task.id}",
-        version=version,
-        status=PackStatus.draft,
-        parent_version=current.version if current is not None else None,
-    )
-    ctx.store.save_rule_pack(
-        task_id=task.id,
-        pack=pack,
-        status=PackStatus.draft.value,
-        version=version,
-        parent_version=pack.parent_version,
-    )
-    task.rule_pack_id = pack.pack_id
-    task.rule_pack_version = version
-    ctx.store.touch(task)
+    if current is not None and current.status == PackStatus.confirmed.value:
+        return skipped_outcome("rules.json", "rule_pack", "规则包已确认，跳过重复提取")
+    if current is not None and (
+        same_template or (existing_artifact is None and task.rule_pack_version == current.version)
+    ):
+        pack = RulePack.from_dict(current.content)
+        version = current.version
+    else:
+        version = (current.version + 1) if current is not None else 1
+        pack = replace(
+            pack,
+            pack_id=f"rp_{task.id}",
+            version=version,
+            status=PackStatus.draft,
+            parent_version=current.version if current is not None else None,
+        )
+        ctx.store.save_rule_pack(
+            task_id=task.id,
+            pack=pack,
+            status=PackStatus.draft.value,
+            version=version,
+            parent_version=pack.parent_version,
+        )
+        task.rule_pack_id = pack.pack_id
+        task.rule_pack_version = version
+        ctx.store.touch(task)
 
     content: dict[str, Any] = {
         "mock": False,
+        "template_sha256": template_sha256,
         "rule_pack": {
             "id": pack.pack_id,
             "version": pack.version,

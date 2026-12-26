@@ -22,10 +22,16 @@ from document_ir.layout import CROSS_PAGE_TABLE_RATIO, estimate_layout
 CAPTION_RE = re.compile(r"^\s*(图|表|式)\s*[（(]?(\d+)(?:\s*[-–—.]\s*(\d+))?[）)]?")
 CHAPTER_HEADING_RE = re.compile(r"^\s*(?:第\s*)?(\d+)\s*(?:章)?\s*")
 REFERENCE_MARKERS = ("[M]", "[J]", "[C]", "[D]", "[N]", "[R]", "[S]", "[P]", "[EB/OL]", "[J/OL]")
-CITE_FIG_RE = re.compile(r"图\s*(\d+)\s*[-–—.]\s*(\d+)")
-CITE_TAB_RE = re.compile(r"表\s*(\d+)\s*[-–—.]\s*(\d+)")
-CITE_EQ_RE = re.compile(r"式\s*[（(](\d+)\s*[-–—.]\s*(\d+)[）)]")
-REF_MARK_RE = re.compile(r"(?<![A-Za-z0-9_])[\[［](\d+)(?:\s*[-–,，]\s*\d+)*[\]］]")
+CITE_FIG_RE = re.compile(
+    r"图\s*(?:(\d+)\s*[-–—.]\s*(\d+)|(\d+)(?![\dA-Za-z%％])(?!\s*(?:年|月|日|个|次)))"
+)
+CITE_TAB_RE = re.compile(
+    r"表\s*(?:(\d+)\s*[-–—.]\s*(\d+)|(\d+)(?![\dA-Za-z%％])(?!\s*(?:年|月|日|个|次)))"
+)
+CITE_EQ_RE = re.compile(r"式\s*[（(](?:(\d+)\s*[-–—.]\s*(\d+)|(\d+))[）)]")
+REF_MARK_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[\[［]([0-9０-９]+(?:\s*[-–—,，]\s*[0-9０-９]+)*)[\]］]"
+)
 REF_ENTRY_RE = re.compile(r"^\s*\[(\d+)\]\s*\S")
 
 KIND_OF_PREFIX = {"图": "figure", "表": "table", "式": "equation"}
@@ -157,16 +163,67 @@ def parse_caption(text: str | None) -> tuple[str, str, int | None, int] | None:
     return KIND_OF_PREFIX[prefix], f"{first}-{int(second)}", first, int(second)
 
 
-def _nearest_object(ir: DocumentIR, index: int) -> tuple[int, str] | None:
+def _nearest_object(
+    ir: DocumentIR, index: int, *, claimed_ids: set[str] | None = None
+) -> tuple[int, str] | None:
     for distance in (1, 2):
         for candidate_index in (index - distance, index + distance):
             if not 0 <= candidate_index < len(ir.nodes):
                 continue
             node = ir.nodes[candidate_index]
+            if claimed_ids and node.id in claimed_ids:
+                continue
             for kind, node_kind in OBJECT_KIND.items():
                 if node.kind is node_kind:
                     return candidate_index, kind
     return None
+
+
+def expand_reference_markers(text: str) -> list[int]:
+    """把 ``[1-3]``、``[1, 2, 5]``、``［6，7］`` 展开为具体编号列表。"""
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFKC", text or "")
+    numbers: list[int] = []
+    for match in REF_MARK_RE.finditer(normalized):
+        for part in re.split(r"[,，]", match.group(1)):
+            part = part.strip()
+            if not part:
+                continue
+            range_match = re.fullmatch(r"(\d+)\s*[-–—]\s*(\d+)", part)
+            if range_match is not None:
+                start, end = int(range_match.group(1)), int(range_match.group(2))
+                if start <= end and end - start <= 500:
+                    numbers.extend(range(start, end + 1))
+                continue
+            if part.isdigit():
+                numbers.append(int(part))
+    return numbers
+
+
+def _reference_region(ir: DocumentIR) -> set[int]:
+    """参考文献标题之后、下一个一级标题/致谢/附录之前的节点下标。"""
+    start: int | None = None
+    for index, node in enumerate(ir.nodes):
+        if node.kind is not NodeKind.paragraph:
+            continue
+        normalized = re.sub(r"\s+", "", node.text or "")
+        if normalized == "参考文献":
+            start = index
+            break
+    if start is None:
+        return set()
+    region: set[int] = set()
+    for index in range(start + 1, len(ir.nodes)):
+        node = ir.nodes[index]
+        if node.kind is NodeKind.paragraph:
+            text = re.sub(r"\s+", "", node.text or "")
+            if node.level is not None and node.level <= 1:
+                break
+            if text in {"致谢", "附录"} or re.fullmatch(r"附录[A-Z0-9一二三四五六七八九十]+", text):
+                break
+        region.add(index)
+    return region
 
 
 _BARE_CAPTION_RE = re.compile(r"^(\d+)[.．](\d+)\s*(\S.*)$")
@@ -206,6 +263,7 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
     issues: list[RelationIssue] = []
     current_chapter: int | None = None
     numbered_captions: list[SourceObject] = []
+    reference_indices = _reference_region(ir)
 
     for index, node in enumerate(ir.nodes):
         if node.kind is NodeKind.paragraph:
@@ -219,7 +277,11 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
                 parsed = bare_caption(ir, index, text)
             if parsed is not None:
                 # 题注自身不是"正文引用"，登记后跳过引用/标记提取
-                if current_chapter is not None and parsed[2] != current_chapter:
+                if (
+                    current_chapter is not None
+                    and parsed[2] is not None
+                    and parsed[2] != current_chapter
+                ):
                     issues.append(
                         RelationIssue(
                             code="caption_chapter_mismatch",
@@ -279,7 +341,11 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
                         locator=node.locator.uri,
                     )
                 )
-                if current_chapter is not None and box_parsed[2] != current_chapter:
+                if (
+                    current_chapter is not None
+                    and box_parsed[2] is not None
+                    and box_parsed[2] != current_chapter
+                ):
                     issues.append(
                         RelationIssue(
                             code="caption_chapter_mismatch",
@@ -297,44 +363,51 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
                         )
                     )
             if parsed is None:
-                for kind, pattern in (
-                    ("figure", CITE_FIG_RE),
-                    ("table", CITE_TAB_RE),
-                    ("equation", CITE_EQ_RE),
-                ):
-                    for match in pattern.finditer(text):
-                        number = f"{int(match.group(1))}-{int(match.group(2))}"
-                        citations.append(
-                            Citation(
-                                kind=kind,
-                                number=number,
-                                node_id=node.id,
-                                locator=node.locator.uri,
-                                text=match.group(0),
-                            )
-                        )
                 entry = REF_ENTRY_RE.match(text)
+                if index not in reference_indices and entry is None:
+                    for kind, pattern in (
+                        ("figure", CITE_FIG_RE),
+                        ("table", CITE_TAB_RE),
+                        ("equation", CITE_EQ_RE),
+                    ):
+                        for match in pattern.finditer(text):
+                            if match.group(2) is not None:
+                                number = f"{int(match.group(1))}-{int(match.group(2))}"
+                            else:
+                                number = str(int(match.group(3)))
+                            citations.append(
+                                Citation(
+                                    kind=kind,
+                                    number=number,
+                                    node_id=node.id,
+                                    locator=node.locator.uri,
+                                    text=match.group(0),
+                                )
+                            )
                 if entry is not None:
                     # 参考文献条目本身不是正文引用标记，先归类再跳过
                     entries.append(int(entry.group(1)))
                     continue
-                markers.extend(int(value) for value in REF_MARK_RE.findall(text))
+                if index in reference_indices:
+                    continue
+                markers.extend(expand_reference_markers(text))
 
         for kind, node_kind in OBJECT_KIND.items():
             if node.kind is node_kind:
                 objects.append(SourceObject(kind=kind, node_id=node.id, locator=node.locator.uri))
                 break
 
-    # 题注与对象配对：按节点顺序找最近的图/表/公式
+    # 题注与对象配对：按节点顺序找最近的图/表/公式，已归属的对象不得被后续题注抢占
+    claimed_object_ids: set[str] = set()
     for index, (kind, number, chapter, seq) in captions.items():
         caption_locator = ir.nodes[index].locator.uri
-        nearest = _nearest_object(ir, index)
+        nearest = _nearest_object(ir, index, claimed_ids=claimed_object_ids)
 
         if nearest is not None and kind == "equation" and nearest[1] == "figure":
-            # 图片公式：题注写的是"式"，对象却是图片。登记为公式候选并标记人工复核，
-            # 既不算作图，也不静默丢弃——这是 0.5 要求的"图片公式人工复核状态"。
+            # 图片公式：题注写的是"式"，对象却是图片且尚未归属图题注。
             image = _object_at(ir, objects, nearest[0])
             if image is not None:
+                claimed_object_ids.add(image.node_id)
                 objects = [
                     SourceObject(
                         kind="equation",
@@ -377,6 +450,7 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
         target = _object_at(ir, objects, nearest[0])
         if target is None:
             continue
+        claimed_object_ids.add(target.node_id)
         replacement = SourceObject(
             kind=target.kind,
             node_id=target.node_id,
@@ -635,6 +709,7 @@ def _numbering_issues(objects: list[SourceObject]) -> list[RelationIssue]:
     issues: list[RelationIssue] = []
     seen: dict[tuple[str, str], SourceObject] = {}
     by_kind_chapter: dict[tuple[str, int], list[SourceObject]] = {}
+    by_kind_global: dict[str, list[SourceObject]] = {}
     for item in objects:
         key = (item.kind, item.number or "")
         if key in seen:
@@ -652,18 +727,24 @@ def _numbering_issues(objects: list[SourceObject]) -> list[RelationIssue]:
             seen[key] = item
         if item.chapter is not None and item.seq is not None:
             by_kind_chapter.setdefault((item.kind, item.chapter), []).append(item)
+        elif item.chapter is None and item.seq is not None:
+            by_kind_global.setdefault(item.kind, []).append(item)
 
-    for (kind, chapter), items in sorted(by_kind_chapter.items()):
+    def _sequence_issues(
+        items: list[SourceObject], *, kind: str, chapter: int | None
+    ) -> list[RelationIssue]:
+        found: list[RelationIssue] = []
         ordered = sorted(items, key=lambda item: item.seq or 0)
         sequences = [item.seq for item in ordered if item.seq is not None]
         expected = list(range(min(sequences), max(sequences) + 1)) if sequences else []
         missing = sorted(set(expected) - set(sequences))
         if missing:
-            issues.append(
+            scope = f"第 {chapter} 章" if chapter is not None else "全文"
+            found.append(
                 RelationIssue(
                     code="numbering_gap",
                     severity="P2",
-                    message=f"{kind} 第 {chapter} 章编号不连续，缺 {missing}",
+                    message=f"{kind} {scope}编号不连续，缺 {missing}",
                     locator=ordered[-1].caption_locator or ordered[-1].locator,
                     node_id=ordered[-1].node_id,
                     details={"chapter": chapter, "missing": missing},
@@ -672,7 +753,7 @@ def _numbering_issues(objects: list[SourceObject]) -> list[RelationIssue]:
         positions = [(item.seq, item) for item in items if item.seq is not None]
         for previous, current in pairwise(positions):
             if current[0] < previous[0]:
-                issues.append(
+                found.append(
                     RelationIssue(
                         code="out_of_order",
                         severity="P2",
@@ -684,6 +765,12 @@ def _numbering_issues(objects: list[SourceObject]) -> list[RelationIssue]:
                         details={"number": current[1].number},
                     )
                 )
+        return found
+
+    for (kind, chapter), items in sorted(by_kind_chapter.items()):
+        issues.extend(_sequence_issues(items, kind=kind, chapter=chapter))
+    for kind, items in sorted(by_kind_global.items()):
+        issues.extend(_sequence_issues(items, kind=kind, chapter=None))
     return issues
 
 

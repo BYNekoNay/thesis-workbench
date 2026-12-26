@@ -54,7 +54,9 @@ def _approve(client: TestClient, task_id: str) -> dict[str, Any]:
     return response.json()
 
 
-def _prepare_rules_task(client: TestClient, tmp_path: Path, *, grant_export: bool = True) -> str:
+def _prepare_rules_task(
+    client: TestClient, tmp_path: Path, *, grant_export: bool = True, include_pdf: bool = False
+) -> str:
     task_id = _create(client)
     _upload(client, task_id, build_template_docx(tmp_path / "template.docx"), "template")
     _upload(client, task_id, build_bad_thesis(tmp_path / "thesis.docx"), "thesis")
@@ -64,7 +66,7 @@ def _prepare_rules_task(client: TestClient, tmp_path: Path, *, grant_export: boo
     _approve(client, task_id)  # rule_batch → audit_review
     if grant_export:
         # 导出必须有人批准过范围；除专门测“无授权被拒”的用例外，其余默认给上。
-        grant_approval(client, task_id, "export_review")
+        grant_approval(client, task_id, "export_review", payload={"include_pdf": include_pdf})
     return task_id
 
 
@@ -144,7 +146,7 @@ def test_export_requires_acknowledgement_then_bundles_audit(
 
     assert manifest["audit_checksum"] == audit_json["checksum"]
     assert manifest["acknowledged_risks"] is True
-    assert manifest["rule_pack"]["version"] == 1
+    assert manifest["rule_pack"]["version"] == 2
     assert changes["patch_plans"] == []
     assert "没有修复计划。" in markdown
     assert source == result, "没有派生稿时 result.docx 应与原稿相同"
@@ -209,7 +211,7 @@ def test_export_without_thesis_still_produces_audit_bundle(
 
 
 def test_export_pdf_reports_render_unavailable(agent_client: TestClient, tmp_path: Path) -> None:
-    task_id = _prepare_rules_task(agent_client, tmp_path)
+    task_id = _prepare_rules_task(agent_client, tmp_path, include_pdf=True)
 
     response = agent_client.post(
         f"/api/v1/tasks/{task_id}/exports",
@@ -244,7 +246,7 @@ def test_export_packaging_includes_pdf_and_page_images(
 
     monkeypatch.setattr("app.api.exports.render_docx", fake_render)
 
-    task_id = _prepare_rules_task(agent_client, tmp_path)
+    task_id = _prepare_rules_task(agent_client, tmp_path, include_pdf=True)
     created = agent_client.post(
         f"/api/v1/tasks/{task_id}/exports",
         json={"acknowledged_risks": True, "include_pdf": True},

@@ -1,12 +1,14 @@
-import type { HealthReport, TaskDetail } from "@/lib/types";
+import type { HealthReport, Task, TaskDetail } from "@/lib/types";
 import { apiBaseUrl } from "@/lib/workbench";
 import { FileField } from "../common/FileField";
 
 export function TaskHeader({
   health,
   task,
+  tasks,
   templateFile,
   thesisFile,
+  fileKey,
   busy,
   error,
   notice,
@@ -14,11 +16,14 @@ export function TaskHeader({
   onPickThesis,
   onUpload,
   onNewTask,
+  onSwitchTask,
 }: {
   health: HealthReport | null;
   task: TaskDetail | null;
+  tasks: Task[];
   templateFile: File | null;
   thesisFile: File | null;
+  fileKey: number;
   busy: string | null;
   error: string | null;
   notice: string | null;
@@ -26,6 +31,7 @@ export function TaskHeader({
   onPickThesis: (file: File | null) => void;
   onUpload: () => void;
   onNewTask: () => void;
+  onSwitchTask: (taskId: string) => void;
 }) {
   return (
     <>
@@ -63,6 +69,23 @@ export function TaskHeader({
               新建任务
             </button>
           ) : null}
+          {tasks.length > 0 ? (
+            <select
+              aria-label="切换历史任务"
+              value={task?.task.id ?? ""}
+              onChange={(event) => {
+                if (event.target.value) onSwitchTask(event.target.value);
+              }}
+              className="max-w-[220px] rounded border border-slate-300 px-2 py-1 text-xs text-slate-700"
+            >
+              <option value="">切换历史任务…</option>
+              {tasks.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.goal} · {item.status}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </div>
       </header>
 
@@ -80,15 +103,18 @@ export function TaskHeader({
       <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <div className="flex flex-wrap items-end gap-3">
           <FileField
+            key={`template-${fileKey}`}
             label="学校模板（.docx）"
             accept=".docx"
             file={templateFile}
             onPick={onPickTemplate}
           />
           <FileField
+            key={`thesis-${fileKey}`}
             label="论文原稿（.docx / .pdf）"
             accept=".docx,.pdf"
             file={thesisFile}
+            inputId="thesis-file-input"
             onPick={onPickThesis}
           />
           <button

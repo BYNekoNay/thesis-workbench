@@ -10,10 +10,10 @@ import json
 from dataclasses import replace
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
-from app.agent.guards import RULE_PACK_APPROVAL, require_approval
+from app.agent.guards import RULE_PACK_APPROVAL, require_approval, require_approval_or_local
 from app.api.tasks import ConfirmationOut, SessionDep
 from app.core.errors import ApiError
 from app.domain.confirmation import ConfirmationKind
@@ -232,7 +232,7 @@ def update_rules(task_id: str, payload: UpdateRulesIn, session: SessionDep) -> R
 
 
 class SchoolPackIn(BaseModel):
-    preset: str = Field(default="panzhihua_thesis", min_length=1)
+    preset: str = Field(default="panzhihua_thesis", min_length=1, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 @router.post(
@@ -240,9 +240,13 @@ class SchoolPackIn(BaseModel):
     response_model=RulePackOut,
     summary="写入学校规范规则包（每条规则都带原文引文，直接 confirmed）",
 )
-def apply_school_pack(task_id: str, payload: SchoolPackIn, session: SessionDep) -> RulePackOut:
+def apply_school_pack(
+    task_id: str, payload: SchoolPackIn, request: Request, session: SessionDep
+) -> RulePackOut:
     store = TaskStore(session)
     task = store.require_task(task_id)
+    # 学校包默认就是 confirmed；非本地环境不能静默跳过规则确认门禁。
+    require_approval_or_local(store, request, task_id, RULE_PACK_APPROVAL, consume=False)
     try:
         pack = load_school_pack(payload.preset)
     except SchoolPackError as exc:
@@ -379,6 +383,13 @@ def import_rule_pack(payload: ImportRulePackIn, session: SessionDep) -> RulePack
         require_approval(store, task.id, RULE_PACK_APPROVAL, consume=False)
 
     pack_id = pack.pack_id.strip() or f"imported-{task.id[-12:]}"
+    if len(pack_id) > 100:
+        # 预留 -<12位任务后缀> 后的 120 字符上限。
+        raise ApiError(
+            "invalid_rule_pack",
+            f"规则包 pack_id 不能超过 100 字符，收到 {len(pack_id)} 字符",
+            status_code=422,
+        )
     existing = store.rule_pack_versions(pack_id)
     if any(row.task_id != task.id for row in existing):
         # 同名规则包属于别的任务：加任务后缀，避免 (pack_id, version) 主键冲突。

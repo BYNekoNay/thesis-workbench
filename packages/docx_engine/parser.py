@@ -13,9 +13,10 @@ from zipfile import BadZipFile
 
 import docx
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_LINE_SPACING
 from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
-from docx.table import Table
+from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 
 from document_ir import (
@@ -70,13 +71,32 @@ def _part_has_page_field(part: Any) -> bool:
     return False
 
 
-def _page_number_format(section: Any) -> str:
-    """页码格式；未设置时按 Word 默认 decimal。"""
+def _page_number_format(section: Any, *, has_page_number: bool = True) -> str | None:
+    """页码格式；无 pgNumType 时：有页码的节按 Word 默认 decimal，无页码节返回 None。"""
     node = section._sectPr.find(qn("w:pgNumType"))
     if node is None:
-        return "decimal"
+        return "decimal" if has_page_number else None
     value = node.get(qn("w:fmt"))
-    return str(value).lower() if value else "decimal"
+    return str(value).lower() if value else ("decimal" if has_page_number else None)
+
+
+def _page_number_start(section: Any) -> int | None:
+    node = section._sectPr.find(qn("w:pgNumType"))
+    if node is None:
+        return None
+    value = node.get(qn("w:start"))
+    return int(value) if value is not None and value.lstrip("-").isdigit() else None
+
+
+def _part_text(part: Any) -> str:
+    return " ".join(p.text.strip() for p in part.paragraphs if p.text.strip())
+
+
+def _has_even_odd_headers(document: Any) -> bool:
+    node = document.settings.element.find(qn("w:evenAndOddHeaders"))
+    if node is None:
+        return False
+    return (node.get(qn("w:val")) or "true").lower() not in _NIL_BORDERS
 
 
 def _has_toc_field(document: Any) -> bool:
@@ -101,6 +121,26 @@ def _effective_footer(sections: Any, index: int) -> Any:
     return sections[current].footer
 
 
+def _line_rule_name(value: Any) -> str | None:
+    if value is None:
+        return None
+    name = getattr(value, "name", None) or str(value)
+    return str(name).lower()
+
+
+def _outline_level_from_element(element: Any) -> int | None:
+    p_pr = getattr(element, "pPr", None)
+    if p_pr is None:
+        return None
+    outline = p_pr.find(qn("w:outlineLvl"))
+    if outline is None:
+        return None
+    value = outline.get(qn("w:val"))
+    if value is not None and value.isdigit():
+        return int(value) + 1
+    return None
+
+
 def _heading_level(paragraph: Paragraph) -> int | None:
     style = paragraph.style
     if style is None:
@@ -116,6 +156,14 @@ def _heading_level(paragraph: Paragraph) -> int | None:
             value = outline.get(qn("w:val"))
             if value is not None and value.isdigit():
                 return int(value) + 1
+    current: Any = style
+    seen: set[int] = set()
+    while current is not None and id(current.element) not in seen:
+        seen.add(id(current.element))
+        level = _outline_level_from_element(current.element)
+        if level is not None:
+            return level
+        current = current.base_style
     return None
 
 
@@ -147,22 +195,109 @@ def _alignment_name(value: Any) -> str | None:
     return str(name).lower()
 
 
-def _style_typography(style: Any) -> dict[str, Any]:
+def _style_own_typography(style: Any) -> dict[str, Any]:
     latin, east = _rfonts(style.element)
     fmt = style.paragraph_format
     line = fmt.line_spacing
+    exact = fmt.line_spacing_rule == WD_LINE_SPACING.EXACTLY
     return {
         "font_latin": latin or style.font.name,
         "font_cn": east,
         "size_pt": _length_pt(style.font.size),
         "bold": style.font.bold,
         "line_spacing": line if isinstance(line, float) else None,
-        "line_spacing_pt": _length_pt(line),
+        "line_spacing_pt": _length_pt(line) if exact else None,
+        "line_spacing_rule": _line_rule_name(fmt.line_spacing_rule),
         "first_line_indent_pt": _length_pt(fmt.first_line_indent),
+        "left_indent_pt": _length_pt(fmt.left_indent),
+        "hanging_indent_pt": (
+            -float(fmt.first_line_indent.pt)
+            if fmt.first_line_indent is not None and fmt.first_line_indent.pt < 0
+            else None
+        ),
         "alignment": _alignment_name(fmt.alignment),
         "space_before_pt": _length_pt(fmt.space_before),
         "space_after_pt": _length_pt(fmt.space_after),
         "keep_with_next": fmt.keep_with_next,
+    }
+
+
+def _doc_defaults(document: Any) -> dict[str, Any]:
+    """解析 w:docDefaults 的字号/字体与段落格式，作为样式链末端兜底。"""
+    defaults: dict[str, Any] = {}
+    styles_element = document.styles.element
+    doc_defaults = styles_element.find(qn("w:docDefaults"))
+    if doc_defaults is None:
+        return defaults
+    r_pr_default = doc_defaults.find(qn("w:rPrDefault"))
+    if r_pr_default is not None:
+        r_pr = r_pr_default.find(qn("w:rPr"))
+        if r_pr is not None:
+            r_fonts = r_pr.find(qn("w:rFonts"))
+            if r_fonts is not None:
+                defaults["font_latin"] = r_fonts.get(qn("w:ascii"))
+                defaults["font_cn"] = r_fonts.get(qn("w:eastAsia"))
+            size = r_pr.find(qn("w:sz"))
+            if size is not None and (size.get(qn("w:val")) or "").isdigit():
+                defaults["size_pt"] = round(float(size.get(qn("w:val")) or 0) / 2, 2)
+            bold = r_pr.find(qn("w:b"))
+            if bold is not None:
+                defaults["bold"] = (bold.get(qn("w:val")) or "true").lower() not in {
+                    "0",
+                    "false",
+                    "off",
+                }
+    p_pr_default = doc_defaults.find(qn("w:pPrDefault"))
+    if p_pr_default is not None:
+        p_pr = p_pr_default.find(qn("w:pPr"))
+        if p_pr is not None:
+            spacing = p_pr.find(qn("w:spacing"))
+            if spacing is not None:
+                line = spacing.get(qn("w:line"))
+                line_rule = spacing.get(qn("w:lineRule")) or "auto"
+                if line is not None and line.isdigit():
+                    if line_rule == "exact":
+                        defaults["line_spacing_pt"] = round(float(line) / 20, 2)
+                        defaults["line_spacing_rule"] = "exactly"
+                    elif line_rule == "auto":
+                        defaults["line_spacing"] = round(float(line) / 240, 2)
+            jc = p_pr.find(qn("w:jc"))
+            if jc is not None:
+                defaults["alignment"] = _TABLE_JC.get(str(jc.get(qn("w:val")) or "").lower())
+    return defaults
+
+
+def _style_typography(style: Any, doc_defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    chain: list[Any] = []
+    current: Any = style
+    seen: set[int] = set()
+    while current is not None and id(current.element) not in seen:
+        seen.add(id(current.element))
+        chain.append(current)
+        current = current.base_style
+    merged: dict[str, Any] = {}
+    if doc_defaults:
+        merged.update({key: value for key, value in doc_defaults.items() if value is not None})
+    for item in reversed(chain):
+        own = _style_own_typography(item)
+        for key, value in own.items():
+            if value is not None:
+                merged[key] = value
+    return {
+        "font_latin": merged.get("font_latin"),
+        "font_cn": merged.get("font_cn"),
+        "size_pt": merged.get("size_pt"),
+        "bold": merged.get("bold"),
+        "line_spacing": merged.get("line_spacing"),
+        "line_spacing_pt": merged.get("line_spacing_pt"),
+        "line_spacing_rule": merged.get("line_spacing_rule"),
+        "first_line_indent_pt": merged.get("first_line_indent_pt"),
+        "left_indent_pt": merged.get("left_indent_pt"),
+        "hanging_indent_pt": merged.get("hanging_indent_pt"),
+        "alignment": merged.get("alignment"),
+        "space_before_pt": merged.get("space_before_pt"),
+        "space_after_pt": merged.get("space_after_pt"),
+        "keep_with_next": merged.get("keep_with_next"),
     }
 
 
@@ -187,17 +322,24 @@ def _paragraph_typography(paragraph: Paragraph) -> dict[str, Any]:
 
     fmt = paragraph.paragraph_format
     line = fmt.line_spacing
+    exact = fmt.line_spacing_rule == WD_LINE_SPACING.EXACTLY
     alignment = _alignment_name(fmt.alignment)
     if alignment is None and paragraph.style is not None:
         alignment = _alignment_name(paragraph.style.paragraph_format.alignment)
+    first_indent = _length_pt(fmt.first_line_indent)
     return {
         "fonts_cn": sorted(set(fonts_cn)),
         "fonts_latin": sorted(set(fonts_latin)),
         "sizes_pt": sorted(set(sizes)),
         "bold_any": bool(bold),
         "line_spacing": line if isinstance(line, float) else None,
-        "line_spacing_pt": _length_pt(line),
-        "first_line_indent_pt": _length_pt(fmt.first_line_indent),
+        "line_spacing_pt": _length_pt(line) if exact else None,
+        "line_spacing_rule": _line_rule_name(fmt.line_spacing_rule),
+        "first_line_indent_pt": first_indent,
+        "left_indent_pt": _length_pt(fmt.left_indent),
+        "hanging_indent_pt": -first_indent
+        if first_indent is not None and first_indent < 0
+        else None,
         "alignment": alignment,
         "space_before_pt": _length_pt(fmt.space_before),
         "space_after_pt": _length_pt(fmt.space_after),
@@ -246,10 +388,50 @@ _TABLE_JC = {
 _NIL_BORDERS = {"nil", "none", "0", "false", "off"}
 
 
+_MC_FALLBACK_TAG = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+
+
+def _in_mc_fallback(element: Any) -> bool:
+    parent = element.getparent()
+    while parent is not None:
+        if parent.tag == _MC_FALLBACK_TAG:
+            return True
+        parent = parent.getparent()
+    return False
+
+
+def _paragraph_figure_sources(paragraph: Paragraph, document: Any) -> list[str | None]:
+    """按 OOXML 顺序列段落内每张图（忽略 mc:Fallback 重复副本）。
+
+    返回包内路径（如 ``media/image1.png``）；VML ``w:pict`` 无 r:embed 时返回 None，
+    仍保留一张图占位，保证 parser 与预览计数一致。
+    """
+    sources: list[str | None] = []
+    for element in paragraph._p.iter(qn("pic:pic"), qn("w:pict")):
+        if _in_mc_fallback(element):
+            continue
+        source: str | None = None
+        if element.tag == qn("pic:pic"):
+            blips = list(element.iter(qn("a:blip")))
+            embed = blips[0].get(qn("r:embed")) if blips else None
+        else:
+            imagedata = list(element.iter("{urn:schemas-microsoft-com:vml}imagedata"))
+            embed = imagedata[0].get(qn("r:id")) if imagedata else None
+        if embed:
+            part = document.part.related_parts.get(embed)
+            if part is not None:
+                name = str(part.partname)
+                source = name[len("/word/") :] if name.startswith("/word/") else name.lstrip("/")
+        sources.append(source)
+    return sources
+
+
 def _image_extents(paragraph: Paragraph) -> list[dict[str, float | None]]:
     """段落里每张内联/浮动图片的显示尺寸（mm）。"""
     extents: list[dict[str, float | None]] = []
     for extent in paragraph._p.iter(qn("wp:extent")):
+        if _in_mc_fallback(extent):
+            continue
         extents.append(
             {
                 "width_mm": _emu_to_mm(extent.get("cx")),
@@ -321,16 +503,145 @@ def _is_three_line_table(table: Table, borders: dict[str, str | None]) -> bool:
     return no_verticals and no_inner_rows and has_outer and _first_row_has_bottom_border(table)
 
 
+def _table_row_elements(table: Table) -> list[Any]:
+    return list(table._tbl.findall(qn("w:tr")))
+
+
+def _cell_grid_span(tc: Any) -> int:
+    tc_pr = tc.find(qn("w:tcPr"))
+    if tc_pr is None:
+        return 1
+    span = tc_pr.find(qn("w:gridSpan"))
+    if span is None:
+        return 1
+    value = span.get(qn("w:val"))
+    return int(value) if value and value.isdigit() and int(value) > 0 else 1
+
+
+def _cell_vmerge(tc: Any) -> str | None:
+    """返回 ``restart`` / ``continue`` / None。"""
+    tc_pr = tc.find(qn("w:tcPr"))
+    if tc_pr is None:
+        return None
+    merge = tc_pr.find(qn("w:vMerge"))
+    if merge is None:
+        return None
+    value = (merge.get(qn("w:val")) or "continue").lower()
+    return value
+
+
+def _tc_text(tc: Any) -> str:
+    return "".join(node.text or "" for node in tc.iter(qn("w:t"))).strip()
+
+
+def _table_rows_clean(table: Table) -> list[list[str]]:
+    """逻辑表格行列；vMerge 续行只留空占位，纵向/横向合并各只保留一个起始格。"""
+    rows: list[list[str]] = []
+    for tr in _table_row_elements(table):
+        row: list[str] = []
+        for tc in tr.findall(qn("w:tc")):
+            if _cell_vmerge(tc) == "continue":
+                row.append("")
+                continue
+            row.append(_tc_text(tc))
+        rows.append(row)
+    return rows
+
+
 def _merged_cell_count(table: Table) -> int:
-    """合并单元格数量：横向 gridSpan 或纵向 vMerge 的单元格都算。"""
+    """合并单元格数量：仅统计直属单元格，忽略嵌套表格，vMerge 续格不重复计。"""
     count = 0
-    for cell in table._tbl.iter(qn("w:tc")):
-        tc_pr = cell.tcPr
-        if tc_pr is None:
-            continue
-        if tc_pr.find(qn("w:gridSpan")) is not None or tc_pr.find(qn("w:vMerge")) is not None:
-            count += 1
+    for tr in _table_row_elements(table):
+        for cell in tr.findall(qn("w:tc")):
+            tc_pr = cell.find(qn("w:tcPr"))
+            if tc_pr is None:
+                continue
+            has_span = False
+            grid_span = tc_pr.find(qn("w:gridSpan"))
+            if grid_span is not None:
+                value = grid_span.get(qn("w:val"))
+                if value is None or (value.isdigit() and int(value) > 1):
+                    has_span = True
+            v_merge = tc_pr.find(qn("w:vMerge"))
+            is_merge_start = v_merge is not None and (
+                (v_merge.get(qn("w:val")) or "continue").lower() != "continue"
+            )
+            if has_span or is_merge_start:
+                count += 1
     return count
+
+
+def _table_columns(table: Table) -> int:
+    max_columns = 0
+    for tr in _table_row_elements(table):
+        columns = sum(_cell_grid_span(tc) for tc in tr.findall(qn("w:tc")))
+        max_columns = max(max_columns, columns)
+    return max_columns
+
+
+def _cell_row_span(rows: list[Any], row_index: int, column: int, span: int) -> int:
+    count = 1
+    for tr in rows[row_index + 1 :]:
+        current = 0
+        continued = False
+        for tc in tr.findall(qn("w:tc")):
+            tc_span = _cell_grid_span(tc)
+            if current == column and tc_span == span and _cell_vmerge(tc) == "continue":
+                continued = True
+                break
+            current += tc_span
+        if not continued:
+            break
+        count += 1
+    return count
+
+
+def _table_cell_typography(table: Table) -> list[dict[str, Any]]:
+    cells: list[dict[str, Any]] = []
+    rows = _table_row_elements(table)
+    for row_index, tr in enumerate(rows):
+        column = 0
+        for tc in tr.findall(qn("w:tc")):
+            span = _cell_grid_span(tc)
+            if _cell_vmerge(tc) != "continue":
+                cell = _Cell(tc, table)
+                text_parts = [p.text.strip() for p in cell.paragraphs if p.text.strip()]
+                if text_parts:
+                    fonts_cn: set[str] = set()
+                    fonts_latin: set[str] = set()
+                    sizes: set[float] = set()
+                    bold_any = False
+                    alignments: list[str] = []
+                    line_spacing_pt: list[float] = []
+                    for paragraph in cell.paragraphs:
+                        typography = _paragraph_typography(paragraph)
+                        fonts_cn.update(str(item) for item in typography.get("fonts_cn") or [])
+                        fonts_latin.update(
+                            str(item) for item in typography.get("fonts_latin") or []
+                        )
+                        sizes.update(float(item) for item in typography.get("sizes_pt") or [])
+                        bold_any = bold_any or bool(typography.get("bold_any"))
+                        if typography.get("alignment"):
+                            alignments.append(str(typography["alignment"]))
+                        spacing = typography.get("line_spacing_pt")
+                        if spacing is not None:
+                            line_spacing_pt.append(float(spacing))
+                    cells.append(
+                        {
+                            "row": row_index,
+                            "col": column,
+                            "rowspan": _cell_row_span(rows, row_index, column, span),
+                            "colspan": span,
+                            "fonts_cn": sorted(fonts_cn),
+                            "fonts_latin": sorted(fonts_latin),
+                            "sizes_pt": sorted(sizes),
+                            "bold_any": bold_any,
+                            "alignment": alignments[0] if alignments else None,
+                            "line_spacing_pt": line_spacing_pt[0] if line_spacing_pt else None,
+                        }
+                    )
+            column += span
+    return cells
 
 
 def _table_alignment(table: Table) -> str:
@@ -342,20 +653,60 @@ def _table_alignment(table: Table) -> str:
     return _TABLE_JC.get(str(node.get(qn("w:val")) or "").lower(), "left")
 
 
-def _paragraph_facts(paragraph: Paragraph) -> dict[str, Any]:
-    xml = paragraph._p.xml
-    images = xml.count("<pic:pic") + xml.count("<w:pict")
-    equations = xml.count("<m:oMath>") + xml.count("<m:oMath ")
+def _has_list_numbering(paragraph: Paragraph) -> bool:
+    def has_nonzero_num(element: Any) -> bool:
+        for num_pr in element.iter(qn("w:numPr")):
+            num_id = num_pr.find(qn("w:numId"))
+            if num_id is not None and (num_id.get(qn("w:val")) or "") not in {"", "0"}:
+                return True
+        return False
+
+    if has_nonzero_num(paragraph._p):
+        return True
+    current: Any = paragraph.style
+    seen: set[int] = set()
+    while current is not None and id(current.element) not in seen:
+        seen.add(id(current.element))
+        if has_nonzero_num(current.element):
+            return True
+        current = current.base_style
+    return False
+
+
+def _is_toc_paragraph(paragraph: Paragraph) -> bool:
+    style_name = (paragraph.style.name if paragraph.style is not None else "") or ""
+    lowered = style_name.lower()
+    if lowered.startswith("toc") or "目录" in style_name or "toc" in lowered:
+        return True
+    text = paragraph.text or ""
+    if "\t" in text and re.search(r"\t\s*[0-9IVXLivxl]+\s*$", text):
+        return True
+    parent = paragraph._p.getparent()
+    while parent is not None:
+        if parent.tag == qn("w:sdt"):
+            for instr in parent.iter(qn("w:instrText")):
+                if _TOC_FIELD.search(instr.text or ""):
+                    return True
+            for simple in parent.iter(qn("w:fldSimple")):
+                if _TOC_FIELD.search(simple.get(qn("w:instr")) or ""):
+                    return True
+        parent = parent.getparent()
+    return False
+
+
+def _paragraph_facts(paragraph: Paragraph, document: Any) -> dict[str, Any]:
+    images = len(_paragraph_figure_sources(paragraph, document))
+    equations = sum(
+        1 for element in paragraph._p.iter(qn("m:oMath")) if not _in_mc_fallback(element)
+    )
     page_break = any(node.get(qn("w:type")) == "page" for node in paragraph._p.iter(qn("w:br")))
-    numbered_list = "<w:numPr" in xml
-    if not numbered_list and paragraph.style is not None:
-        # Word 的“列表编号”样式把 numPr 放在样式定义里，而不是段落本身。
-        numbered_list = paragraph.style.element.find(".//" + qn("w:numPr")) is not None
+    numbered_list = _has_list_numbering(paragraph)
     facts: dict[str, Any] = {
         "images": images,
         "equations": equations,
         "caption_candidate": _caption_candidate(paragraph.text or ""),
         "numbered_list": numbered_list,
+        "is_toc": _is_toc_paragraph(paragraph),
         "runs": len(paragraph.runs),
         "typography": _paragraph_typography(paragraph),
         "image_extents": _image_extents(paragraph),
@@ -371,6 +722,21 @@ def _paragraph_facts(paragraph: Paragraph) -> dict[str, Any]:
         ),
         "has_bookmark": any(True for _ in paragraph._p.iter(qn("w:bookmarkStart"))),
         "has_textbox": any(True for _ in paragraph._p.iter(qn("w:txbxContent"))),
+        "has_footnote": any(
+            True
+            for tag in ("w:footnoteReference", "w:endnoteReference")
+            for _ in paragraph._p.iter(qn(tag))
+        ),
+        "has_comment": any(
+            True
+            for tag in ("w:commentRangeStart", "w:commentRangeEnd", "w:commentReference")
+            for _ in paragraph._p.iter(qn(tag))
+        ),
+        "has_tracked_change": any(
+            True for tag in ("w:ins", "w:del") for _ in paragraph._p.iter(qn(tag))
+        ),
+        "has_hyperlink": any(True for _ in paragraph._p.iter(qn("w:hyperlink"))),
+        "has_sdt": any(True for _ in paragraph._p.iter(qn("w:sdt"))),
         "has_non_whitespace_run": bool((paragraph.text or "").strip()),
     }
     textbox_captions = _textbox_captions(paragraph)
@@ -407,9 +773,36 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
         nodes.append(DocumentNode.create(kind, locator, **kwargs))
 
     sections: list[SectionInfo] = []
+    even_odd_headers = _has_even_odd_headers(document)
     for index, section in enumerate(document.sections):
-        header_text = " ".join(p.text.strip() for p in section.header.paragraphs if p.text.strip())
-        footer_text = " ".join(p.text.strip() for p in section.footer.paragraphs if p.text.strip())
+        header_text = _part_text(section.header)
+        footer_text = _part_text(section.footer)
+        has_page_number = _part_has_page_field(_effective_footer(document.sections, index))
+        different_first = bool(section.different_first_page_header_footer)
+        first_header_text = _part_text(section.first_page_header) if different_first else ""
+        first_footer = section.first_page_footer if different_first else None
+        first_footer_text = _part_text(section.first_page_footer) if different_first else ""
+        first_has_page_number = (
+            _part_has_page_field(first_footer) if first_footer is not None else None
+        )
+        even_header_text = (
+            _part_text(section.even_page_header)
+            if even_odd_headers and hasattr(section, "even_page_header")
+            else ""
+        )
+        even_footer = (
+            section.even_page_footer
+            if even_odd_headers and hasattr(section, "even_page_footer")
+            else None
+        )
+        even_footer_text = (
+            _part_text(section.even_page_footer)
+            if even_odd_headers and hasattr(section, "even_page_footer")
+            else ""
+        )
+        even_has_page_number = (
+            _part_has_page_field(even_footer) if even_footer is not None else None
+        )
         locator = SourceLocator("docx", f"section[{index}]")
         sections.append(
             SectionInfo(
@@ -428,8 +821,17 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
                 start_type=_start_type_name(section.start_type),
                 header_distance_mm=_emu_to_mm(section.header_distance),
                 footer_distance_mm=_emu_to_mm(section.footer_distance),
-                has_page_number=_part_has_page_field(_effective_footer(document.sections, index)),
-                page_number_format=_page_number_format(section),
+                has_page_number=has_page_number,
+                page_number_format=_page_number_format(section, has_page_number=has_page_number),
+                page_number_start=_page_number_start(section),
+                different_first_page=different_first,
+                even_odd_headers=even_odd_headers,
+                first_page_header_text=first_header_text or None if different_first else None,
+                first_page_footer_text=first_footer_text or None if different_first else None,
+                first_page_has_page_number=first_has_page_number,
+                even_page_header_text=((even_header_text or None) if even_odd_headers else None),
+                even_page_footer_text=((even_footer_text or None) if even_odd_headers else None),
+                even_page_has_page_number=even_has_page_number if even_odd_headers else None,
             )
         )
         if header_text:
@@ -442,8 +844,9 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
         for style in document.styles
         if getattr(style, "type", None) == WD_STYLE_TYPE.PARAGRAPH and style.name
     ]
+    doc_defaults = _doc_defaults(document)
     styles_detail = {
-        style.name: _style_typography(style)
+        style.name: _style_typography(style, doc_defaults)
         for style in document.styles
         if getattr(style, "type", None) == WD_STYLE_TYPE.PARAGRAPH and style.name
     }
@@ -455,7 +858,7 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
         if tag == "p":
             paragraph = Paragraph(child, document)
             text = (paragraph.text or "").strip()
-            facts = _paragraph_facts(paragraph)
+            facts = _paragraph_facts(paragraph, document)
             p_locator = SourceLocator("docx", f"body/p[{paragraph_index}]")
             add(
                 NodeKind.paragraph,
@@ -491,12 +894,12 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
             paragraph_index += 1
         elif tag == "tbl":
             table = Table(child, document)
-            rows = len(table.rows)
-            columns = max((len(row.cells) for row in table.rows), default=0)
-            first_row = (
-                " | ".join(cell.text.strip() for cell in table.rows[0].cells) if rows else ""
-            )
+            rows = len(_table_row_elements(table))
+            columns = _table_columns(table)
+            clean_rows = _table_rows_clean(table)
+            first_row = " | ".join(clean_rows[0]) if clean_rows else ""
             borders = _table_borders(table)
+            merged_cells = _merged_cell_count(table)
             add(
                 NodeKind.table,
                 SourceLocator("docx", f"body/tbl[{table_index}]"),
@@ -504,14 +907,60 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
                 meta={
                     "rows": rows,
                     "cols": columns,
-                    "cells": rows * columns,
+                    "cells": max(0, rows * columns - merged_cells),
                     "alignment": _table_alignment(table),
                     "header_repeat": _header_repeat(table),
-                    "merged_cells": _merged_cell_count(table),
+                    "merged_cells": merged_cells,
                     "borders": borders,
                     "three_line": _is_three_line_table(table, borders),
+                    "cell_typography": _table_cell_typography(table),
                 },
             )
+            for row_index, tr in enumerate(_table_row_elements(table)):
+                local_col = 0
+                for tc in tr.findall(qn("w:tc")):
+                    span = _cell_grid_span(tc)
+                    if _cell_vmerge(tc) != "continue":
+                        eq_index = 0
+                        fig_index = 0
+                        for paragraph_element in tc.iter(qn("w:p")):
+                            paragraph = Paragraph(paragraph_element, table)
+                            for _ in range(
+                                sum(
+                                    1
+                                    for element in paragraph._p.iter(qn("m:oMath"))
+                                    if not _in_mc_fallback(element)
+                                )
+                            ):
+                                add(
+                                    NodeKind.equation,
+                                    SourceLocator(
+                                        "docx",
+                                        f"body/tbl[{table_index}]/cell[{row_index},{local_col}]/equation[{eq_index}]",
+                                    ),
+                                    text=(paragraph.text or "").strip()[:MAX_TEXT] or None,
+                                    meta={"omml": True, "table": table_index},
+                                )
+                                eq_index += 1
+                            for source in _paragraph_figure_sources(paragraph, document):
+                                add(
+                                    NodeKind.figure,
+                                    SourceLocator(
+                                        "docx",
+                                        f"body/tbl[{table_index}]/cell[{row_index},{local_col}]/figure[{fig_index}]",
+                                    ),
+                                    text=(paragraph.text or "").strip()[:MAX_TEXT] or None,
+                                    meta={
+                                        "table": table_index,
+                                        "image_id": source,
+                                        "alignment": _paragraph_typography(paragraph).get(
+                                            "alignment"
+                                        )
+                                        or "left",
+                                    },
+                                )
+                                fig_index += 1
+                    local_col += span
             table_index += 1
 
     if truncated:

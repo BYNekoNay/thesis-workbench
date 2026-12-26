@@ -246,7 +246,8 @@ def _latest_edited(detail: dict[str, Any]) -> dict[str, Any] | None:
         (
             item
             for item in detail.get("artifacts") or []
-            if item["id"] == active_id and item["kind"] in {"edited_docx", "patched_docx"}
+            if item["id"] == active_id
+            and item["kind"] in {"edited_docx", "patched_docx", "rewritten_docx"}
         ),
         None,
     )
@@ -255,7 +256,7 @@ def _latest_edited(detail: dict[str, Any]) -> dict[str, Any] | None:
     edited = [
         item
         for item in detail.get("artifacts") or []
-        if item["kind"] in {"edited_docx", "patched_docx"}
+        if item["kind"] in {"edited_docx", "patched_docx", "rewritten_docx"}
     ]
     if not edited:
         return None
@@ -308,7 +309,8 @@ def _process_one(
             },
         )
 
-    folder = out_dir / slugify(item.docx.stem)
+    # 转换稿与源文件共用同一篇的输出目录，避免 .doc 转出的 .docx 产物目录分裂。
+    folder = out_dir / slugify(item.source.stem)
     folder.mkdir(parents=True, exist_ok=True)
     source_ir = _parse(item.docx)
     source_sha = hashlib.sha256(item.docx.read_bytes()).hexdigest()
@@ -624,6 +626,8 @@ def run_batch(
             ),
             encoding="utf-8",
         )
+        # 每篇结束即原子落盘 manifest：中途崩溃或超时也能用 --resume / --only-failed 续跑。
+        _write_manifest(out_dir, result, final=False)
 
     for report in result.files:
         checks = report.payload.get("verification") or {}
@@ -651,7 +655,22 @@ def run_batch(
         ).encode()
     ).hexdigest()
     _write_outputs(result, out_dir)
+    _write_manifest(out_dir, result, final=True)
     return result
+
+
+def _write_manifest(out_dir: Path, result: BatchResult, *, final: bool) -> None:
+    payload = {
+        "checksum": result.checksum if final else "",
+        "accepted": result.accepted if final else False,
+        "partial": not final,
+        "conversion": result.conversion,
+        "files": [item.payload for item in result.files],
+    }
+    target = out_dir / "run.json"
+    temporary = out_dir / "run.json.tmp"
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(target)
 
 
 def _issue_total(payload: dict[str, Any], key: str) -> int | str:
@@ -779,16 +798,6 @@ def _write_outputs(result: BatchResult, out_dir: Path) -> None:
             )
         )
     (out_dir / "summary.csv").write_text("\n".join(header) + "\n", encoding="utf-8")
-
-    manifest = {
-        "checksum": result.checksum,
-        "accepted": result.accepted,
-        "conversion": result.conversion,
-        "files": [item.payload for item in result.files],
-    }
-    (out_dir / "run.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
 
 
 __all__ = [

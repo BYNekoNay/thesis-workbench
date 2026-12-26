@@ -96,7 +96,7 @@ describe("Task SSE event subscription", () => {
     }
   });
 
-  it("closes the stream when EventSource reports an error", () => {
+  it("keeps the stream alive on EventSource error and closes only via returned close()", () => {
     const sources: FakeEventSource[] = [];
     const close = watchTaskEvents("task-1", () => {}, {
       createEventSource: (url) => {
@@ -109,7 +109,8 @@ describe("Task SSE event subscription", () => {
     expect(source).toBeDefined();
     if (!source) throw new Error("EventSource 未创建");
     source.onerror?.({} as Event);
-    expect(source.closed).toBe(true);
+    expect(source.closed).toBe(false);
     close();
+    expect(source.closed).toBe(true);
   });
 });

@@ -102,7 +102,7 @@ def _display_units(text: str) -> float:
     return units
 
 
-def _style_size_and_spacing(ir: DocumentIR, node: Any) -> tuple[float, float]:
+def _style_size_and_spacing(ir: DocumentIR, node: Any) -> tuple[float, float, float | None]:
     detail = ir.styles_detail.get(node.style or "Normal") or {}
     typography = node.meta.get("typography") or {}
 
@@ -110,17 +110,31 @@ def _style_size_and_spacing(ir: DocumentIR, node: Any) -> tuple[float, float]:
     if not size:
         sizes = typography.get("sizes_pt") or []
         size = sizes[0] if sizes else None
-    spacing = detail.get("line_spacing") or typography.get("line_spacing")
-    return float(size or DEFAULT_SIZE_PT), float(spacing or DEFAULT_LINE_SPACING)
+    exact = detail.get("line_spacing_pt")
+    if exact is None:
+        exact = typography.get("line_spacing_pt")
+    spacing = detail.get("line_spacing")
+    if spacing is None:
+        spacing = typography.get("line_spacing")
+    exact_pt = float(exact) if exact is not None else None
+    return (
+        float(size or DEFAULT_SIZE_PT),
+        float(spacing if spacing is not None else DEFAULT_LINE_SPACING),
+        exact_pt,
+    )
 
 
 def _paragraph_height(ir: DocumentIR, node: Any, usable_width_mm: float) -> float:
-    size, spacing = _style_size_and_spacing(ir, node)
+    size, spacing, exact_pt = _style_size_and_spacing(ir, node)
     char_width = size * MM_PER_PT
     chars_per_line = max(1.0, usable_width_mm / char_width)
     units = _display_units(node.text or "")
     lines = max(1, math.ceil(units / chars_per_line))
-    line_height = size * MM_PER_PT * LINE_HEIGHT_FACTOR * spacing
+    line_height = (
+        exact_pt * MM_PER_PT
+        if exact_pt is not None
+        else size * MM_PER_PT * LINE_HEIGHT_FACTOR * spacing
+    )
     extra = HEADING_EXTRA_MM if node.level is not None else 0.0
     return lines * line_height + extra
 
@@ -148,10 +162,10 @@ def estimate_layout(ir: DocumentIR) -> LayoutEstimate:
         if section
         else DEFAULT_PAGE_HEIGHT_MM
     )
-    margins = {
-        side: float((section.margins_mm.get(side) if section else None) or DEFAULT_MARGINS_MM[side])
-        for side in DEFAULT_MARGINS_MM
-    }
+    margins = {}
+    for side in DEFAULT_MARGINS_MM:
+        raw_margin = section.margins_mm.get(side) if section else None
+        margins[side] = float(raw_margin if raw_margin is not None else DEFAULT_MARGINS_MM[side])
     usable_width = max(20.0, width - margins["left"] - margins["right"])
     usable_height = max(20.0, height - margins["top"] - margins["bottom"])
 
@@ -184,6 +198,28 @@ def estimate_layout(ir: DocumentIR) -> LayoutEstimate:
     docx_placements: list[Placement] = []
     for node in ir.nodes:
         measured = _node_height(ir, node, usable_width)
+        if measured > usable_height:
+            if used > 0:
+                page += 1
+                used = 0.0
+            docx_placements.append(
+                Placement(
+                    node_id=node.id,
+                    kind=node.kind.value,
+                    page=page,
+                    top_mm=0.0,
+                    height_mm=measured,
+                )
+            )
+            full_pages = int(measured // usable_height)
+            remainder = measured - full_pages * usable_height
+            if remainder <= 1e-6:
+                page += full_pages
+                used = 0.0
+            else:
+                page += full_pages
+                used = remainder
+            continue
         if measured > 0 and used > 0 and used + measured > usable_height:
             page += 1
             used = 0.0

@@ -48,7 +48,7 @@ def latest_base_artifact(store: TaskStore, task_id: str) -> ArtifactRow | None:
     rows = [
         row
         for row in store.artifacts(task_id)
-        if row.kind in {"edited_docx", "patched_docx"} and row.storage_path
+        if row.kind in {"edited_docx", "patched_docx", "rewritten_docx"} and row.storage_path
     ]
     if rows:
         return sorted(rows, key=_created_at_key)[-1]

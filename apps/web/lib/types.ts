@@ -147,8 +147,9 @@ export type Finding = {
 export type AuditReport = {
   counts: Record<string, number>;
   findings: Finding[];
-  checksum: string;
+  checksum: string | null;
   rule_pack?: Record<string, unknown>;
+  warnings?: string[];
 };
 
 export type RelationIssue = {
@@ -274,6 +275,12 @@ export type TimelineEvent = {
   payload: Record<string, unknown>;
 };
 
+export type PreviewCell = {
+  text: string;
+  colspan?: number;
+  rowspan?: number;
+};
+
 export type PreviewBlock = {
   seq: number;
   kind: "heading" | "paragraph" | "table" | "figure" | string;
@@ -281,6 +288,7 @@ export type PreviewBlock = {
   level?: number | null;
   style?: string | null;
   rows?: string[][];
+  cells?: PreviewCell[][];
   image_id?: string;
   caption?: string | null;
   locator?: string | null;

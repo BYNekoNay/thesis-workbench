@@ -194,7 +194,7 @@ def test_rule_edit_creates_a_new_version_and_diff(agent_client: TestClient, tmp_
     confirm = agent_client.post(f"/api/v1/tasks/{task_id}/rules/confirm")
     assert confirm.status_code == 200
     assert confirm.json()["status"] == "confirmed"
-    assert confirm.json()["version"] == new_pack["version"]
+    assert confirm.json()["version"] == new_pack["version"] + 1
 
 
 def test_audit_skipped_without_template(agent_client: TestClient, tmp_path: Path) -> None:

@@ -265,7 +265,10 @@ def diff_packs(old: RulePack, new: RulePack) -> RuleDiff:
     modified: list[RuleChange] = []
     for path in sorted(old_paths & new_paths):
         before, after = old.rules[path], new.rules[path]
-        if before.value != after.value or before.status is not after.status:
+        if (
+            canonical_json(before.value) != canonical_json(after.value)
+            or before.status is not after.status
+        ):
             modified.append(
                 RuleChange(
                     path=path,
@@ -294,10 +297,13 @@ def merge_layers(
             previous.append(rule)
             merged[path] = rule
     for path, candidates in seen.items():
+        serialized = [canonical_json(rule.value) for rule in candidates]
         distinct = [
-            rule for rule in candidates if any(rule.value != other.value for other in candidates)
+            rule
+            for rule, value in zip(candidates, serialized, strict=True)
+            if serialized.count(value) == 1
         ]
-        if len({canonical_json(rule.value) for rule in candidates}) > 1:
+        if len(set(serialized)) > 1:
             conflicts[path] = distinct
     return merged, conflicts
 

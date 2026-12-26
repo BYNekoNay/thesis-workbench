@@ -80,12 +80,14 @@ def parse_pdf(
                 meta={"images": images, "chars": len(text)},
             )
 
-            if len(text) < SCANNED_TEXT_THRESHOLD and images:
+            if not text and images:
                 scanned_pages.append(page_number)
                 continue
 
             blocks = page.get_text("blocks") or []
             for block_index, block in enumerate(blocks):
+                if len(block) > 6 and block[6] != 0:
+                    continue
                 raw_text = block[4] if len(block) > 4 else None
                 block_text = raw_text.strip() if isinstance(raw_text, str) else ""
                 if not block_text:
@@ -99,6 +101,8 @@ def parse_pdf(
                     text=block_text[:MAX_TEXT],
                     meta={"chars": len(block_text), "bbox": [round(v, 1) for v in coords]},
                 )
+            if len(text) == 0 and images:
+                scanned_pages.append(page_number)
 
         if document.page_count > max_pages:
             warnings.append(f"PDF 共 {document.page_count} 页，本次只解析前 {max_pages} 页")

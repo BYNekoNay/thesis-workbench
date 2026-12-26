@@ -14,7 +14,12 @@ COPY apps/api ./apps/api
 COPY packages ./packages
 COPY workers ./workers
 
-RUN pip install --no-cache-dir -e .
+RUN pip install --no-cache-dir -e . \
+    && useradd --create-home --uid 10001 appuser \
+    && mkdir -p /app/var/artifacts \
+    && chown -R appuser:appuser /app
+
+USER appuser
 
 EXPOSE 8000
 

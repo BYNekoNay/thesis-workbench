@@ -32,28 +32,46 @@ export function PreviewBlockView({
   }
 
   if (block.kind === "table") {
+    const cells = block.cells ?? [];
     const rows = block.rows ?? [];
-    if (rows.length === 0) {
+    if (cells.length === 0 && rows.length === 0) {
       return <p className="my-2 text-xs text-slate-400">（空表格）</p>;
     }
     return (
       <div className="my-3 overflow-x-auto">
         <table className="w-full border-collapse text-xs">
           <tbody>
-            {rows.map((row, rowIndex) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: 表格行无天然标识，位置即标识
-              <tr key={rowIndex} className={rowIndex === 0 ? "bg-slate-50 font-medium" : ""}>
-                {row.map((cell, cellIndex) => (
-                  <td
-                    // biome-ignore lint/suspicious/noArrayIndexKey: 单元格位置即标识
-                    key={cellIndex}
-                    className="border border-slate-300 px-2 py-1 align-top text-slate-700"
-                  >
-                    {cell || "\u00a0"}
-                  </td>
+            {cells.length > 0
+              ? cells.map((row, rowIndex) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 表格行无天然标识，位置即标识
+                  <tr key={rowIndex} className={rowIndex === 0 ? "bg-slate-50 font-medium" : ""}>
+                    {row.map((cell, cellIndex) => (
+                      <td
+                        // biome-ignore lint/suspicious/noArrayIndexKey: 单元格位置即标识
+                        key={cellIndex}
+                        colSpan={cell.colspan ?? 1}
+                        rowSpan={cell.rowspan ?? 1}
+                        className="border border-slate-300 px-2 py-1 align-top text-slate-700"
+                      >
+                        {cell.text || "\u00a0"}
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              : rows.map((row, rowIndex) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 表格行无天然标识，位置即标识
+                  <tr key={rowIndex} className={rowIndex === 0 ? "bg-slate-50 font-medium" : ""}>
+                    {row.map((cell, cellIndex) => (
+                      <td
+                        // biome-ignore lint/suspicious/noArrayIndexKey: 单元格位置即标识
+                        key={cellIndex}
+                        className="border border-slate-300 px-2 py-1 align-top text-slate-700"
+                      >
+                        {cell || "\u00a0"}
+                      </td>
+                    ))}
+                  </tr>
                 ))}
-              </tr>
-            ))}
           </tbody>
         </table>
       </div>

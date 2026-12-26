@@ -407,6 +407,16 @@ def _report_checksum(report: FixRunReport) -> str:
     return hashlib.sha256(canonical_json(payload).encode()).hexdigest()
 
 
+def _merge_pass_results(target: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """跨轮累积人工项，避免后一轮空结果覆盖前一轮发现。"""
+    for name in ("structure", "numbering"):
+        source = incoming.get(name) or {}
+        section = target.setdefault(name, {})
+        for key in ("needs_review", "duplicates", "dangling", "edits"):
+            if source.get(key):
+                section.setdefault(key, []).extend(source[key])
+
+
 def run_fix_pipeline(
     *,
     session: Session,
@@ -439,7 +449,8 @@ def run_fix_pipeline(
     before = _audit_payload(audit_document(base_ir, pack))
     coverage = coverage_report(pack)
 
-    fix_result: dict[str, Any] = {}
+    merged_fix: dict[str, Any] = {"structure": {}, "numbering": {}}
+    merged_layout_skipped: list[dict[str, Any]] = []
     layout: dict[str, Any] = {}
     errors: list[dict[str, Any]] = []
     passes = 0
@@ -447,6 +458,7 @@ def run_fix_pipeline(
 
     for pass_index in range(1, max_passes + 1):
         passes = pass_index
+        fix_result: dict[str, Any] = {}
         if selected & {"structure", "numbering", "edits"}:
             try:
                 fix_result = _apply_new_edits(
@@ -463,6 +475,7 @@ def run_fix_pipeline(
                     fix_result = {"applied": 0, "artifact": None, "changes": []}
                 else:
                     raise
+            _merge_pass_results(merged_fix, fix_result)
             cumulative_changes["structure"] += int(
                 (fix_result.get("structure") or {}).get("created") or 0
             )
@@ -480,6 +493,7 @@ def run_fix_pipeline(
                 max_bytes=max_bytes,
                 apply=apply,
             )
+            merged_layout_skipped.extend(layout.get("skipped") or [])
             if layout.get("error"):
                 errors.append({"stage": "typography", "code": layout["error"]})
             cumulative_changes["typography"] += int(layout.get("applied") or 0)
@@ -511,8 +525,8 @@ def run_fix_pipeline(
     manual_items = _collect_manual(
         audit_after=after,
         relation_report=relation_report,
-        fix_result=fix_result,
-        layout=layout,
+        fix_result=merged_fix,
+        layout={"skipped": merged_layout_skipped},
     )
 
     report = FixRunReport(

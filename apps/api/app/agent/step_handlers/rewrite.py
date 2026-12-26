@@ -93,7 +93,6 @@ def suggestions_step(task: TaskRow, step: StepRow, ctx: StepContext) -> StepOutc
         return skipped_outcome("suggestions.json", "suggestions", "未配置模型网关，跳过润色")
 
     paragraph_ids = [str(item["id"]) for item in scope_confirmation.items if item.get("id")]
-    ctx.store.session.commit()
     try:
         batch = generate_suggestions(
             gateway=ctx.gateway,

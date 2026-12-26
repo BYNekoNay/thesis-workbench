@@ -19,6 +19,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from app.agent.guards import PATCH_PLAN_APPROVAL, require_approval
+from app.agent.layout_fix import latest_base_artifact
 from app.agent.layout_plan import build_layout_operations
 from app.api.tasks import ArtifactOut, SessionDep, artifact_out
 from app.core.errors import ApiError
@@ -26,7 +27,7 @@ from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.domain.errors import ConflictError, NotFoundError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.models.agent import ArtifactRow, PatchPlanRow
-from app.persistence.artifacts import load_task_ir
+from app.persistence.artifacts import load_active_ir, load_task_ir
 from app.persistence.store import TaskStore, new_id, utcnow
 from docx_engine import parse_docx
 from docx_engine.patches import PatchError, PatchOperation, apply_patch
@@ -108,27 +109,41 @@ def _artifact_by_name(store: TaskStore, task_id: str, name: str) -> ArtifactRow 
     return next((row for row in store.artifacts(task_id) if row.name == name), None)
 
 
-def _context(session, task_id: str) -> tuple[Any, ArtifactRow, dict[str, Any], RulePack]:
+def _audit_for_base(
+    session: Any,
+    request: Request,
+    store: TaskStore,
+    task_id: str,
+    base: ArtifactRow,
+    pack: RulePack,
+) -> dict[str, Any]:
+    storage = request.app.state.artifact_store
+    is_original = base.role == "thesis" or base.kind == "source_file"
+    base_ir = (
+        load_task_ir(session, task_id)
+        if is_original
+        else load_active_ir(session, task_id, storage, artifact_id=base.id)
+    )
+    audit_row = _artifact_by_name(store, task_id, "audit.json")
+    if is_original and audit_row is not None and not audit_row.content.get("skipped"):
+        return audit_row.content
+    return audit_document(base_ir, pack).to_dict()
+
+
+def _context(
+    session: Any, request: Request, task_id: str
+) -> tuple[Any, ArtifactRow, dict[str, Any], RulePack]:
     store = TaskStore(session)
     task = store.require_task(task_id)
-    thesis = next(
-        (row for row in store.artifacts(task_id) if row.role == "thesis" and row.storage_path),
-        None,
-    )
-    if thesis is None:
+    base = latest_base_artifact(store, task_id)
+    if base is None:
         raise ConflictError("没有可修复的论文原稿", code="no_thesis_artifact")
     pack_row = store.current_rule_pack(task_id)
     if pack_row is None or pack_row.status != "confirmed":
         raise ConflictError("规则包尚未确认", code="rule_pack_not_confirmed")
     pack = RulePack.from_dict(pack_row.content)
-
-    audit_row = _artifact_by_name(store, task_id, "audit.json")
-    if audit_row is not None and not audit_row.content.get("skipped"):
-        audit = audit_row.content
-    else:
-        # 批处理/脚本路径没有步骤流产出的 audit.json：用同一套纯函数现场算。
-        audit = audit_document(load_task_ir(session, task_id), pack).to_dict()
-    return task, thesis, audit, pack
+    audit = _audit_for_base(session, request, store, task_id, base, pack)
+    return task, base, audit, pack
 
 
 @router.post(
@@ -138,9 +153,9 @@ def _context(session, task_id: str) -> tuple[Any, ArtifactRow, dict[str, Any], R
     summary="根据审计结果生成修复计划（draft）",
 )
 def create_patch_plan(
-    task_id: str, payload: CreatePatchPlanIn, session: SessionDep
+    task_id: str, payload: CreatePatchPlanIn, request: Request, session: SessionDep
 ) -> PatchPlanOut:
-    task, thesis, audit, _pack = _context(session, task_id)
+    task, base, audit, _pack = _context(session, request, task_id)
     operations, skipped = build_layout_operations(
         list(audit.get("findings") or []), set(payload.rule_paths)
     )
@@ -151,8 +166,8 @@ def create_patch_plan(
     store = TaskStore(session)
     row = store.create_patch_plan(
         task_id=task.id,
-        base_artifact_id=thesis.id,
-        base_sha256=thesis.sha256,
+        base_artifact_id=base.id,
+        base_sha256=base.sha256,
         operations=operations,
         skipped=skipped,
     )
@@ -204,9 +219,9 @@ def confirm_patch_plan(plan_id: str, session: SessionDep) -> PatchPlanApprovalOu
         summary=f"批准后才会把 {len(row.operations)} 项修改写到论文副本上；原稿保持不变。",
         items=[
             {
-                "label": str(operation.get("kind") or "operation"),
+                "label": str(operation.get("op") or operation.get("kind") or "operation"),
                 "detail": json.dumps(
-                    {key: value for key, value in operation.items() if key != "kind"},
+                    {key: value for key, value in operation.items() if key not in {"kind", "op"}},
                     ensure_ascii=False,
                 )[:200],
             }
@@ -343,7 +358,15 @@ def verify_patch_plan(plan_id: str, request: Request, session: SessionDep) -> Ve
         size_bytes=artifact.size_bytes,
     )
 
-    _task, _thesis, audit, pack = _context(session, row.task_id)
+    store = TaskStore(session)
+    pack_row = store.current_rule_pack(row.task_id)
+    if pack_row is None or pack_row.status != "confirmed":
+        raise ConflictError("规则包尚未确认", code="rule_pack_not_confirmed")
+    pack = RulePack.from_dict(pack_row.content)
+    plan_base = session.get(ArtifactRow, row.base_artifact_id)
+    if plan_base is None:
+        raise NotFoundError("计划基线 Artifact", row.base_artifact_id)
+    audit = _audit_for_base(session, request, store, row.task_id, plan_base, pack)
     report: AuditReport = audit_document(ir, pack)
 
     base_findings = list(audit.get("findings") or [])

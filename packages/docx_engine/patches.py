@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,9 +21,15 @@ import docx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Mm, Pt
+from docx.text.run import Run
 
 PATCHABLE_OPS = (
     "set_margins",
+    "set_page_size",
+    "set_section_header",
+    "set_section_footer",
+    "set_page_number_format",
+    "set_section_start_type",
     "set_run_font",
     "set_paragraph_style",
     "set_line_spacing",
@@ -95,17 +102,55 @@ class PatchOutcome:
     changes: tuple[dict[str, Any], ...]
 
 
-def parse_locator(locator: str) -> tuple[str, int]:
+@dataclass(frozen=True, slots=True)
+class PatchTarget:
+    kind: str
+    index: int
+    row: int | None = None
+    col: int | None = None
+
+
+_TABLE_TARGET_RE = re.compile(
+    r"^docx:body/tbl\[(\d+)\](?:\.row\[(\d+)\]|\.cell\[(\d+)(?:,|\]\[)(\d+)\])?$"
+)
+
+
+def parse_target(locator: str) -> PatchTarget:
     if not locator.startswith("docx:"):
         raise PatchError("invalid_locator", f"只支持 docx 定位符，收到 {locator!r}")
     body = locator.removeprefix("docx:")
-    for prefix, kind in (("body/p[", "paragraph"), ("body/tbl[", "table"), ("section[", "section")):
+    table_match = _TABLE_TARGET_RE.match(locator)
+    if table_match is not None:
+        table_index = int(table_match.group(1))
+        if table_match.group(2) is not None:
+            return PatchTarget("table_row", table_index, row=int(table_match.group(2)))
+        if table_match.group(3) is not None:
+            return PatchTarget(
+                "table_cell",
+                table_index,
+                row=int(table_match.group(3)),
+                col=int(table_match.group(4)),
+            )
+        return PatchTarget("table", table_index)
+    for prefix, kind in (("body/p[", "paragraph"), ("section[", "section")):
         if body.startswith(prefix) and body.endswith("]"):
             try:
-                return kind, int(body[len(prefix) : -1])
+                index = int(body[len(prefix) : -1])
             except ValueError as exc:
                 raise PatchError("invalid_locator", f"定位符索引不是整数：{locator!r}") from exc
+            if index < 0:
+                raise PatchError("invalid_locator", f"定位符索引不能为负数：{locator!r}")
+            return PatchTarget(kind, index)
     raise PatchError("invalid_locator", f"无法解析定位符：{locator!r}")
+
+
+def parse_locator(locator: str) -> tuple[str, Any]:
+    parsed = parse_target(locator)
+    if parsed.kind == "table_row":
+        return "table_row", (parsed.index, parsed.row)
+    if parsed.kind == "table_cell":
+        return "table_cell", (parsed.index, parsed.row, parsed.col)
+    return parsed.kind, parsed.index
 
 
 def _blocks(document: Any) -> tuple[list[Any], list[Any]]:
@@ -135,7 +180,11 @@ def _set_east_asia(run: Any, font: str) -> None:
         from docx.oxml import OxmlElement
 
         r_fonts = OxmlElement("w:rFonts")
-        r_pr.append(r_fonts)
+        style_node = r_pr.find(qn("w:rStyle"))
+        if style_node is not None:
+            style_node.addnext(r_fonts)
+        else:
+            r_pr.insert(0, r_fonts)
     r_fonts.set(qn("w:eastAsia"), font)
 
 
@@ -175,6 +224,8 @@ def _set_three_line_borders(table: Any) -> None:
     """把表格改成三线表：顶线、表头下线、底线，其余框线设为 nil。"""
     from docx.oxml import OxmlElement
 
+    if not table.rows:
+        return
     tbl_pr = _tbl_pr(table)
     existing = tbl_pr.find(qn("w:tblBorders"))
     if existing is not None:
@@ -191,28 +242,34 @@ def _set_three_line_borders(table: Any) -> None:
         borders.append(node)
     _insert_tbl_borders(tbl_pr, borders)
 
+    # 先清掉所有单元格级边框，避免它们覆盖表级三线表设置。
+    _tc_borders = qn("w:tcBorders")
+    for row in table.rows:
+        seen_cells: set[int] = set()
+        for cell in row.cells:
+            if id(cell._tc) in seen_cells:
+                continue
+            seen_cells.add(id(cell._tc))
+            tc_pr = cell._tc.get_or_add_tcPr()
+            for node in list(tc_pr.findall(_tc_borders)):
+                tc_pr.remove(node)
+
     # 表头下线是第三条线；放在首行每个单元格的下边框上，不影响其他内部行。
     for cell in table.rows[0].cells:
         tc_pr = cell._tc.get_or_add_tcPr()
-        tc_borders = tc_pr.find(qn("w:tcBorders"))
-        if tc_borders is None:
-            tc_borders = OxmlElement("w:tcBorders")
-            for predecessor in ("w:vMerge", "w:gridSpan", "w:tcW", "w:cnfStyle"):
-                anchor = tc_pr.find(qn(predecessor))
-                if anchor is not None:
-                    anchor.addnext(tc_borders)
-                    break
-            else:
-                tc_pr.insert(0, tc_borders)
-        bottom = tc_borders.find(qn("w:bottom"))
-        if bottom is None:
-            from docx.oxml import OxmlElement as _Element
-
-            bottom = _Element("w:bottom")
-            tc_borders.append(bottom)
+        tc_borders = OxmlElement("w:tcBorders")
+        for predecessor in ("w:vMerge", "w:gridSpan", "w:tcW", "w:cnfStyle"):
+            anchor = tc_pr.find(qn(predecessor))
+            if anchor is not None:
+                anchor.addnext(tc_borders)
+                break
+        else:
+            tc_pr.insert(0, tc_borders)
+        bottom = OxmlElement("w:bottom")
         bottom.set(qn("w:val"), "single")
         bottom.set(qn("w:sz"), "8")
         bottom.set(qn("w:color"), "000000")
+        tc_borders.append(bottom)
 
 
 def _unsafe_delete_reason(element: Any) -> str | None:
@@ -245,91 +302,341 @@ def _unsafe_delete_reason(element: Any) -> str | None:
         return "field"
     if any(True for _ in element.iter(qn("w:txbxContent"))):
         return "textbox"
+    if any(
+        True for tag in ("w:footnoteReference", "w:endnoteReference") for _ in element.iter(qn(tag))
+    ):
+        return "footnote"
+    if any(
+        True
+        for tag in ("w:commentRangeStart", "w:commentRangeEnd", "w:commentReference")
+        for _ in element.iter(qn(tag))
+    ):
+        return "comment"
+    if any(True for tag in ("w:ins", "w:del") for _ in element.iter(qn(tag))):
+        return "tracked_change"
+    if any(True for _ in element.iter(qn("w:hyperlink"))):
+        return "hyperlink"
+    if any(True for _ in element.iter(qn("w:sdt"))):
+        return "sdt"
     # 不拦“非空文字”的删除：用户在预览里明确接受了对某一段的删除，
     # 正文内容是他看见的；这里只拦那些仅凭文字看不出来的结构/对象。
     return None
 
 
-def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
-    kind, index = parse_locator(operation.target_locator)
-    value = operation.new_value
+def _set_part_text(part: Any, text: str) -> None:
+    part.is_linked_to_previous = False
+    paragraphs = list(part.paragraphs)
+    if not paragraphs:
+        paragraphs = [part.add_paragraph()]
+    paragraphs[0].text = text
+    for extra in paragraphs[1:]:
+        extra._p.getparent().remove(extra._p)
 
+
+def _add_page_field(paragraph: Any) -> None:
+    from docx.oxml import OxmlElement
+
+    run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instr = OxmlElement("w:instrText")
+    instr.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    instr.text = " PAGE "
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    run._r.append(begin)
+    run._r.append(instr)
+    run._r.append(end)
+
+
+def _part_has_page_field(part: Any) -> bool:
+    for instr in part._element.iter(qn("w:instrText")):
+        if "PAGE" in (instr.text or "").upper():
+            return True
+    for simple in part._element.iter(qn("w:fldSimple")):
+        if "PAGE" in (simple.get(qn("w:instr")) or "").upper():
+            return True
+    return False
+
+
+def _remove_page_fields(part: Any) -> None:
+    part.is_linked_to_previous = False
+    for paragraph in part.paragraphs:
+        for simple in list(paragraph._p.findall(qn("w:fldSimple"))):
+            if "PAGE" in (simple.get(qn("w:instr")) or "").upper():
+                paragraph._p.remove(simple)
+        for run_element in list(paragraph._p.iter(qn("w:r"))):
+            text = "".join(node.text or "" for node in run_element.iter(qn("w:instrText")))
+            if "PAGE" in text.upper():
+                parent = run_element.getparent()
+                if parent is not None:
+                    parent.remove(run_element)
+
+
+def _resolve_part(section: Any, document: Any, kind: str, variant: str) -> Any:
+    if variant == "first":
+        if kind == "header":
+            section.different_first_page_header_footer = True
+        else:
+            section.different_first_page_header_footer = True
+    elif variant == "even":
+        from docx.oxml import OxmlElement
+
+        settings = document.settings.element
+        if settings.find(qn("w:evenAndOddHeaders")) is None:
+            settings.append(OxmlElement("w:evenAndOddHeaders"))
+    attr_map = {
+        ("header", "default"): "header",
+        ("header", "first"): "first_page_header",
+        ("header", "even"): "even_page_header",
+        ("footer", "default"): "footer",
+        ("footer", "first"): "first_page_footer",
+        ("footer", "even"): "even_page_footer",
+    }
+    return getattr(section, attr_map[(kind, variant)])
+
+
+def _apply_section_op(
+    document: Any, operation: PatchOperation, parsed: PatchTarget
+) -> dict[str, Any]:
+    if parsed.kind != "section":
+        raise PatchError("invalid_locator", f"{operation.op} 只能作用于 section")
+    if parsed.index >= len(document.sections):
+        raise PatchError("invalid_locator", f"section[{parsed.index}] 不存在")
+    section = document.sections[parsed.index]
+    value = operation.new_value
     if operation.op == "set_margins":
-        if kind != "section":
-            raise PatchError("invalid_locator", "set_margins 只能作用于 section")
-        if index >= len(document.sections):
-            raise PatchError("invalid_locator", f"section[{index}] 不存在")
-        section = document.sections[index]
         for side in ("top", "bottom", "left", "right"):
             if isinstance(value, dict) and value.get(side) is not None:
                 setattr(section, f"{side}_margin", Mm(float(value[side])))
-        return {
-            "locator": operation.target_locator,
-            "op": operation.op,
-            "old": operation.old_value,
-            "new": value,
+    elif operation.op == "set_page_size":
+        size_map = {
+            "a4": (210.0, 297.0),
+            "a3": (297.0, 420.0),
+            "b5": (176.0, 250.0),
+            "letter": (215.9, 279.4),
         }
+        width: float | None = None
+        height: float | None = None
+        if isinstance(value, dict):
+            if value.get("width_mm") is not None and value.get("height_mm") is not None:
+                width = float(value["width_mm"])
+                height = float(value["height_mm"])
+        elif isinstance(value, (list, tuple)) and len(value) == 2:
+            width, height = float(value[0]), float(value[1])
+        elif isinstance(value, str):
+            mapped = size_map.get(value.strip().lower())
+            if mapped is not None:
+                width, height = mapped
+        if width is None or height is None or width <= 0 or height <= 0:
+            raise PatchError("invalid_value", f"不支持的纸张尺寸 {value!r}")
+        section.page_width = Mm(width)
+        section.page_height = Mm(height)
+    elif operation.op in {"set_section_header", "set_section_footer"}:
+        kind = "header" if operation.op == "set_section_header" else "footer"
+        spec = value if isinstance(value, dict) else {"text": value}
+        variant = str(spec.get("variant") or "default").lower()
+        if variant not in {"default", "first", "even"}:
+            raise PatchError("invalid_value", f"不支持的页眉页脚变体 {variant!r}")
+        part = _resolve_part(section, document, kind, variant)
+        if "text" in spec and spec.get("text") is not None:
+            _set_part_text(part, str(spec["text"]))
+        if "page_number" in spec and spec.get("page_number") is not None:
+            if bool(spec["page_number"]):
+                part.is_linked_to_previous = False
+                if not _part_has_page_field(part):
+                    if not part.paragraphs:
+                        part.add_paragraph()
+                    _add_page_field(part.paragraphs[0])
+            else:
+                _remove_page_fields(part)
+        if not ({"text", "page_number"} & set(spec)):
+            _set_part_text(part, str(value))
+    elif operation.op == "set_page_number_format":
+        spec = value if isinstance(value, dict) else {"format": value}
+        pg_node = section._sectPr.find(qn("w:pgNumType"))
+        if pg_node is None:
+            from docx.oxml import OxmlElement
 
-    paragraphs, tables = _blocks(document)
-    if kind == "table":
-        if index >= len(tables):
-            raise PatchError("invalid_locator", f"body/tbl[{index}] 不存在")
-        target = tables[index]
-    else:
-        if index >= len(paragraphs):
+            pg_node = OxmlElement("w:pgNumType")
+            section._sectPr.append(pg_node)
+        format_name = spec.get("format")
+        if format_name is not None:
+            mapping = {
+                "decimal": "decimal",
+                "upperroman": "upperRoman",
+                "lowerroman": "lowerRoman",
+                "upperletter": "upperLetter",
+                "lowerletter": "lowerLetter",
+            }
+            raw = str(format_name).lower()
+            if raw not in mapping:
+                raise PatchError("invalid_value", f"不支持的页码格式 {format_name!r}")
+            pg_node.set(qn("w:fmt"), mapping[raw])
+        if "start" in spec:
+            if spec.get("start") is None:
+                pg_node.attrib.pop(qn("w:start"), None)
+            else:
+                start = int(spec["start"])
+                if start < 0:
+                    raise PatchError("invalid_value", "起始页码不能为负数")
+                pg_node.set(qn("w:start"), str(start))
+    elif operation.op == "set_section_start_type":
+        from docx.enum.section import WD_SECTION
+
+        mapping = {
+            "new_page": WD_SECTION.NEW_PAGE,
+            "continuous": WD_SECTION.CONTINUOUS,
+            "new_column": WD_SECTION.NEW_COLUMN,
+            "even_page": WD_SECTION.EVEN_PAGE,
+            "odd_page": WD_SECTION.ODD_PAGE,
+        }
+        raw = str(value).lower()
+        if raw not in mapping:
+            raise PatchError("invalid_value", f"不支持的分节起始方式 {value!r}")
+        section.start_type = mapping[raw]
+    return {
+        "locator": operation.target_locator,
+        "op": operation.op,
+        "old": operation.old_value,
+        "new": value,
+    }
+
+
+def _target_paragraphs(
+    parsed: PatchTarget, document: Any, paragraphs: list[Any], tables: list[Any]
+) -> list[Any]:
+    if parsed.kind == "paragraph":
+        if parsed.index >= len(paragraphs):
             raise PatchError(
                 "invalid_locator",
-                f"{operation.target_locator} 超出文档范围（共 {len(paragraphs)} 段）",
+                f"body/p[{parsed.index}] 超出文档范围（共 {len(paragraphs)} 段）",
             )
-        target = paragraphs[index]
+        return [paragraphs[parsed.index]]
+    if parsed.kind not in {"table", "table_row", "table_cell"}:
+        raise PatchError("invalid_target", f"不支持的段落目标类型 {parsed.kind}")
+    if parsed.index >= len(tables):
+        raise PatchError("invalid_locator", f"body/tbl[{parsed.index}] 不存在")
+    table = tables[parsed.index]
+    if parsed.kind == "table":
+        cells = []
+        seen: set[int] = set()
+        for row in table.rows:
+            for cell in row.cells:
+                if id(cell._tc) in seen:
+                    continue
+                seen.add(id(cell._tc))
+                cells.append(cell)
+    elif parsed.kind == "table_row":
+        row_index = parsed.row or 0
+        if row_index >= len(table.rows):
+            raise PatchError("invalid_locator", f"body/tbl[{parsed.index}].row[{row_index}] 不存在")
+        cells = list(table.rows[row_index].cells)
+    else:
+        row_index = parsed.row or 0
+        col_index = parsed.col or 0
+        if row_index >= len(table.rows) or (
+            row_index < 0 or col_index < 0 or col_index >= len(table.columns)
+        ):
+            raise PatchError(
+                "invalid_locator",
+                f"body/tbl[{parsed.index}].cell[{row_index},{col_index}] 不存在",
+            )
+        cells = [table.cell(row_index, col_index)]
+    result: list[Any] = []
+    seen_paragraphs: set[int] = set()
+    for cell in cells:
+        for paragraph in cell.paragraphs:
+            if id(paragraph._p) in seen_paragraphs:
+                continue
+            seen_paragraphs.add(id(paragraph._p))
+            result.append(paragraph)
+    return result
+
+
+def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
+    parsed = parse_target(operation.target_locator)
+    kind = parsed.kind
+    value = operation.new_value
+
+    if kind == "section" or operation.op in {
+        "set_margins",
+        "set_page_size",
+        "set_section_header",
+        "set_section_footer",
+        "set_page_number_format",
+        "set_section_start_type",
+    }:
+        return _apply_section_op(document, operation, parsed)
+
+    paragraphs, tables = _blocks(document)
+    table: Any = None
+    if kind in {"table", "table_row", "table_cell"}:
+        if parsed.index >= len(tables):
+            raise PatchError("invalid_locator", f"body/tbl[{parsed.index}] 不存在")
+        table = tables[parsed.index]
+
+    target: Any = None
+    paragraph_targets: list[Any] | None = None
 
     if operation.op == "set_paragraph_style":
+        paragraph_targets = _target_paragraphs(parsed, document, paragraphs, tables)
         name = str(value)
         try:
-            target.style = document.styles[name]
+            style = document.styles[name]
         except KeyError as exc:
             raise PatchError("unknown_style", f"样式 {name!r} 不存在") from exc
+        for paragraph in paragraph_targets:
+            paragraph.style = style
     elif operation.op == "set_line_spacing":
-        if kind != "paragraph":
-            raise PatchError("invalid_target", "set_line_spacing 只能作用于正文段落")
-        if isinstance(value, dict) and value.get("exact_pt") is not None:
-            # 固定值行距（如学校要求 20 磅）：pt 值交给 python-docx 解释为"恰好"行距。
-            target.paragraph_format.line_spacing = Pt(float(str(value["exact_pt"])))
-        else:
-            target.paragraph_format.line_spacing = float(str(value))
+        if kind not in {"paragraph", "table", "table_row", "table_cell"}:
+            raise PatchError("invalid_target", "set_line_spacing 只能作用于正文段落或表格单元格")
+        for paragraph in _target_paragraphs(parsed, document, paragraphs, tables):
+            if isinstance(value, dict) and value.get("exact_pt") is not None:
+                paragraph.paragraph_format.line_spacing = Pt(float(str(value["exact_pt"])))
+            else:
+                paragraph.paragraph_format.line_spacing = float(str(value))
     elif operation.op == "set_paragraph_format":
-        if kind != "paragraph":
-            raise PatchError("invalid_target", "set_paragraph_format 只能作用于正文段落")
+        if kind not in {"paragraph", "table", "table_row", "table_cell"}:
+            raise PatchError("invalid_target", "set_paragraph_format 只能作用于段落或单元格")
         spec: dict[str, Any] = value if isinstance(value, dict) else {}
-        fmt = target.paragraph_format
-        if spec.get("alignment") is not None:
-            name = str(spec["alignment"]).lower()
-            alignment = _ALIGNMENTS.get(name)
-            if alignment is None:
-                raise PatchError("invalid_value", f"不支持的对齐方式 {spec['alignment']!r}")
-            fmt.alignment = alignment
-        if spec.get("space_before_pt") is not None:
-            fmt.space_before = Pt(float(spec["space_before_pt"]))
-        if spec.get("space_after_pt") is not None:
-            fmt.space_after = Pt(float(spec["space_after_pt"]))
-        if spec.get("first_line_indent_pt") is not None:
-            fmt.first_line_indent = Pt(float(spec["first_line_indent_pt"]))
-        if spec.get("keep_with_next") is not None:
-            fmt.keep_with_next = bool(spec["keep_with_next"])
+        for target_paragraph in _target_paragraphs(parsed, document, paragraphs, tables):
+            fmt = target_paragraph.paragraph_format
+            if spec.get("alignment") is not None:
+                name = str(spec["alignment"]).lower()
+                alignment = _ALIGNMENTS.get(name)
+                if alignment is None:
+                    raise PatchError("invalid_value", f"不支持的对齐方式 {spec['alignment']!r}")
+                fmt.alignment = alignment
+            if spec.get("space_before_pt") is not None:
+                fmt.space_before = Pt(float(spec["space_before_pt"]))
+            if spec.get("space_after_pt") is not None:
+                fmt.space_after = Pt(float(spec["space_after_pt"]))
+            if spec.get("first_line_indent_pt") is not None:
+                fmt.first_line_indent = Pt(float(spec["first_line_indent_pt"]))
+            if spec.get("left_indent_pt") is not None:
+                fmt.left_indent = Pt(float(spec["left_indent_pt"]))
+            if spec.get("hanging_indent_pt") is not None:
+                hanging = Pt(float(spec["hanging_indent_pt"]))
+                left = fmt.left_indent or hanging
+                fmt.left_indent = left
+                fmt.first_line_indent = -hanging
+            if spec.get("keep_with_next") is not None:
+                fmt.keep_with_next = bool(spec["keep_with_next"])
     elif operation.op == "set_table_alignment":
         if kind != "table":
             raise PatchError("invalid_target", "set_table_alignment 只能作用于表格")
         name = str(value).lower()
         if name not in {"left", "center", "right", "justify"}:
             raise PatchError("invalid_value", f"不支持的表格对齐方式 {value!r}")
-        jc = _tbl_pr(target).get_or_add_jc()
+        jc = _tbl_pr(table).get_or_add_jc()
         jc.set(qn("w:val"), "both" if name == "justify" else name)
     elif operation.op == "set_table_header_repeat":
         if kind != "table":
             raise PatchError("invalid_target", "set_table_header_repeat 只能作用于表格")
-        if not target.rows:
+        if not table.rows:
             raise PatchError("invalid_target", "空表格不能设置重复标题行")
-        tr_pr = target.rows[0]._tr.get_or_add_trPr()
+        tr_pr = table.rows[0]._tr.get_or_add_trPr()
         header = tr_pr.find(qn("w:tblHeader"))
         if bool(value):
             if header is None:
@@ -346,22 +653,56 @@ def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
         style = str(value.get("style") if isinstance(value, dict) else value or "three_line")
         if style != "three_line":
             raise PatchError("invalid_value", f"不支持的表格边框样式 {style!r}")
-        _set_three_line_borders(target)
+        _set_three_line_borders(table)
     elif operation.op == "set_run_font":
-        if not hasattr(target, "runs"):
-            raise PatchError("invalid_target", "set_run_font 不能作用于表格")
-        spec: dict[str, Any] = value if isinstance(value, dict) else {"size_pt": value}
-        for run in target.runs:
-            if spec.get("size_pt") is not None:
-                run.font.size = Pt(float(spec["size_pt"]))
-            if spec.get("font_cn"):
-                _set_east_asia(run, str(spec["font_cn"]))
-            if spec.get("font_en"):
-                run.font.name = str(spec["font_en"])
+        if kind not in {"paragraph", "table", "table_row", "table_cell"}:
+            raise PatchError("invalid_target", "set_run_font 只能作用于段落或表格")
+        spec = value if isinstance(value, dict) else {"size_pt": value}
+        for target_paragraph in _target_paragraphs(parsed, document, paragraphs, tables):
+            # Paragraph.runs 不包含超链接/修订/sdt 里的嵌套 run；直接遍历 w:r。
+            for run_element in target_paragraph._p.iter(qn("w:r")):
+                run = Run(run_element, target_paragraph)
+                if spec.get("size_pt") is not None:
+                    run.font.size = Pt(float(spec["size_pt"]))
+                if spec.get("font_cn"):
+                    _set_east_asia(run, str(spec["font_cn"]))
+                if spec.get("font_en"):
+                    run.font.name = str(spec["font_en"])
+                if spec.get("bold") is not None:
+                    run.font.bold = bool(spec["bold"])
     elif operation.op == "rewrite_paragraph":
-        if kind != "paragraph" or not hasattr(target, "runs"):
+        if kind != "paragraph":
+            raise PatchError("invalid_target", "rewrite_paragraph 只能作用于正文段落")
+        target = _target_paragraphs(parsed, document, paragraphs, tables)[0]
+        if not hasattr(target, "runs"):
             raise PatchError("invalid_target", "rewrite_paragraph 只能作用于正文段落")
         text = str(value)
+        unsafe_tags = (
+            ("pic:pic", "drawing"),
+            ("w:pict", "drawing"),
+            ("w:object", "object"),
+            ("w:footnoteReference", "footnote"),
+            ("w:endnoteReference", "endnote"),
+            ("w:hyperlink", "hyperlink"),
+            ("m:oMath", "formula"),
+            ("m:oMathPara", "formula"),
+            ("w:fldSimple", "field"),
+            ("w:instrText", "field"),
+            ("w:fldChar", "field"),
+            ("w:bookmarkStart", "bookmark"),
+            ("w:bookmarkEnd", "bookmark"),
+            ("w:txbxContent", "textbox"),
+            ("w:ins", "tracked_change"),
+            ("w:del", "tracked_change"),
+            ("w:sdt", "sdt"),
+        )
+        for tag, reason in unsafe_tags:
+            if any(True for _ in target._p.iter(qn(tag))):
+                raise PatchError(
+                    f"unsafe_rewrite_{reason}",
+                    f"段落含 {reason}，不能整段重写，需人工处理",
+                    details={"locator": operation.target_locator, "reason": reason},
+                )
         # 保留第一个 run 的字符格式与段落样式，删除其余 run；这是有意的取舍：
         # 段落级润色不重建行内格式（引用上标等），避免把格式信息猜错。
         if target.runs:
@@ -373,11 +714,14 @@ def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
         if target.text != text:
             raise PatchError("rewrite_failed", "段落文本没有按预期写入")
     elif operation.op == "rewrite_textbox":
+        if kind != "paragraph":
+            raise PatchError("invalid_target", "rewrite_textbox 只能作用于正文段落")
+        target = _target_paragraphs(parsed, document, paragraphs, tables)[0]
+        if not hasattr(target, "runs"):
+            raise PatchError("invalid_target", "rewrite_textbox 只能作用于正文段落")
         # 图题注可能被放进浮动文本框（w:txbxContent），它不是正文段落的一部分。
         # 这里按"旧文字"在该段落的所有文本框里定位并改写；AlternateContent 的
         # Choice/Fallback 两份副本都要改，否则 Word 可能显示没改的那份。
-        if kind != "paragraph" or not hasattr(target, "runs"):
-            raise PatchError("invalid_target", "rewrite_textbox 只能作用于正文段落")
         old = str(operation.old_value or "").strip()
         new = str(value)
         rewritten = 0
@@ -402,6 +746,7 @@ def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
     elif operation.op == "delete_paragraph":
         if kind != "paragraph":
             raise PatchError("invalid_target", "delete_paragraph 只能作用于正文段落")
+        target = _target_paragraphs(parsed, document, paragraphs, tables)[0]
         # 删除整段（含其中的图片/公式）；调用方负责按倒序给出删除操作，
         # 否则后面的 p[i] 会因序号前移而指向错误段落。
         # 先做安全判定：分节符/分页符/对象/域/书签/文本框一律不删。
@@ -427,6 +772,30 @@ def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
     }
 
 
+def _has_updateable_fields(document: Any) -> bool:
+    import re
+
+    pattern = re.compile(r"\b(?:TOC|REF|PAGEREF)\b", re.IGNORECASE)
+    for instr in document.element.body.iter(qn("w:instrText")):
+        if pattern.search(instr.text or ""):
+            return True
+    for simple in document.element.body.iter(qn("w:fldSimple")):
+        if pattern.search(simple.get(qn("w:instr")) or ""):
+            return True
+    return False
+
+
+def _enable_update_fields(document: Any) -> None:
+    from docx.oxml import OxmlElement
+
+    settings = document.settings.element
+    existing = settings.find(qn("w:updateFields"))
+    if existing is None:
+        existing = OxmlElement("w:updateFields")
+        settings.append(existing)
+    existing.set(qn("w:val"), "true")
+
+
 def _normalize_zip(path: Path) -> None:
     """重写 zip 条目时间戳，保证同一计划产出**字节稳定**的 DOCX。
 
@@ -440,13 +809,16 @@ def _normalize_zip(path: Path) -> None:
             (info.filename, source_zip.read(info.filename)) for info in source_zip.infolist()
         )
     tmp = path.with_name(path.name + ".normalized")
-    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as target_zip:
-        for name, data in items:
-            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o600 << 16
-            target_zip.writestr(info, data)
-    os.replace(tmp, path)
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as target_zip:
+            for name, data in items:
+                info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o600 << 16
+                target_zip.writestr(info, data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def apply_patch(*, source: Path, target: Path, operations: list[PatchOperation]) -> PatchOutcome:
@@ -457,8 +829,29 @@ def apply_patch(*, source: Path, target: Path, operations: list[PatchOperation])
     document = docx.Document(str(source))
     changes = []
     try:
+        # 非删除操作先按原顺序执行；删除统一按原段落索引降序执行，
+        # 避免前一处删除导致后续 locator 下标前移而误删/误改其他段落。
+        deletes: list[PatchOperation] = []
         for operation in operations:
+            if operation.op == "delete_paragraph":
+                deletes.append(operation)
+            else:
+                changes.append(_apply_one(document, operation))
+        unique_deletes: list[tuple[int, PatchOperation]] = []
+        seen_indexes: set[int] = set()
+        for operation in deletes:
+            kind, index = parse_locator(operation.target_locator)
+            if kind != "paragraph":
+                changes.append(_apply_one(document, operation))
+                continue
+            if index in seen_indexes:
+                continue
+            seen_indexes.add(index)
+            unique_deletes.append((index, operation))
+        for _index, operation in sorted(unique_deletes, key=lambda item: item[0], reverse=True):
             changes.append(_apply_one(document, operation))
+        if _has_updateable_fields(document):
+            _enable_update_fields(document)
         document.save(str(target))
         _normalize_zip(target)
         payload = target.read_bytes()

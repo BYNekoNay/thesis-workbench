@@ -105,6 +105,46 @@
       "quote": "参考文献示例包含［J］［M］［C］［D］［R］［P］［S］［N］［EB/OL］等类型标识；规范未逐条说明是否强制，先登记待确认"
     },
     {
+      "path": "styles.heading_1.size_pt",
+      "value": 16.0,
+      "quote": "一级标题：三号黑体，居中对齐"
+    },
+    {
+      "path": "styles.heading_1.font_cn",
+      "value": "黑体",
+      "quote": "一级标题：三号黑体，居中对齐"
+    },
+    {
+      "path": "styles.heading_1.font_en",
+      "value": "Times New Roman",
+      "quote": "西文与数字统一使用 Times New Roman"
+    },
+    {
+      "path": "styles.heading_1.bold",
+      "value": false,
+      "quote": "一级标题：三号黑体，居中对齐（黑体字不加粗）"
+    },
+    {
+      "path": "styles.heading_1.alignment",
+      "value": "center",
+      "quote": "一级标题：三号黑体，居中对齐"
+    },
+    {
+      "path": "styles.heading_1.space_before_pt",
+      "value": 12.0,
+      "quote": "标题段前段后各空一行（12磅）"
+    },
+    {
+      "path": "styles.heading_1.space_after_pt",
+      "value": 12.0,
+      "quote": "标题段前段后各空一行（12磅）"
+    },
+    {
+      "path": "styles.heading_1.line_spacing_pt",
+      "value": 20.0,
+      "quote": "行距固定值20磅"
+    },
+    {
       "path": "styles.heading_2.size_pt",
       "value": 15.0,
       "quote": "1.1研究背景（小三号黑体）"
@@ -155,6 +195,21 @@
       "value": ["摘要", "ABSTRACT", "目录"],
       "status": "needs_review",
       "quote": "摘 要…Ⅰ；ABSTRACT…Ⅱ；目   录…1（示例结构，规范未逐条写明是否强制）"
+    },
+    {
+      "path": "page.footer.page_number",
+      "value": {"cover": false, "front_matter": true, "body": true},
+      "quote": "封面不编页码；摘要、目录使用罗马数字页码；正文从第1页起编"
+    },
+    {
+      "path": "page.footer.number_format",
+      "value": {"front_matter": "upperroman", "body": "decimal"},
+      "quote": "摘要、目录用罗马数字Ⅰ、Ⅱ…；正文用阿拉伯数字1、2…"
+    },
+    {
+      "path": "page.sections.body_page_number_start",
+      "value": 1,
+      "quote": "正文从第1页起重新编号"
     }
   ]
 }

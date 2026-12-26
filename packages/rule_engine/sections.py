@@ -15,7 +15,7 @@ from document_ir import DocumentIR, DocumentNode, NodeKind
 _ABSTRACT_ZH = re.compile(r"^摘\s*要$")
 _ABSTRACT_EN = re.compile(r"^ABSTRACT$", re.IGNORECASE)
 _KEYWORDS_ZH = re.compile(r"^关键词(?:\s*[：:]|\s+)")
-_KEYWORDS_EN = re.compile(r"^KEYWORDS(?:\s*[：:]|\s+)", re.IGNORECASE)
+_KEYWORDS_EN = re.compile(r"^KEY\s*WORDS(?:\s*[：:]|\s+)", re.IGNORECASE)
 _REFERENCES = re.compile(r"^参\s*考\s*文\s*献$")
 _BACK_MARKERS = ("致谢", "附录")
 
@@ -68,6 +68,18 @@ def _marker_key(node: DocumentNode) -> str | None:
     return None
 
 
+def _is_standalone_marker(text: str | None) -> bool:
+    raw = (text or "").strip()
+    if not raw or len(raw) > 20:
+        return False
+    if raw.endswith(("。", "；", "，", ",", ".", "！", "？", "?", "!", ";")):
+        return False
+    normalized = _normalized(raw)
+    if normalized in {"摘要", "ABSTRACT", "目录", "参考文献", "致谢", "附录"}:
+        return True
+    return bool(re.fullmatch(r"(?:附录|参考文献|致谢)[A-Z0-9一二三四五六七八九十]+", normalized))
+
+
 def _next_boundary(
     nodes: list[DocumentNode], start: int, *, markers: dict[int, str], stop_at_h1: bool
 ) -> int:
@@ -76,10 +88,7 @@ def _next_boundary(
         if index in markers and index != start:
             return index
         if node.kind is NodeKind.paragraph:
-            normalized = _normalized(node.text)
-            if stop_at_h1 and any(
-                normalized.startswith(item) for item in (*_FRONT_OR_BACK, *_BACK_MARKERS)
-            ):
+            if stop_at_h1 and _is_standalone_marker(node.text):
                 return index
             if stop_at_h1 and node.level == 1:
                 return index
@@ -99,6 +108,8 @@ def _is_chapter_heading(node: DocumentNode) -> bool:
         return False
     text = (node.text or "").strip()
     normalized = _normalized(text)
+    if _is_standalone_marker(text):
+        return False
     if any(normalized.startswith(item) for item in _FRONT_OR_BACK):
         return False
     return bool(_CHAPTER_NUMBER.match(text))
@@ -117,8 +128,7 @@ def locate_body_region(ir: DocumentIR) -> BodyRegion:
             continue
         # 后置部分的标题不一定是 Heading 1：有的论文把“参考文献”写成正文样式。
         # 只要文本是这些标记，就结束正文区间，避免正文规则把参考文献字号改回 12 磅。
-        normalized = _normalized(node.text)
-        if any(normalized.startswith(item) for item in _FRONT_OR_BACK):
+        if _is_standalone_marker(node.text):
             end = index
             break
     return BodyRegion(start_index=start, end_index=end, nodes=tuple(nodes[start:end]))

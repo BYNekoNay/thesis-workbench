@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from rule_engine.models import (
 )
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
+_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class SchoolPackError(Exception):
@@ -32,14 +34,16 @@ class SchoolPackError(Exception):
 
 
 def school_pack_names(data_dir: Path | None = None) -> list[str]:
-    root = data_dir or DATA_DIR
-    return sorted(path.stem for path in root.glob("*.json"))
+    root = (data_dir or DATA_DIR).resolve()
+    return sorted(path.stem for path in root.glob("*.json") if _NAME_RE.fullmatch(path.stem))
 
 
 def load_school_pack(name: str, *, data_dir: Path | None = None) -> RulePack:
-    root = data_dir or DATA_DIR
-    path = root / f"{name}.json"
-    if not path.is_file():
+    root = (data_dir or DATA_DIR).resolve()
+    if not _NAME_RE.fullmatch(name):
+        raise SchoolPackError(f"学校规则包名称不合法：{name!r}")
+    path = (root / f"{name}.json").resolve()
+    if not path.is_relative_to(root) or not path.is_file():
         raise SchoolPackError(f"没有名为 {name!r} 的学校规则包（{path} 不存在）")
 
     try:

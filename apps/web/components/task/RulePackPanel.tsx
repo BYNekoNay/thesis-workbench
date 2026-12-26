@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Rule, RuleCompare, RulePack, RuleVersion } from "@/lib/types";
-import { workbench } from "@/lib/workbench";
+import { ApiError, workbench } from "@/lib/workbench";
 import { Pill } from "../common/Pill";
 
-const STATUS_OPTIONS = ["confirmed", "needs_review", "disabled"] as const;
+const STATUS_OPTIONS = ["draft", "confirmed", "needs_review", "disabled"] as const;
+const SCHOOL_PRESETS = [{ id: "panzhihua_thesis", label: "攀枝花学院本科毕业论文" }] as const;
 
 const STATUS_TONE: Record<string, "green" | "amber" | "blue" | "slate"> = {
   confirmed: "green",
@@ -40,40 +41,59 @@ export function RulePackPanel({
   const [compare, setCompare] = useState<RuleCompare | null>(null);
   const [versionPick, setVersionPick] = useState({ from: 1, to: 1 });
   const [filter, setFilter] = useState("");
+  const [preset, setPreset] = useState<string>(SCHOOL_PRESETS[0].id);
   const [drafts, setDrafts] = useState<Record<string, { value: string; status: string }>>({});
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const reload = useCallback(async () => {
-    try {
-      const current = await workbench.rules(taskId);
-      setPack(current);
-      setDrafts(
-        Object.fromEntries(
-          current.rules.map((rule) => [
-            rule.path,
-            { value: valueText(rule.value), status: rule.status },
-          ]),
-        ),
-      );
-      const list = (await workbench.ruleVersions(current.pack_id)).versions;
-      setVersions(list);
-      if (list.length > 0) {
-        const latest = list[list.length - 1]?.version ?? 1;
-        const previous = list.length > 1 ? (list[list.length - 2]?.version ?? latest) : latest;
-        setVersionPick({ from: previous, to: latest });
+  /** overwritePath 为空时全量刷新草稿；保存单条时只覆盖该条，保留其他未保存草稿。 */
+  const reload = useCallback(
+    async (overwritePath?: string) => {
+      try {
+        const current = await workbench.rules(taskId);
+        setPack(current);
+        setDrafts((previous) =>
+          Object.fromEntries(
+            current.rules.map((rule) => {
+              const fresh = { value: valueText(rule.value), status: rule.status };
+              const keep =
+                overwritePath !== undefined && rule.path !== overwritePath
+                  ? previous[rule.path]
+                  : undefined;
+              return [rule.path, keep ?? fresh];
+            }),
+          ),
+        );
+        const list = (await workbench.ruleVersions(current.pack_id)).versions;
+        setVersions(list);
+        if (list.length > 0) {
+          const latest = list[list.length - 1]?.version ?? 1;
+          const previous = list.length > 1 ? (list[list.length - 2]?.version ?? latest) : latest;
+          setVersionPick({ from: previous, to: latest });
+        }
+        setCompare(null);
+        setError(null);
+      } catch (err) {
+        setPack(null);
+        setDrafts({});
+        setError(err instanceof Error ? err.message : String(err));
       }
-      setError(null);
-    } catch (err) {
-      setPack(null);
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [taskId]);
+    },
+    [taskId],
+  );
 
   useEffect(() => {
+    setCompare(null);
     if (open) void reload();
   }, [open, reload]);
+
+  const changedRules =
+    pack?.rules.filter((rule) => {
+      const draft = drafts[rule.path];
+      if (!draft) return false;
+      return draft.value !== valueText(rule.value) || draft.status !== rule.status;
+    }) ?? [];
 
   async function run(label: string, action: () => Promise<void>) {
     setWorking(label);
@@ -105,21 +125,55 @@ export function RulePackPanel({
       await workbench.updateRules(taskId, [
         { path: rule.path, value: parseValue(draft.value), status: draft.status },
       ]);
+      await reload(rule.path);
+      onChanged();
+      setNotice(`已保存 ${rule.path}（生成新版本，其他未保存草稿已保留）`);
+    });
+  }
+
+  async function saveAllRules() {
+    if (changedRules.length === 0) return;
+    const payload = changedRules.map((rule) => {
+      const draft = draftOf(rule);
+      return { path: rule.path, value: parseValue(draft.value), status: draft.status };
+    });
+    await run("保存全部修改", async () => {
+      await workbench.updateRules(taskId, payload);
       await reload();
       onChanged();
-      setNotice(`已保存 ${rule.path}（生成新版本）`);
+      setNotice(`已批量保存 ${payload.length} 条修改（生成新版本）`);
+    });
+  }
+
+  async function applyPreset() {
+    await run("应用学校预设", async () => {
+      await workbench.applySchoolPack(taskId, preset);
+      await reload();
+      onChanged();
+      setNotice("已应用学校预设规则包（需发起并批准确认后才参与审计）");
     });
   }
 
   async function confirmPack() {
     if (!pack) return;
     await run("确认规则包", async () => {
-      const confirmation = await workbench.requestRuleConfirmation(taskId);
-      await workbench.resolve(taskId, confirmation.id, "approved");
-      await workbench.confirmRules(taskId);
-      await reload();
-      onChanged();
-      setNotice("规则包已确认，参与审计与自动修复");
+      try {
+        await workbench.confirmRules(taskId);
+        await reload();
+        onChanged();
+        setNotice("规则包已确认，参与审计与自动修复");
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          // 不替用户代签：只发起确认单，由人工在「待确认」里查看摘要后批准。
+          await workbench.requestRuleConfirmation(taskId);
+          onChanged();
+          setNotice(
+            "已发起规则包确认，请在右侧「待确认」中核对摘要并批准，再回来点击「确认规则包」。",
+          );
+          return;
+        }
+        throw err;
+      }
     });
   }
 
@@ -151,6 +205,7 @@ export function RulePackPanel({
   async function compareVersions(fromVersion: number, toVersion: number) {
     if (!pack) return;
     await run("比较版本", async () => {
+      setCompare(null);
       setCompare(await workbench.compareRuleVersions(pack.pack_id, fromVersion, toVersion));
     });
   }
@@ -186,6 +241,16 @@ export function RulePackPanel({
             >
               刷新
             </button>
+            {changedRules.length > 0 ? (
+              <button
+                type="button"
+                disabled={working !== null}
+                onClick={() => void saveAllRules()}
+                className="rounded bg-sky-600 px-2 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+              >
+                保存全部修改（{changedRules.length}）
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={working !== null || !pack}
@@ -236,9 +301,32 @@ export function RulePackPanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
           {!pack ? (
-            <p className="py-10 text-center text-sm text-slate-500">
-              该任务还没有规则包：先使用学校预设或上传模板提取规则。
-            </p>
+            <div className="py-10 text-center">
+              <p className="text-sm text-slate-500">
+                该任务还没有规则包：可一键应用学校预设，或上传模板提取规则。
+              </p>
+              <div className="mt-3 flex items-center justify-center gap-2">
+                <select
+                  value={preset}
+                  onChange={(event) => setPreset(event.target.value)}
+                  className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700"
+                >
+                  {SCHOOL_PRESETS.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={working !== null}
+                  onClick={() => void applyPreset()}
+                  className="rounded bg-slate-900 px-2 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
+                >
+                  {working === "应用学校预设" ? "应用中…" : "应用学校预设"}
+                </button>
+              </div>
+            </div>
           ) : (
             <>
               <input

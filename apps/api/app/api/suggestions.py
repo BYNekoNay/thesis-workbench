@@ -22,7 +22,7 @@ from app.agent.guards import EXTERNAL_SEND_APPROVAL, WRITE_COPY_APPROVAL, requir
 from app.agent.rewrite_apply import apply_accepted_suggestions
 from app.agent.suggestion_flow import generate_suggestions
 from app.api.tasks import ArtifactOut, NullableUtcDateTime, SessionDep, UtcDateTime, artifact_out
-from app.persistence.artifacts import load_task_ir
+from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore
 from model_gateway import ModelGateway
 from rule_engine.rewrite import select_paragraphs
@@ -156,12 +156,22 @@ def create_suggestions(
 ) -> SuggestionBatchOut:
     store = TaskStore(session)
     store.require_task(task_id)
-    ir = load_task_ir(session, task_id)
+    ir = load_active_ir(session, task_id, request.app.state.artifact_store)
 
-    # 这一步会把选中段落发给外部模型，必须先有人批准发送范围。
-    # 只校验不消费：模型调用期间要写 model_calls，若这里已开写事务会撞 SQLite 的锁。
+    # 这一步会把选中段落发给外部模型，必须先有人批准发送范围，并在外发前原子占用授权单。
     approval = require_approval(store, task_id, EXTERNAL_SEND_APPROVAL, consume=False)
     session.commit()
+    claimed = store.consume_confirmation(
+        approval.id, marker={"consumed_by": EXTERNAL_SEND_APPROVAL.code, "purpose": "rewrite"}
+    )
+    session.commit()
+    if not claimed:
+        from app.domain.errors import ConflictError
+
+        raise ConflictError(
+            "该外部发送授权单已被其他请求使用，请重新确认发送范围",
+            code="confirmation_already_consumed",
+        )
 
     gateway: ModelGateway = request.app.state.model_gateway
     batch = generate_suggestions(
@@ -177,10 +187,7 @@ def create_suggestions(
         page_from=payload.page_from,
         page_to=payload.page_to,
     )
-    # 生成成功才把这张授权单用掉：模型报错时不该白白消耗掉用户的授权。
-    store.consume_confirmation(
-        approval.id, marker={"consumed_by": EXTERNAL_SEND_APPROVAL.code, "purpose": "rewrite"}
-    )
+    # 外发授权已在模型调用前原子占用，这里不再重复消费。
     session.commit()
     return SuggestionBatchOut(
         task_id=task_id,
@@ -235,6 +242,7 @@ def list_suggestions(
 )
 def list_rewrite_candidates(
     task_id: str,
+    request: Request,
     session: SessionDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     min_chars: Annotated[int, Query(ge=1, le=500)] = 20,
@@ -242,7 +250,9 @@ def list_rewrite_candidates(
     store = TaskStore(session)
     store.require_task(task_id)
     slices = select_paragraphs(
-        load_task_ir(session, task_id), max_paragraphs=limit, min_chars=min_chars
+        load_active_ir(session, task_id, request.app.state.artifact_store),
+        max_paragraphs=limit,
+        min_chars=min_chars,
     )
 
     sections: dict[str, RewriteSectionOut] = {}
@@ -279,7 +289,7 @@ def apply_suggestions(
 ) -> ApplySuggestionsOut:
     store = TaskStore(session)
     store.require_task(task_id)
-    ir = load_task_ir(session, task_id)
+    ir = load_active_ir(session, task_id, request.app.state.artifact_store)
 
     # 写副本是对论文的实际改动，必须有人批准过这批建议。
     # 这里只校验、不消费：apply 本身幂等（重放返回同一个派生副本，不产生新副作用），

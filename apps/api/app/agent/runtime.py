@@ -13,7 +13,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.agent.steps import STEP_HANDLERS, StepContext, steps_for
@@ -36,6 +37,7 @@ from app.persistence.store import TaskStore, utcnow
 from app.tools.builtin import build_tool_registry
 from app.tools.registry import ToolRegistry
 from model_gateway import ModelGateway
+from rule_engine.models import PackStatus, Rule, RulePack, RuleSource, RuleStatus, SourceKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,9 +180,33 @@ class TaskRuntime:
         *,
         items: list[dict[str, Any]] | None = None,
         note: str | None = None,
+        advance: bool = True,
     ) -> TaskView:
         task = self.store.require_task(task_id)
         confirmation = self.store.require_confirmation(task_id, confirmation_id)
+        if confirmation.kind == ConfirmationKind.agent_external_call.value:
+            # 对话授权单属于消息恢复路径：这里只记录人的批准/拒绝，绝不推进主状态机。
+            current = ConfirmationStatus(confirmation.status)
+            next_status = resolve(current, decision)
+            if next_status is not current:
+                confirmation.status = next_status.value
+                confirmation.resolved_at = utcnow()
+                confirmation.resolved_by = Actor.user.value
+                confirmation.decision_note = note
+                if items is not None:
+                    confirmation.items = items
+                self._emit(
+                    task,
+                    EventType.confirmation_resolved,
+                    {
+                        "confirmation_id": confirmation.id,
+                        "kind": confirmation.kind,
+                        "decision": next_status.value,
+                        "item_count": len(confirmation.items),
+                    },
+                    actor=Actor.user,
+                )
+            return self.view(task)
         status = TaskStatus(task.status)
 
         if status is not TaskStatus.awaiting_confirmation:
@@ -201,6 +227,8 @@ class TaskRuntime:
         confirmation.decision_note = note
         if items is not None:
             confirmation.items = items
+        if confirmation.kind == ConfirmationKind.rule_batch.value and decision is Decision.edited:
+            self._apply_edited_rule_items(task, items or [])
 
         self._emit(
             task,
@@ -228,25 +256,85 @@ class TaskRuntime:
             self.store.confirm_rule_pack(task)
 
         self._transition(task, TaskStatus.running)
-        self._advance(task)
+        if advance:
+            self._advance(task)
+        return self.view(task)
+
+    def advance_task(
+        self, task_id: str, *, before_step: Callable[[], None] | None = None
+    ) -> TaskView:
+        """推进下一步；``before_step`` 由 API 层传入，在步骤处理器执行前提交前序写入。"""
+        task = self.store.require_task(task_id)
+        self._advance(task, before_step=before_step)
         return self.view(task)
 
     # ------------------------------------------------------------------ 内部
 
-    def _advance(self, task: TaskRow) -> None:
+    def _apply_edited_rule_items(self, task: TaskRow, items: list[dict[str, Any]]) -> None:
+        """把用户在 Decision.edited 中修改的规则值合入新的草稿版本。"""
+        current = self.store.current_rule_pack(task.id)
+        if current is None or not items:
+            return
+        pack = RulePack.from_dict(current.content)
+        rules: dict[str, Rule] = dict(pack.rules)
+        changed = False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or item.get("id") or item.get("label") or "").strip()
+            if path not in rules:
+                continue
+            old = rules[path]
+            new_value = _edited_rule_value(item, old.value)
+            if new_value is None:
+                continue
+            rules[path] = replace(
+                old,
+                value=new_value,
+                status=RuleStatus.confirmed,
+                source=RuleSource(kind=SourceKind.user, confidence=1.0),
+            )
+            changed = True
+        if not changed:
+            return
+        next_version = current.version + 1
+        updated = replace(
+            pack,
+            version=next_version,
+            parent_version=current.version,
+            status=PackStatus.draft,
+            rules=rules,
+        )
+        self.store.save_rule_pack(
+            task_id=task.id,
+            pack=updated,
+            status=PackStatus.draft.value,
+            version=next_version,
+            parent_version=current.version,
+        )
+        task.rule_pack_version = next_version
+        self.store.touch(task)
+
+    def _advance(self, task: TaskRow, *, before_step: Callable[[], None] | None = None) -> None:
         """执行到下一个确认节点或任务终态。"""
         while True:
             step = self.store.next_pending_step(task.id)
             if step is None:
                 self._transition(task, TaskStatus.completed)
                 return
-            self._run_step(task, step)
+            self._run_step(task, step, before_step=before_step)
             status = TaskStatus(task.status)
             # 步骤失败会把任务置为 failed；此时必须停下，不能继续去找"下一步"。
             if status is TaskStatus.awaiting_confirmation or is_terminal(status):
                 return
 
-    def _run_step(self, task: TaskRow, step: StepRow) -> None:
+    def _run_step(
+        self,
+        task: TaskRow,
+        step: StepRow,
+        *,
+        before_step: Callable[[], None] | None = None,
+    ) -> None:
         if TaskStatus(task.status) is not TaskStatus.running:
             self._transition(task, TaskStatus.running)
 
@@ -259,6 +347,8 @@ class TaskRuntime:
             EventType.step_started,
             {"step_id": step.id, "seq": step.seq, "name": step.name, "kind": step.kind},
         )
+        if before_step is not None:
+            before_step()
 
         handler = STEP_HANDLERS.get(step.kind)
         if handler is None:
@@ -413,3 +503,45 @@ class TaskRuntime:
 
 
 __all__ = ["TaskRuntime", "TaskView"]
+
+
+_SENTINEL = object()
+
+
+def _edited_rule_value(item: dict[str, Any], old_value: Any) -> Any:
+    """从编辑项中提取并尽量按原值类型转换新的规则值。"""
+    raw: Any = _SENTINEL
+    for key in ("value", "new_value", "expected"):
+        if key in item:
+            raw = item[key]
+            break
+    if raw is _SENTINEL and "detail" in item:
+        text = str(item.get("detail") or "").strip()
+        raw = text.split("（", 1)[0].strip()
+    if raw is _SENTINEL or raw is None:
+        return None
+    if isinstance(old_value, bool):
+        if isinstance(raw, bool):
+            return raw
+        lowered = str(raw).strip().lower()
+        if lowered in {"true", "1", "yes"}:
+            return True
+        if lowered in {"false", "0", "no"}:
+            return False
+        return raw
+    if isinstance(old_value, (int, float)):
+        try:
+            number = float(str(raw).strip())
+        except (TypeError, ValueError):
+            return raw
+        return int(number) if isinstance(old_value, int) and number.is_integer() else number
+    if isinstance(old_value, (dict, list)):
+        if isinstance(raw, (dict, list)):
+            return raw
+        try:
+            import json
+
+            return json.loads(str(raw))
+        except (TypeError, ValueError):
+            return raw
+    return raw

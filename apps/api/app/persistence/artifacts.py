@@ -38,40 +38,65 @@ def make_artifact_lookup(session: Session, storage: LocalArtifactStore) -> Artif
     return lookup
 
 
+def ir_artifact_name(filename: str, sha256: str) -> str:
+    """把 IR 产物绑定到源文件哈希，同名不同内容重传不会复用旧 IR。"""
+    return f"{sha256[:8]}:{filename}.ir.json"
+
+
 def load_task_ir(session: Session, task_id: str) -> DocumentIR:
-    """读取当前任务论文原稿的 DocumentIR。
+    """读取当前任务最新论文原稿的 DocumentIR。
 
     关系分析、润色切片都只认"已解析的论文原稿"；缺原稿或没解析时给出稳定 code，
     而不是拿空 IR 继续跑出错误结论。
     """
     artifacts = TaskStore(session).artifacts(task_id)
-    thesis = next((item for item in artifacts if item.role == "thesis" and item.filename), None)
-    if thesis is None:
+    thesis_candidates = [item for item in artifacts if item.role == "thesis" and item.filename]
+    if not thesis_candidates:
         raise ConflictError("没有论文原稿，无法分析文档内容", code="no_thesis_artifact")
+    thesis = max(thesis_candidates, key=lambda item: (item.created_at, item.id))
+    expected_name = ir_artifact_name(thesis.filename or "", thesis.sha256)
     ir_row = next(
         (
             item
-            for item in artifacts
-            if item.kind == "document_ir" and item.name == f"{thesis.filename}.ir.json"
+            for item in reversed(artifacts)
+            if item.kind == "document_ir" and item.name == expected_name
         ),
         None,
     )
+    if ir_row is None:
+        # 兼容旧数据：历史 IR 按裸文件名落库。
+        ir_row = next(
+            (
+                item
+                for item in reversed(artifacts)
+                if item.kind == "document_ir" and item.name == f"{thesis.filename}.ir.json"
+            ),
+            None,
+        )
     if ir_row is None:
         raise ConflictError("论文尚未解析，无法分析文档内容", code="document_not_parsed")
     return DocumentIR.from_dict(ir_row.content)
 
 
 def load_active_ir(
-    session: Session, task_id: str, storage: LocalArtifactStore | None
+    session: Session,
+    task_id: str,
+    storage: LocalArtifactStore | None,
+    *,
+    artifact_id: str | None = None,
 ) -> DocumentIR:
     """当前补丁基线的 DocumentIR：有 active 派生稿就现场解析，否则退回原稿缓存。
 
     应用修改前要用基稿自己的段落文本核对 ``original``；拿原稿 IR 去核对
-    active 副本会把已经改过的段落判成“原文已变”。
+    active 副本会把已经改过的段落判成“原文已变”。指定 ``artifact_id`` 时解析该版本。
     """
     if storage is None:
         return load_task_ir(session, task_id)
-    active = TaskStore(session).active_artifact(task_id)
+    active = (
+        TaskStore(session).session.get(ArtifactRow, artifact_id)
+        if artifact_id is not None
+        else TaskStore(session).active_artifact(task_id)
+    )
     if (
         active is None
         or active.role == "thesis"

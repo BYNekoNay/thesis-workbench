@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.layout_fix import fix_typography
 from app.agent.suggestion_flow import DEFAULT_MAX_PARAGRAPHS, generate_suggestions
-from app.persistence.artifacts import load_task_ir, make_artifact_lookup
+from app.persistence.artifacts import load_active_ir, load_task_ir, make_artifact_lookup
 from app.persistence.store import TaskStore
 from app.tools.inspect_document import parse_document_file
 from document_ir import DocumentIR
@@ -83,6 +83,9 @@ class AgentToolContext:
     max_bytes: int | None = None
 
     def ir(self) -> DocumentIR:
+        storage = self.artifact_store or self.storage
+        if storage is not None:
+            return load_active_ir(self.session, self.task_id, storage)
         return load_task_ir(self.session, self.task_id)
 
     def rule_pack(self) -> RulePack | None:
@@ -971,6 +974,35 @@ def _caption_items(ir: DocumentIR, kind: str) -> list[_CaptionItem]:
     return items
 
 
+def _stage_pending_edit(
+    pending: dict[str, dict[str, Any]],
+    node: Any,
+    *,
+    suggested: str,
+    reason: str,
+    original: str | None = None,
+    operation: str = "replace",
+) -> dict[str, Any]:
+    entry = pending.get(node.id)
+    if entry is None:
+        base_text = (node.text or "") if original is None else original
+        entry = {
+            "node": node,
+            "original": base_text,
+            "suggested": base_text,
+            "reasons": [],
+            "operation": operation,
+        }
+        pending[node.id] = entry
+    if suggested != entry["suggested"]:
+        entry["suggested"] = suggested
+        if reason and reason not in entry["reasons"]:
+            entry["reasons"].append(reason)
+    elif reason and reason not in entry["reasons"]:
+        entry["reasons"].append(reason)
+    return entry
+
+
 def _fix_numbering_issues(ctx: AgentToolContext, _args: dict[str, Any]) -> dict[str, Any]:
     """按**所在章**重排图/表/公式题注编号，并同步更新能唯一确定的正文引用。
 
@@ -988,6 +1020,7 @@ def _fix_numbering_issues(ctx: AgentToolContext, _args: dict[str, Any]) -> dict[
     report = build_relations(ir)
     chapters = _chapter_numbers(ir)
     created: list[dict[str, Any]] = []
+    pending: dict[str, dict[str, Any]] = {}
     needs_review: list[dict[str, Any]] = []
     updated_refs = 0
 
@@ -1093,24 +1126,13 @@ def _fix_numbering_issues(ctx: AgentToolContext, _args: dict[str, Any]) -> dict[
                 if caption.is_textbox:
                     reason += "（图形文本框）"
                 operation = "rewrite_textbox" if caption.is_textbox else "replace"
-                row = ctx.store.save_edit(
-                    task_id=ctx.task_id,
-                    paragraph_node_id=node.id,
-                    locator=node.locator.uri,
-                    original=original,
+                _stage_pending_edit(
+                    pending,
+                    node,
                     suggested=new_text,
                     reason=reason,
+                    original=original,
                     operation=operation,
-                )
-                created.append(
-                    {
-                        "id": row.id,
-                        "locator": node.locator.uri,
-                        "operation": operation,
-                        "original": original,
-                        "suggested": new_text,
-                        "reason": row.reason,
-                    }
                 )
 
         if not mapping:
@@ -1118,37 +1140,51 @@ def _fix_numbering_issues(ctx: AgentToolContext, _args: dict[str, Any]) -> dict[
         for node in ir.nodes:
             if node.kind.value != "paragraph" or node.meta.get("caption_candidate"):
                 continue
-            text = node.text or ""
+            text = pending[node.id]["suggested"] if node.id in pending else (node.text or "")
             if prefix not in text:
                 continue
             new_text = _rewrite_references(text, pattern, mapping)
             if not new_text or new_text == text:
                 continue
-            row = ctx.store.save_edit(
-                task_id=ctx.task_id,
-                paragraph_node_id=node.id,
-                locator=node.locator.uri,
-                original=text,
+            _stage_pending_edit(
+                pending,
+                node,
                 suggested=new_text,
                 reason=f"正文引用同步更新为新的{prefix}编号",
             )
-            created.append(
-                {
-                    "id": row.id,
-                    "locator": node.locator.uri,
-                    "operation": "replace",
-                    "original": text,
-                    "suggested": new_text,
-                    "reason": row.reason,
-                }
-            )
             updated_refs += 1
 
-    ref_edits, ref_updates, ref_review = _fix_reference_entries(ctx, ir)
-    created.extend(ref_edits)
-    updated_refs += ref_updates
+    ref_updated, ref_review = _fix_reference_entries(ctx, ir, pending)
+    updated_refs += ref_updated
     needs_review.extend(ref_review)
 
+    for entry in pending.values():
+        suggested = entry["suggested"]
+        original = entry["original"]
+        if suggested == original:
+            continue
+        node = entry["node"]
+        reason = "；".join(entry["reasons"]) or "编号修复"
+        operation = entry["operation"]
+        row = ctx.store.save_edit(
+            task_id=ctx.task_id,
+            paragraph_node_id=node.id,
+            locator=node.locator.uri,
+            original=original,
+            suggested=suggested,
+            reason=reason,
+            operation=operation,
+        )
+        created.append(
+            {
+                "id": row.id,
+                "locator": node.locator.uri,
+                "operation": operation,
+                "original": original,
+                "suggested": suggested,
+                "reason": row.reason,
+            }
+        )
     ctx.session.flush()
     for issue in report.issues:
         if issue.code == "references_not_numbered":
@@ -1172,8 +1208,8 @@ def _fix_numbering_issues(ctx: AgentToolContext, _args: dict[str, Any]) -> dict[
 
 
 def _fix_reference_entries(
-    ctx: AgentToolContext, ir: DocumentIR
-) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+    ctx: AgentToolContext, ir: DocumentIR, pending: dict[str, dict[str, Any]]
+) -> tuple[int, list[dict[str, Any]]]:
     """按正文首次引用顺序重排参考文献，编号压成 [1]…[N]，同步正文标记。
 
     - 正文有 [n] 引用：先被引用的条目排到前面，未被引用的条目保持原相对顺序；
@@ -1188,7 +1224,7 @@ def _fix_reference_entries(
         if match is not None:
             entries.append((node, int(match.group(1)), match))
     if not entries:
-        return [], 0, []
+        return 0, []
 
     entry_ids = {node.id for node, _old, _match in entries}
     entry_numbers = [old for _node, old, _match in entries]
@@ -1229,10 +1265,9 @@ def _fix_reference_entries(
     else:
         ordered = list(entries)
 
-    edits: list[dict[str, Any]] = []
     for position, (node, old, _match) in enumerate(entries, 1):
         source_node, source_old, source_match = ordered[position - 1]
-        text = node.text or ""
+        text = pending[node.id]["suggested"] if node.id in pending else (node.text or "")
         source_text = source_node.text or ""
         new_text = (
             source_text[: source_match.start(1)]
@@ -1246,60 +1281,31 @@ def _fix_reference_entries(
             if source_old == old
             else f"参考文献按正文首次引用顺序重排：{source_old} → {position}"
         )
-        row = ctx.store.save_edit(
-            task_id=ctx.task_id,
-            paragraph_node_id=node.id,
-            locator=node.locator.uri,
-            original=text,
+        _stage_pending_edit(
+            pending,
+            node,
             suggested=new_text,
             reason=reason,
-        )
-        edits.append(
-            {
-                "id": row.id,
-                "locator": node.locator.uri,
-                "operation": "replace",
-                "original": text,
-                "suggested": new_text,
-                "reason": row.reason,
-            }
+            original=node.text or "",
         )
 
     mapping: dict[int, int | None] = {
         old: (None if duplicates else position)
         for position, (_node, old, _match) in enumerate(ordered, 1)
     }
-
     updated = 0
     for node in ir.nodes:
         if node.kind.value != "paragraph" or node.id in entry_ids:
             continue
-        text = node.text or ""
+        text = pending[node.id]["suggested"] if node.id in pending else (node.text or "")
         if "[" not in text and "［" not in text:
             continue
         new_text = _rewrite_reference_markers(text, mapping)
         if new_text == text:
             continue
-        row = ctx.store.save_edit(
-            task_id=ctx.task_id,
-            paragraph_node_id=node.id,
-            locator=node.locator.uri,
-            original=text,
-            suggested=new_text,
-            reason="正文参考文献标记同步更新",
-        )
-        edits.append(
-            {
-                "id": row.id,
-                "locator": node.locator.uri,
-                "operation": "replace",
-                "original": text,
-                "suggested": new_text,
-                "reason": row.reason,
-            }
-        )
+        _stage_pending_edit(pending, node, suggested=new_text, reason="正文参考文献标记同步更新")
         updated += 1
-    return edits, updated, needs_review
+    return updated, needs_review
 
 
 def _rewrite_reference_markers(text: str, mapping: dict[int, int | None]) -> str:

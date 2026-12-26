@@ -214,6 +214,6 @@ def test_resume_rejects_a_confirmation_from_another_message(
         json={"confirmation_id": confirmation_id},
     )
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "confirmation_message_mismatch"
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
     assert probe.calls == []

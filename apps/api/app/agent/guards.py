@@ -16,6 +16,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from fastapi import Request
+
+from app.core.config import AppEnv
 from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.domain.errors import ConflictError
 from app.models.agent import ConfirmationRow
@@ -102,13 +105,42 @@ PATCH_PLAN_APPROVAL = ApprovalRequirement(
     code="patch_plan_approval_required",
 )
 
+EDIT_BATCH_APPROVAL = ApprovalRequirement(
+    kind=ConfirmationKind.edit_batch,
+    action="批量应用对话式修改",
+    code="edit_batch_approval_required",
+)
+
+
+def is_local_mode(request: Request) -> bool:
+    settings = request.app.state.settings
+    return settings.app_env in {AppEnv.local, AppEnv.test}
+
+
+def require_approval_or_local(
+    store: TaskStore,
+    request: Request,
+    task_id: str,
+    requirement: ApprovalRequirement,
+    *,
+    match: Callable[[ConfirmationRow], bool] | None = None,
+    consume: bool = True,
+) -> ConfirmationRow | None:
+    """受控的本地/测试快捷通道；其他环境必须走确认单。"""
+    if is_local_mode(request):
+        return None
+    return require_approval(store, task_id, requirement, match=match, consume=consume)
+
 
 __all__ = [
+    "EDIT_BATCH_APPROVAL",
     "EXPORT_APPROVAL",
     "EXTERNAL_SEND_APPROVAL",
     "PATCH_PLAN_APPROVAL",
     "RULE_PACK_APPROVAL",
     "WRITE_COPY_APPROVAL",
     "ApprovalRequirement",
+    "is_local_mode",
     "require_approval",
+    "require_approval_or_local",
 ]

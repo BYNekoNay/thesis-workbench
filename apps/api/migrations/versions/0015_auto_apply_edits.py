@@ -24,7 +24,7 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     op.add_column(
         "tasks",
-        sa.Column("auto_apply_edits", sa.Boolean(), nullable=False, server_default=sa.text("1")),
+        sa.Column("auto_apply_edits", sa.Boolean(), nullable=False, server_default=sa.false()),
     )
 
 

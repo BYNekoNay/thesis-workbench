@@ -198,16 +198,19 @@ class ModelGateway:
     # ---------------------------------------------------------------- 内部
 
     def _authorize(self) -> None:
-        if self.provider.external and not self.allow_external:
+        self._authorize_provider(self.provider)
+
+    def _authorize_provider(self, provider: ModelProvider) -> None:
+        if provider.external and not self.allow_external:
             raise PrivacyBlocked(
                 "当前是本地模式，未授权向外部模型发送内容；"
                 "请显式切换到 openai_compatible 并确认发送范围",
-                details={"destination": self.provider.destination},
+                details={"destination": provider.destination},
             )
-        if self.provider.requires_credentials and not self.provider.has_credentials():
+        if provider.requires_credentials and not provider.has_credentials():
             raise ModelUnavailable(
-                f"{self.provider.name} 缺少凭据（TSW_MODEL_API_KEY），未发起任何请求",
-                details={"destination": self.provider.destination},
+                f"{provider.name} 缺少凭据（TSW_MODEL_API_KEY），未发起任何请求",
+                details={"destination": provider.destination},
             )
 
     def _try_fallback(
@@ -221,15 +224,34 @@ class ModelGateway:
         task_id: str | None,
         step_id: str | None,
     ) -> ModelResponse | None:
-        if self.fallback is None or self.fallback is self.provider:
+        fallback = self.fallback
+        if fallback is None or fallback is self.provider:
             return None
         try:
-            response = self.fallback.complete(request)
+            self._authorize_provider(fallback)
+            response = fallback.complete(request)
             data = self._validate_structured(response, request.response_schema)
         except Exception as exc:
+            error = (
+                exc
+                if isinstance(exc, ModelGatewayError)
+                else ModelUnavailable(f"fallback {fallback.name} 抛出 {type(exc).__name__}")
+            )
             logger.warning(
                 "model.fallback_failed",
-                extra={"check": type(exc).__name__},
+                extra={"check": type(exc).__name__, "status": error.code},
+            )
+            self._record(
+                request,
+                response=None,
+                status="failed",
+                error_code=error.code,
+                attempts=attempts + 1,
+                latency_ms=latency_ms,
+                scope=scope,
+                task_id=task_id,
+                step_id=step_id,
+                provider=fallback,
             )
             return None
 
@@ -300,13 +322,15 @@ class ModelGateway:
         scope: SendScope,
         task_id: str | None,
         step_id: str | None,
+        provider: ModelProvider | None = None,
     ) -> None:
+        effective_provider = provider or self.provider
         prompt = "\n".join(message.content for message in request.messages)
         record = ModelCallRecord(
-            provider=response.provider if response is not None else self.provider.name,
+            provider=response.provider if response is not None else effective_provider.name,
             model=response.model
             if response is not None
-            else str(getattr(self.provider, "model", "")),
+            else str(getattr(effective_provider, "model", "")),
             model_version=response.model_version if response is not None else None,
             prompt_template=request.prompt_template,
             purpose=request.purpose,
@@ -323,7 +347,7 @@ class ModelGateway:
             cost_usd=response.cost_usd if response is not None else None,
             destination=response.destination
             if response is not None and response.destination
-            else scope.destination,
+            else getattr(effective_provider, "destination", scope.destination),
             task_id=task_id,
             step_id=step_id,
         )

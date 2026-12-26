@@ -248,6 +248,7 @@ def execute_idempotent(
     key: str | None,
     request_payload: dict[str, Any],
     produce: Callable[[], TaskDetailOut],
+    success_status_code: int = 200,
 ) -> TaskDetailOut:
     """执行一次写操作，并保证同一 Idempotency-Key 只生效一次。
 
@@ -275,20 +276,26 @@ def execute_idempotent(
         return TaskDetailOut.model_validate(existing.response)
 
     detail = produce()
-    store.idempotency_put(
-        key=record_key,
-        scope=scope,
-        request_hash=request_hash,
-        status_code=200,
-        response=detail.model_dump(mode="json"),
-    )
     try:
+        store.idempotency_put(
+            key=record_key,
+            scope=scope,
+            request_hash=request_hash,
+            status_code=success_status_code,
+            response=detail.model_dump(mode="json"),
+        )
         session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         session.rollback()
         existing = TaskStore(session).idempotency_get(record_key)
         if existing is None:
             raise
+        if existing.request_hash != request_hash:
+            raise DomainError(
+                "同一 Idempotency-Key 被用于了不同的请求",
+                code="idempotency_conflict",
+                status_code=409,
+            ) from exc
         return TaskDetailOut.model_validate(existing.response)
     return detail
 
@@ -325,6 +332,7 @@ def create_task(
         produce=lambda: _to_detail(
             runtime.create(payload.goal, content_review=payload.content_review)
         ),
+        success_status_code=201,
     )
 
 
@@ -436,16 +444,41 @@ def resolve_confirmation(
             "note": payload.note,
             "items": payload.items,
         },
-        produce=lambda: _to_detail(
-            runtime.resolve_confirmation(
-                task_id,
-                confirmation_id,
-                payload.decision,
-                items=payload.items,
-                note=payload.note,
-            )
+        produce=lambda: _resolve_confirmation_and_advance(
+            runtime,
+            session,
+            task_id,
+            confirmation_id,
+            payload,
         ),
     )
+
+
+def _resolve_confirmation_and_advance(
+    runtime: Any,
+    session: Any,
+    task_id: str,
+    confirmation_id: str,
+    payload: ResolveConfirmationIn,
+) -> TaskDetailOut:
+    view = runtime.resolve_confirmation(
+        task_id,
+        confirmation_id,
+        payload.decision,
+        items=payload.items,
+        note=payload.note,
+        advance=False,
+    )
+    current = view.task.status if hasattr(view, "task") else None
+    # 拒绝/幂等返回不会进入下一步；只有已提交为 running 且等待推进的状态才需要 API 层提交后推进。
+    from app.domain.task import TaskStatus
+
+    if current == TaskStatus.running.value:
+        session.commit()
+        detail = _to_detail(runtime.advance_task(task_id, before_step=session.commit))
+    else:
+        detail = _to_detail(view)
+    return detail
 
 
 @router.get("/{task_id}/timeline", response_model=EventListOut, summary="事件时间线（REST 快照）")
@@ -516,7 +549,12 @@ async def stream_events(
     await run_in_threadpool(_require_task, factory, task_id)
 
     header_cursor = request.headers.get("last-event-id")
-    cursor = max(after_seq, int(header_cursor) if header_cursor and header_cursor.isdigit() else 0)
+    header_seq = (
+        int(header_cursor)
+        if header_cursor and header_cursor.isascii() and header_cursor.isdigit()
+        else 0
+    )
+    cursor = max(after_seq, header_seq)
 
     async def event_stream() -> AsyncIterator[str]:
         last = cursor
@@ -528,7 +566,7 @@ async def stream_events(
                 for event in events:
                     last = int(event["seq"])
                     yield _format_sse(event)
-                if terminal:
+                if terminal and len(events) < 200:
                     return
                 continue
             if terminal:

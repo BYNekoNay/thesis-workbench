@@ -82,7 +82,7 @@ known-first-party = [
 ]
 
 [tool.pyright]
-include = ["apps/api", "packages", "tests"]
+include = ["apps/api", "packages", "workers", "tests"]
 # 单仓多包：`packages/*` 是独立顶层包，Pyright 需要显式路径才能解析。
 extraPaths = ["packages", "apps/api"]
 # 显式指向项目虚拟环境，避免 Pyright 在全局解释器里找不到 pymupdf 之类的新依赖。

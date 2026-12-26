@@ -69,9 +69,9 @@ def _references_end(ir: DocumentIR, start: int) -> int:
             continue
         if node.level is not None and node.level <= 1:
             return index
-        if any(text.startswith(marker) for marker in _BACK_MARKERS):
+        if any(text.startswith(marker) for marker in _BACK_MARKERS) and len(text) <= 20:
             return index
-        if _CHAPTER.match(text):
+        if _CHAPTER.match(text) and node.level is not None and node.level <= 2:
             return index
     return len(ir.nodes)
 

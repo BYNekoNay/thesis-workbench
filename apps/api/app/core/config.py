@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     model_base_url: str | None = None
     model_api_key: SecretStr | None = None
     model_name: str | None = None
+    # 显式允许向外部模型发送内容；未开启时即便配置了 openai_compatible 也会被 PrivacyBlocked 拦截。
+    model_allow_external: bool = False
     model_timeout_s: float = Field(default=30.0, gt=0, le=300)
     model_max_attempts: int = Field(default=2, ge=1, le=5)
     model_backoff_s: float = Field(default=0.2, ge=0, le=10)
@@ -73,6 +75,8 @@ class Settings(BaseSettings):
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
+    # 非 local/test 环境启用 Bearer Token 鉴权；未配置时拒绝所有受保护请求。
+    api_token: SecretStr | None = None
 
     # ---------------------------------------------------------------- 校验
 

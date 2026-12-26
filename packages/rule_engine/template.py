@@ -127,20 +127,21 @@ def analyze_template(ir: DocumentIR, *, source_file: str) -> RulePack:
             continue
         add(f"styles.heading_{level}.style_name", name, confidence=0.8, style_name=name)
         detail = ir.styles_detail[name]
-        if detail.get("size_pt") is not None:
-            add(
-                f"styles.heading_{level}.size_pt",
-                detail["size_pt"],
-                confidence=0.8,
-                style_name=name,
-            )
-        if detail.get("bold") is not None:
-            add(
-                f"styles.heading_{level}.bold",
-                bool(detail["bold"]),
-                confidence=0.7,
-                style_name=name,
-            )
+        for key, path, confidence in (
+            ("size_pt", f"styles.heading_{level}.size_pt", 0.8),
+            ("font_cn", f"styles.heading_{level}.font_cn", 0.8),
+            ("font_latin", f"styles.heading_{level}.font_en", 0.8),
+            ("bold", f"styles.heading_{level}.bold", 0.7),
+            ("alignment", f"styles.heading_{level}.alignment", 0.7),
+            ("space_before_pt", f"styles.heading_{level}.space_before_pt", 0.6),
+            ("space_after_pt", f"styles.heading_{level}.space_after_pt", 0.6),
+        ):
+            value = detail.get(key)
+            if value is None:
+                continue
+            if key == "bold":
+                value = bool(value)
+            add(path, value, confidence=confidence, style_name=name)
 
     levels = [node.level for node in ir.of_kind(NodeKind.paragraph) if node.level]
     if levels:

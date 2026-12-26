@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
 CHUNK_SIZE = 1024 * 1024
+_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f"]+')
 
 MIME_TYPES: dict[str, str] = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -67,10 +70,16 @@ class StoredFile:
 
 def safe_filename(filename: str) -> str:
     base = Path(filename or "").name.strip()
-    base = base.replace("\x00", "")
+    base = _UNSAFE_FILENAME_RE.sub("", base)
     if not base or base in {".", ".."}:
         raise UnsupportedFileType("文件名无效", details={"filename": filename})
     return base[:200]
+
+
+def _validate_task_id(task_id: str) -> str:
+    if not _TASK_ID_RE.fullmatch(task_id or "") or ".." in task_id or task_id in {".", ".."}:
+        raise ValueError(f"task_id 不合法：{task_id!r}")
+    return task_id
 
 
 def detect_media_type(filename: str) -> tuple[str, str]:
@@ -141,6 +150,10 @@ class LocalArtifactStore:
         media_type: str,
         magic: bytes,
     ) -> StoredFile:
+        _validate_task_id(task_id)
+        task_dir = (self.root / task_id).resolve()
+        if not task_dir.is_relative_to(self.root):
+            raise ValueError(f"task_id 越界：{task_id!r}")
         tmp_dir = self.root / "tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         tmp_path = tmp_dir / f"{uuid.uuid4().hex}{suffix}"
@@ -175,7 +188,9 @@ class LocalArtifactStore:
                 raise InvalidFileSignature("文件为空", details={"filename": clean_name})
 
             checksum = digest.hexdigest()
-            final_dir = self.root / task_id / checksum[:2]
+            final_dir = (task_dir / checksum[:2]).resolve()
+            if not final_dir.is_relative_to(self.root):
+                raise ValueError(f"存储目标越界：{task_id!r}")
             final_dir.mkdir(parents=True, exist_ok=True)
             final_path = final_dir / f"{checksum}{suffix}"
 

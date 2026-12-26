@@ -17,7 +17,12 @@ from app.domain.artifacts import parse_role
 from app.domain.errors import NotFoundError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.models.agent import ArtifactRow
-from app.persistence.artifacts import find_artifact, find_by_checksum, make_artifact_lookup
+from app.persistence.artifacts import (
+    find_artifact,
+    find_by_checksum,
+    ir_artifact_name,
+    make_artifact_lookup,
+)
 from app.persistence.store import TaskStore, new_id, utcnow
 from app.storage.local import UploadRejected
 from app.tools.builtin import build_tool_registry
@@ -120,7 +125,7 @@ def upload_artifact(
                     task_id=task_id,
                     step_id="upload",
                     kind="document_ir",
-                    name=f"{artifact.filename}.ir.json",
+                    name=ir_artifact_name(artifact.filename or artifact.name, artifact.sha256),
                     content=ir,
                 )
         except Exception as exc:  # 解析失败不能让上传也失败
@@ -150,6 +155,35 @@ def upload_artifact(
     return artifact_out(artifact)
 
 
+def _ensure_document_ir(
+    request: Request, session: SessionDep, store: TaskStore, task_id: str, artifact: ArtifactRow
+) -> str | None:
+    """幂等补跑解析；角色改为 thesis/template 后必须存在绑定哈希的 document_ir。"""
+    name = ir_artifact_name(artifact.filename or artifact.name, artifact.sha256)
+    if any(item.kind == "document_ir" and item.name == name for item in store.artifacts(task_id)):
+        return None
+    try:
+        lookup = make_artifact_lookup(session, request.app.state.artifact_store)
+        result = build_tool_registry(lookup).invoke(
+            "inspect_document", {"artifact_id": artifact.id}, store=store
+        )
+        ir = (result.data or {}).get("ir") if result.data else None
+        if result.status.value == "failed":
+            return result.error.message if result.error else "解析失败"
+        if not ir:
+            return "解析没有返回结构数据"
+        store.record_artifact(
+            task_id=task_id,
+            step_id="artifact_role",
+            kind="document_ir",
+            name=name,
+            content=ir,
+        )
+        return None
+    except Exception as exc:
+        return f"解析未完成：{type(exc).__name__}"
+
+
 @router.patch(
     "/tasks/{task_id}/artifacts/{artifact_id}",
     response_model=ArtifactOut,
@@ -159,14 +193,52 @@ def update_artifact_role(
     task_id: str,
     artifact_id: str,
     payload: UpdateArtifactIn,
+    request: Request,
     session: SessionDep,
 ) -> ArtifactOut:
+    store = TaskStore(session)
+    task = store.require_task(task_id)
     row = find_artifact(session, task_id, artifact_id)
     try:
         role = parse_role(payload.role)
     except ValueError as exc:
         raise ApiError("invalid_role", str(exc), status_code=422) from exc
+    old_role = row.role
     row.role = role.value
+
+    # 论文被改走时，不能留下悬空的 active_artifact_id。
+    if old_role == "thesis" and role.value != "thesis" and task.active_artifact_id == row.id:
+        fallback = next(
+            (
+                item
+                for item in reversed(store.artifacts(task_id))
+                if item.id != row.id and item.role == "thesis" and item.storage_path is not None
+            ),
+            None,
+        )
+        task.active_artifact_id = fallback.id if fallback is not None else None
+        store.touch(task)
+
+    parse_warning: str | None = None
+    if role.value in {"thesis", "template"}:
+        parse_warning = _ensure_document_ir(request, session, store, task_id, row)
+        if role.value == "thesis" and task.active_artifact_id is None:
+            store.set_active_artifact(task_id, row.id)
+
+    store.append_event(
+        task_id,
+        PendingEvent(
+            type=EventType.artifact_role_updated,
+            payload={
+                "artifact_id": row.id,
+                "old_role": old_role,
+                "new_role": row.role,
+                "active_artifact_id": task.active_artifact_id,
+                **({"parse_warning": parse_warning} if parse_warning else {}),
+            },
+            actor=Actor.user,
+        ),
+    )
     session.commit()
     return artifact_out(row)
 

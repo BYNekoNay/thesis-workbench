@@ -18,8 +18,8 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from app.domain.errors import DomainError, NotFoundError
-from app.persistence.store import TaskStore
+from app.domain.errors import ConflictError, DomainError, NotFoundError
+from app.persistence.store import TaskStore, canonical_json, sha256_text
 from app.tools.contracts import ToolError, ToolResult, ToolStatus
 
 ToolHandler = Callable[[dict[str, Any]], ToolResult]
@@ -97,9 +97,15 @@ class ToolRegistry:
         spec = self.get(name)
         self.validate_input(name, payload)
 
+        request_hash = sha256_text(canonical_json({"tool": name, "payload": payload}))
         if idempotency_key is not None and store is not None:
             record = store.idempotency_get(f"tool:{name}:{idempotency_key}")
             if record is not None:
+                if record.request_hash != request_hash:
+                    raise ConflictError(
+                        "同一 Idempotency-Key 被用于了不同的工具调用参数",
+                        code="idempotency_conflict",
+                    )
                 return ToolResult.model_validate(record.response)
 
         started = time.perf_counter()
@@ -132,11 +138,15 @@ class ToolRegistry:
         result.data.setdefault("_meta", {})["elapsed_ms"] = elapsed_ms
         result.data["_meta"]["tool"] = name
 
-        if idempotency_key is not None and store is not None:
+        if (
+            idempotency_key is not None
+            and store is not None
+            and result.status is not ToolStatus.failed
+        ):
             store.idempotency_put(
                 key=f"tool:{name}:{idempotency_key}",
                 scope=f"tool:{name}",
-                request_hash="",
+                request_hash=request_hash,
                 status_code=200,
                 response=result.model_dump(mode="json"),
             )

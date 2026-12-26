@@ -93,7 +93,11 @@ def sync_issues(
         row.updated_at = utcnow()
 
     for fingerprint, row in existing.items():
-        if fingerprint in current_fingerprints or row.status == "fixed":
+        if (
+            fingerprint in current_fingerprints
+            or row.status == "fixed"
+            or row.status in {"acknowledged", "ignored"}
+        ):
             continue
         row.status = "fixed"
         row.updated_at = utcnow()

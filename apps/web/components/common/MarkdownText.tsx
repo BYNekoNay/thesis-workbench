@@ -9,7 +9,7 @@ export function renderInline(
   onLocate?: (locator: string) => void,
 ): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|docx:[^\s`*，。；：）】"'“”]+)/g;
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|docx:[^\s`*，。；：）】"'“”.,;:)\]}]+)/g;
   let last = 0;
   let index = 0;
   let match = pattern.exec(text);

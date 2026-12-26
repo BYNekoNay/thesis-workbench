@@ -16,6 +16,7 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.edit_apply import apply_accepted_edits
+from app.agent.guards import EDIT_BATCH_APPROVAL, require_approval_or_local
 from app.api.tasks import ArtifactOut, NullableUtcDateTime, SessionDep, UtcDateTime, artifact_out
 from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore
@@ -134,6 +135,7 @@ def apply_edits(task_id: str, request: Request, session: SessionDep) -> ApplyEdi
 def apply_pending_edits(task_id: str, request: Request, session: SessionDep) -> ApplyEditsOut:
     store = TaskStore(session)
     store.require_task(task_id)
+    require_approval_or_local(store, request, task_id, EDIT_BATCH_APPROVAL)
     for row in store.edits(task_id):
         if row.status == "pending":
             store.decide_edit(row.id, decision="accepted")
@@ -158,6 +160,7 @@ def set_auto_apply(
 
     actions: list[str] = []
     if payload.enabled:
+        require_approval_or_local(store, request, task_id, EDIT_BATCH_APPROVAL)
         # 打开开关时把已经堆着的待确认提案一并处理，避免用户还被旧提案卡着。
         for row in store.edits(task_id):
             if row.status == "pending":

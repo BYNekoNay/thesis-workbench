@@ -16,7 +16,8 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 
 from app.agent.agent_tools import AgentToolContext, build_agent_tool_map
 from app.agent.edit_apply import apply_accepted_edits
@@ -25,7 +26,7 @@ from app.api.tasks import SessionDep, _iso_utc
 from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.domain.errors import ConflictError, NotFoundError
 from app.models.agent import MessageRow, TaskRow
-from app.persistence.artifacts import load_task_ir
+from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore, utcnow
 from model_gateway.types import Message, ToolCall
 from rule_engine import get_preset_rule_pack
@@ -81,6 +82,14 @@ _EDIT_WRITE_TOOLS = frozenset({"propose_edits", "fix_structure_issues", "fix_num
 class SendMessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
 
+    @field_validator("content")
+    @classmethod
+    def _reject_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("消息内容不能为空")
+        return stripped
+
 
 class ResumeIn(BaseModel):
     confirmation_id: str = Field(min_length=1, max_length=80)
@@ -110,6 +119,8 @@ class SendMessageOut(BaseModel):
     pending_tool: str | None = None
     # 非空表示这一步在等用户授权：拿它去确认端点批准，再调 /resume。
     pending_confirmation_id: str | None = None
+    # 同一轮有多个写/外发工具时，每个调用各有一张确认单；第一个与 pending_confirmation_id 相同。
+    pending_confirmation_ids: list[str] = Field(default_factory=list)
 
 
 def _message_out(row: MessageRow) -> MessageOut:
@@ -207,15 +218,17 @@ def _auto_apply_note(
     ]
     if not pending:
         return ""
+    newly_accepted_ids: list[str] = []
     try:
         for row in pending:
             store.decide_edit(row.id, decision="accepted")
+            newly_accepted_ids.append(row.id)
         session.flush()
         result = apply_accepted_edits(
             store=store,
             storage=request.app.state.artifact_store,
             task_id=task.id,
-            ir=load_task_ir(session, task.id),
+            ir=load_active_ir(session, task.id, request.app.state.artifact_store),
             max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
         )
         store.mark_edits_applied(list(result.applied_edit_ids), artifact_id=result.artifact.id)
@@ -223,8 +236,8 @@ def _auto_apply_note(
             f"\n\n已自动应用 {len(result.applied_edit_ids)} 条修改："
             "预览里绿色段落就是改后的副本，原稿未变。"
         )
-    except Exception as exc:  # 应用失败要让用户看见，提案退回待确认
-        store.reset_accepted_edits(task.id)
+    except Exception as exc:  # 应用失败要让用户看见，只回滚本轮新接受的提案
+        store.reset_accepted_edits(task.id, edit_ids=newly_accepted_ids)
         return f"\n\n自动应用失败：{exc}。提案保留为待确认，可在预览里手动处理。"
 
 
@@ -280,6 +293,116 @@ def _auto_apply_suffix(task: TaskRow) -> str | None:
     )
 
 
+def _turn_confirmation_ids(
+    request: Request,
+    store: TaskStore,
+    task: TaskRow,
+    task_id: str,
+    turn: AgentTurn,
+    reply_row: MessageRow,
+    user_content: str,
+) -> list[str]:
+    """为停在授权节点的每个写/外发调用建确认单；不需要授权时返回空列表。"""
+    if turn.stopped_reason != "needs_confirmation" or not turn.pending_tool:
+        return []
+    calls = list(turn.pending_calls) or [
+        ToolCall(id="", name=turn.pending_tool, arguments=turn.pending_arguments)
+    ]
+    ids: list[str] = []
+    for call in calls:
+        ids.append(
+            _create_call_confirmation(
+                request,
+                store,
+                task,
+                task_id,
+                tool_name=call.name,
+                arguments=call.arguments,
+                tool_call_id=call.id,
+                reply_row=reply_row,
+                user_content=user_content,
+            )
+        )
+    return ids
+
+
+def _create_call_confirmation(
+    request: Request,
+    store: TaskStore,
+    task: TaskRow,
+    task_id: str,
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    tool_call_id: str,
+    reply_row: MessageRow,
+    user_content: str,
+) -> str:
+    spec = build_agent_tool_map().get(tool_name)
+    access = spec.access if spec is not None else "external"
+    destination = str(getattr(request.app.state.model_gateway, "destination", "") or "外部模型")
+
+    if access == "write":
+        # 写类工具（提取规则 / 确认规则）不发送正文，授权卡只说明会发生什么。
+        title, summary = _WRITE_PENDING_COPY.get(
+            tool_name, ("确认执行这一步", "确认后才会执行；拒绝则不产生任何产物。")
+        )
+        items: list[dict[str, Any]] = [{"label": "操作", "detail": tool_name}]
+        if tool_name in _EDIT_WRITE_TOOLS:
+            items.extend(
+                _edit_write_items(
+                    tool_name,
+                    arguments,
+                    auto_apply=bool(getattr(task, "auto_apply_edits", False)),
+                )
+            )
+        if tool_name == "confirm_rules":
+            items.extend(_rule_preview(store, task_id))
+        elif tool_name == "use_standard_rules":
+            items.extend(_preset_preview(str(arguments.get("preset") or "gb_t_7713_2")))
+        payload_fields: dict[str, Any] = {
+            "message_id": reply_row.id,
+            "tool": tool_name,
+            "arguments": arguments,
+            "user_message": user_content,
+        }
+    else:
+        title = "确认把论文段落发送到外部模型"
+        summary = (
+            f"确认后才会把选中段落发送到 {destination}；"
+            "拒绝则不发送、跳过这一步润色，原稿不受任何影响。"
+        )
+        items = [
+            {"label": "工具", "detail": tool_name},
+            {
+                "label": "参数",
+                "detail": json.dumps(arguments, ensure_ascii=False),
+            },
+            {"label": "发送目的地", "detail": destination},
+        ]
+        payload_fields = {
+            "message_id": reply_row.id,
+            "tool": tool_name,
+            "arguments": arguments,
+            "destination": destination,
+            "user_message": user_content,
+        }
+    if tool_call_id:
+        payload_fields["tool_call_id"] = tool_call_id
+
+    confirmation = store.create_confirmation(
+        task_id=task_id,
+        # 不属于步骤流，用固定值占位（导出确认也这么做）。
+        step_id="agent",
+        kind=ConfirmationKind.agent_external_call,
+        title=title,
+        summary=summary,
+        items=items,
+        payload=payload_fields,
+    )
+    return confirmation.id
+
+
 @router.get(
     "/tasks/{task_id}/messages",
     response_model=ConversationOut,
@@ -312,7 +435,7 @@ def send_message(
     conversation = store.ensure_conversation(task_id)
 
     # 先把历史读出来再落用户消息，避免把本轮问题重复塞进上下文。
-    history = _history(store.messages(conversation.id, limit=HISTORY_LIMIT))
+    history = _history(store.recent_messages(conversation.id, limit=HISTORY_LIMIT))
 
     user_row = store.append_message(conversation.id, role="user", content=payload.content)
     # 先提交再调模型：模型可能跑几十秒，不能一直占着数据库锁；
@@ -338,71 +461,9 @@ def send_message(
         stopped_reason=turn.stopped_reason,
     )
 
-    pending_confirmation_id: str | None = None
-    if turn.stopped_reason == "needs_confirmation" and turn.pending_tool:
-        spec = build_agent_tool_map().get(turn.pending_tool)
-        access = spec.access if spec is not None else "external"
-        destination = str(getattr(request.app.state.model_gateway, "destination", "") or "外部模型")
-
-        if access == "write":
-            # 写类工具（提取规则 / 确认规则）不发送正文，授权卡只说明会发生什么。
-            title, summary = _WRITE_PENDING_COPY.get(
-                turn.pending_tool, ("确认执行这一步", "确认后才会执行；拒绝则不产生任何产物。")
-            )
-            items: list[dict[str, Any]] = [{"label": "操作", "detail": turn.pending_tool}]
-            if turn.pending_tool in _EDIT_WRITE_TOOLS:
-                items.extend(
-                    _edit_write_items(
-                        turn.pending_tool,
-                        turn.pending_arguments,
-                        auto_apply=bool(getattr(task, "auto_apply_edits", False)),
-                    )
-                )
-            if turn.pending_tool == "confirm_rules":
-                items.extend(_rule_preview(store, task_id))
-            elif turn.pending_tool == "use_standard_rules":
-                items.extend(
-                    _preset_preview(str(turn.pending_arguments.get("preset") or "gb_t_7713_2"))
-                )
-            payload_fields: dict[str, Any] = {
-                "message_id": reply_row.id,
-                "tool": turn.pending_tool,
-                "arguments": turn.pending_arguments,
-                "user_message": payload.content,
-            }
-        else:
-            title = "确认把论文段落发送到外部模型"
-            summary = (
-                f"确认后才会把选中段落发送到 {destination}；"
-                "拒绝则不发送、跳过这一步润色，原稿不受任何影响。"
-            )
-            items = [
-                {"label": "工具", "detail": turn.pending_tool},
-                {
-                    "label": "参数",
-                    "detail": json.dumps(turn.pending_arguments, ensure_ascii=False),
-                },
-                {"label": "发送目的地", "detail": destination},
-            ]
-            payload_fields = {
-                "message_id": reply_row.id,
-                "tool": turn.pending_tool,
-                "arguments": turn.pending_arguments,
-                "destination": destination,
-                "user_message": payload.content,
-            }
-
-        confirmation = store.create_confirmation(
-            task_id=task_id,
-            # 不属于步骤流，用固定值占位（导出确认也这么做）。
-            step_id="agent",
-            kind=ConfirmationKind.agent_external_call,
-            title=title,
-            summary=summary,
-            items=items,
-            payload=payload_fields,
-        )
-        pending_confirmation_id = confirmation.id
+    pending_confirmation_ids = _turn_confirmation_ids(
+        request, store, task, task_id, turn, reply_row, payload.content
+    )
 
     session.commit()
 
@@ -412,7 +473,8 @@ def send_message(
         reply=_message_out(reply_row),
         stopped_reason=turn.stopped_reason,
         pending_tool=turn.pending_tool,
-        pending_confirmation_id=pending_confirmation_id,
+        pending_confirmation_id=pending_confirmation_ids[0] if pending_confirmation_ids else None,
+        pending_confirmation_ids=pending_confirmation_ids,
     )
 
 
@@ -448,15 +510,36 @@ def resume_message(
         )
 
     info = confirmation.payload or {}
+    conversation = store.ensure_conversation(task_id)
+    target = session.get(MessageRow, message_id)
+    if target is None or target.conversation_id != conversation.id:
+        raise NotFoundError("消息", message_id)
     if info.get("message_id") != message_id:
         raise ConflictError("确认单与这条消息不对应", code="confirmation_message_mismatch")
 
     tool_name = str(info.get("tool") or "")
-    arguments = info.get("arguments") or {}
+    arguments = info.get("arguments")
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        raise ConflictError("确认单参数格式无效，请重新发起", code="invalid_confirmation_payload")
     if tool_name not in build_agent_tool_map():
         raise ConflictError("确认单里的工具已不存在，请重新发起", code="tool_unavailable")
 
-    # 参数只从确认单读：客户端在 resume 时无法注入别的工具或内容。
+    user_row = session.execute(
+        select(MessageRow)
+        .where(
+            MessageRow.conversation_id == conversation.id,
+            MessageRow.seq < target.seq,
+            MessageRow.role == "user",
+        )
+        .order_by(MessageRow.seq.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if user_row is None:
+        user_row = target
+
+    # 所有会失败的校验都在消费确认单之前完成，避免错误请求把确认单白白用掉。
     consumed = store.consume_confirmation(
         confirmation.id,
         marker={"consumed_at": utcnow().isoformat(), "resumed_message_id": message_id},
@@ -466,21 +549,18 @@ def resume_message(
         raise ConflictError("这张确认单已经用过了", code="confirmation_already_consumed")
     session.commit()
 
-    conversation = store.ensure_conversation(task_id)
-    rows = store.messages(conversation.id)
-    target = next((row for row in rows if row.id == message_id), None)
-    if target is None:
-        raise NotFoundError("消息", message_id)
-
-    user_row = next(
-        (row for row in rows if row.seq == target.seq - 1 and row.role == "user"), target
+    history = _history(
+        store.recent_messages(conversation.id, limit=HISTORY_LIMIT, before_seq=user_row.seq)
     )
-    history = _history([row for row in rows if row.seq < user_row.seq])
 
     # 恢复同样先提交再调模型：模型调用会写 model_calls，长事务会把它锁在 SQLite 外面。
     session.commit()
 
-    call = ToolCall(id=f"call_{confirmation.id}", name=tool_name, arguments=dict(arguments))
+    call = ToolCall(
+        id=str(info.get("tool_call_id") or f"call_{confirmation.id}"),
+        name=tool_name,
+        arguments=dict(arguments),
+    )
     before_edit_ids = _pending_edit_ids(store, task_id)
     loop = AgentLoop(gateway=request.app.state.model_gateway, tools=build_agent_tool_map())
     turn = loop.run(
@@ -500,6 +580,15 @@ def resume_message(
         tool_traces=_traces(turn),
         stopped_reason=turn.stopped_reason,
     )
+    pending_confirmation_ids = _turn_confirmation_ids(
+        request,
+        store,
+        task,
+        task_id,
+        turn,
+        reply_row,
+        str(info.get("user_message") or user_row.content),
+    )
     session.commit()
 
     return SendMessageOut(
@@ -508,6 +597,8 @@ def resume_message(
         reply=_message_out(reply_row),
         stopped_reason=turn.stopped_reason,
         pending_tool=turn.pending_tool,
+        pending_confirmation_id=pending_confirmation_ids[0] if pending_confirmation_ids else None,
+        pending_confirmation_ids=pending_confirmation_ids,
     )
 
 

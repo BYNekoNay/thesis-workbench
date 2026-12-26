@@ -15,13 +15,8 @@ export function DocumentPreview({
   busyEditId,
   applyingEdits,
   autoApply,
-  templateFile,
-  thesisFile,
-  fileKey,
-  busy,
-  onPickTemplate,
-  onPickThesis,
-  onUpload,
+  unsupportedArtifact,
+  auditWarnings,
   onDecideEdit,
   onApplyEdits,
   onApplyPending,
@@ -38,13 +33,8 @@ export function DocumentPreview({
   busyEditId: string | null;
   applyingEdits: boolean;
   autoApply: boolean;
-  templateFile: File | null;
-  thesisFile: File | null;
-  fileKey: number;
-  busy: boolean;
-  onPickTemplate: (file: File | null) => void;
-  onPickThesis: (file: File | null) => void;
-  onUpload: () => void;
+  unsupportedArtifact: Artifact | null;
+  auditWarnings: string[];
   onDecideEdit: (edit: EditProposal, decision: "accepted" | "rejected") => void;
   onApplyEdits: () => void;
   onApplyPending: () => void;
@@ -66,10 +56,22 @@ export function DocumentPreview({
             </span>
           </div>
           <span className="text-[11px] text-slate-500">
-            {thesisArtifact
-              ? `已解析 ${preview?.stats.paragraphs ?? 0} 段 · ${preview?.stats.tables ?? 0} 表 · ${preview?.stats.figures ?? 0} 图`
-              : "尚未上传论文，AI 暂时无从查证"}
+            {preview
+              ? `已解析 ${preview.stats.paragraphs ?? 0} 段 · ${preview.stats.tables ?? 0} 表 · ${preview.stats.figures ?? 0} 图`
+              : unsupportedArtifact
+                ? "PDF 不支持在线预览（仅支持文本与结构核查）"
+                : thesisArtifact
+                  ? "当前版本暂无可预览内容"
+                  : "尚未上传论文，AI 暂时无从查证"}
           </span>
+          {unsupportedArtifact?.download_path ? (
+            <a
+              href={fileUrl(unsupportedArtifact.download_path)}
+              className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+            >
+              下载原文件（{unsupportedArtifact.name}）
+            </a>
+          ) : null}
           {editedArtifact?.download_path ? (
             <a
               href={fileUrl(editedArtifact.download_path)}
@@ -79,6 +81,20 @@ export function DocumentPreview({
             </a>
           ) : null}
         </div>
+        {unsupportedArtifact ? (
+          <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
+            「{unsupportedArtifact.name}」是 PDF
+            文件：暂不支持在线预览与样式/页边距/页眉页脚等版式审计，
+            仅能进行文本与结构核查。请下载原文件人工核对版式。
+          </p>
+        ) : null}
+        {auditWarnings.length > 0 ? (
+          <ul className="mt-2 space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800">
+            {auditWarnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        ) : null}
         {editedArtifact && preview && preview.artifact_id !== editedArtifact.id ? (
           <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
             当前预览的是 {preview.filename}，不是最新副本；已应用的修改在 {editedArtifact.name}{" "}
@@ -91,7 +107,7 @@ export function DocumentPreview({
               <input
                 type="checkbox"
                 checked={autoApply}
-                disabled={busy || applyingEdits}
+                disabled={applyingEdits}
                 onChange={(event) => onToggleAutoApply(event.target.checked)}
               />
               自动应用修改（不再逐条确认）
@@ -107,7 +123,7 @@ export function DocumentPreview({
               {pendingCount > 0 ? (
                 <button
                   type="button"
-                  disabled={applyingEdits || busy}
+                  disabled={applyingEdits}
                   onClick={onApplyPending}
                   className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-40"
                 >
@@ -116,7 +132,7 @@ export function DocumentPreview({
               ) : null}
               <button
                 type="button"
-                disabled={acceptedCount === 0 || applyingEdits || busy}
+                disabled={acceptedCount === 0 || applyingEdits}
                 onClick={onApplyEdits}
                 className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
               >
@@ -130,7 +146,6 @@ export function DocumentPreview({
               <input
                 type="checkbox"
                 checked={autoApply}
-                disabled={busy}
                 onChange={(event) => onToggleAutoApply(event.target.checked)}
               />
               自动应用修改（AI 提出的修改直接写入副本）
@@ -138,36 +153,6 @@ export function DocumentPreview({
             <span className="text-slate-400">关闭后，AI 的修改会先标红，等你逐条确认。</span>
           </div>
         )}
-        <div className="mt-2 flex flex-wrap items-end gap-2">
-          <label className="text-xs text-slate-600">
-            学校模板
-            <input
-              key={`template-${fileKey}`}
-              type="file"
-              accept=".docx"
-              onChange={(event) => onPickTemplate(event.target.files?.[0] ?? null)}
-              className="mt-1 block w-36 text-xs text-slate-600"
-            />
-          </label>
-          <label className="text-xs text-slate-600">
-            论文原稿
-            <input
-              key={`thesis-${fileKey}`}
-              type="file"
-              accept=".docx,.pdf"
-              onChange={(event) => onPickThesis(event.target.files?.[0] ?? null)}
-              className="mt-1 block w-36 text-xs text-slate-600"
-            />
-          </label>
-          <button
-            type="button"
-            disabled={busy || (!templateFile && !thesisFile)}
-            onClick={onUpload}
-            className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {busy ? "上传中…" : "上传"}
-          </button>
-        </div>
       </div>
 
       <div ref={previewScrollRef} className="flex-1 overflow-y-auto px-6 py-4">
@@ -181,18 +166,19 @@ export function DocumentPreview({
             const blockEdits = block.locator
               ? openEdits.filter((edit) => edit.locator === block.locator)
               : [];
-            const pendingEdit = blockEdits.find((edit) => edit.status === "pending") ?? null;
-            const acceptedEdit = blockEdits.find((edit) => edit.status === "accepted") ?? null;
-            const appliedEdit = blockEdits.find((edit) => edit.status === "applied") ?? null;
-            const tint = appliedEdit
-              ? "bg-emerald-50 ring-1 ring-emerald-400"
-              : acceptedEdit
-                ? "bg-emerald-50/60 ring-1 ring-emerald-300"
-                : pendingEdit
-                  ? "bg-rose-50 ring-1 ring-rose-300"
-                  : block.locator && block.locator === highlightLocator
-                    ? "bg-amber-100 ring-1 ring-amber-300"
-                    : "bg-transparent";
+            const pendingEdits = blockEdits.filter((edit) => edit.status === "pending");
+            const acceptedEdits = blockEdits.filter((edit) => edit.status === "accepted");
+            const appliedEdits = blockEdits.filter((edit) => edit.status === "applied");
+            const tint =
+              appliedEdits.length > 0
+                ? "bg-emerald-50 ring-1 ring-emerald-400"
+                : acceptedEdits.length > 0
+                  ? "bg-emerald-50/60 ring-1 ring-emerald-300"
+                  : pendingEdits.length > 0
+                    ? "bg-rose-50 ring-1 ring-rose-300"
+                    : block.locator && block.locator === highlightLocator
+                      ? "bg-amber-100 ring-1 ring-amber-300"
+                      : "bg-transparent";
             return (
               <div
                 key={block.seq}
@@ -200,8 +186,11 @@ export function DocumentPreview({
                 className={`rounded px-1 transition-colors duration-700 ${tint}`}
               >
                 <PreviewBlockView block={block} taskId={taskId} artifactId={preview.artifact_id} />
-                {pendingEdit ? (
-                  <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50/70 p-2.5">
+                {pendingEdits.map((pendingEdit) => (
+                  <div
+                    key={pendingEdit.id}
+                    className="mb-3 rounded-lg border border-rose-200 bg-rose-50/70 p-2.5"
+                  >
                     <p className="text-[11px] font-medium text-rose-700">
                       {pendingEdit.operation === "delete"
                         ? "AI 建议删除这一段"
@@ -247,22 +236,47 @@ export function DocumentPreview({
                       </button>
                     </div>
                   </div>
-                ) : null}
-                {acceptedEdit ? (
-                  <p className="mb-3 ml-1 text-[11px] text-emerald-700">
+                ))}
+                {acceptedEdits.map((acceptedEdit) => (
+                  <p key={acceptedEdit.id} className="mb-3 ml-1 text-[11px] text-emerald-700">
                     已接受，点上方「应用已接受的修改」写入副本
                   </p>
-                ) : null}
-                {appliedEdit ? (
-                  <p className="mb-3 ml-1 text-[11px] text-emerald-700">已写入副本</p>
-                ) : null}
+                ))}
+                {appliedEdits.map((appliedEdit) => (
+                  <p key={appliedEdit.id} className="mb-3 ml-1 text-[11px] text-emerald-700">
+                    已写入副本
+                  </p>
+                ))}
               </div>
             );
           })
+        ) : unsupportedArtifact ? (
+          <div className="mt-20 flex flex-col items-center gap-3 text-center">
+            <p className="text-sm text-slate-600">
+              PDF 文件暂不支持在线预览，请下载原文件查看；仍可在右侧对话中做文本与结构核查。
+            </p>
+            {unsupportedArtifact.download_path ? (
+              <a
+                href={fileUrl(unsupportedArtifact.download_path)}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                下载原文件
+              </a>
+            ) : null}
+          </div>
         ) : (
-          <p className="mt-24 text-center text-sm text-slate-500">
-            上传论文后这里显示全文；右侧可以随时向 AI 提问。
-          </p>
+          <div className="mt-20 flex flex-col items-center gap-3 text-center">
+            <p className="text-sm text-slate-600">
+              上传论文后这里显示全文；右侧可以随时向 AI 提问。
+            </p>
+            <button
+              type="button"
+              onClick={() => document.getElementById("thesis-file-input")?.click()}
+              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+            >
+              选择论文文件
+            </button>
+          </div>
         )}
       </div>
     </section>

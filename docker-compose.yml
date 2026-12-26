@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: tsw
       POSTGRES_DB: tsw
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -21,7 +21,7 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -37,13 +37,17 @@ services:
       TSW_DATABASE_URL: postgresql+psycopg://tsw:tsw@postgres:5432/tsw
       TSW_REDIS_URL: redis://redis:6379/0
       TSW_MODEL_PROVIDER: mock
+      TSW_ARTIFACT_ROOT: /app/var/artifacts
+      TSW_MAX_UPLOAD_MB: ${TSW_MAX_UPLOAD_MB:-50}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - artifacts:/app/var/artifacts
     command:
       - sh
       - -c
@@ -53,6 +57,9 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_TSW_API_BASE_URL: ${NEXT_PUBLIC_TSW_API_BASE_URL:-http://127.0.0.1:8000}
+        NEXT_PUBLIC_TSW_API_TOKEN: ${NEXT_PUBLIC_TSW_API_TOKEN:-}
     environment:
       # 容器内服务名解析；浏览器不直连 API，页面由 Next 服务端渲染时读取。
       TSW_API_BASE_URL: http://api:8000
@@ -60,7 +67,8 @@ services:
       api:
         condition: service_started
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
 
 volumes:
   pgdata:
+  artifacts:

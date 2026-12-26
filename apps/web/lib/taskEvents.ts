@@ -21,6 +21,7 @@ export const TASK_EVENT_TYPES = [
   "confirmation.resolved",
   "artifact.created",
   "artifact.activated",
+  "artifact.role_updated",
   "tool.called",
   "audit.updated",
 ] as const;
@@ -53,7 +54,8 @@ export function subscribeTaskEvents(
   for (const type of TASK_EVENT_TYPES) {
     source.addEventListener(type, (event) => onEvent(event, type));
   }
-  source.onerror = () => source.close();
+  // 不在 onerror 里永久 close：断线重连由浏览器 EventSource 负责，
+  // 调用方卸载或切换任务时通过返回的 close 函数显式释放。
   return () => source.close();
 }
 

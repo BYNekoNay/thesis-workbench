@@ -10,9 +10,10 @@ const TOOL_STATUS_LABEL: Record<string, string> = {
 export function ToolTraceChips({ traces }: { traces: ToolTrace[] }) {
   return (
     <div className="mt-2 flex flex-wrap gap-1">
-      {traces.map((trace) => (
+      {traces.map((trace, index) => (
         <span
-          key={`${trace.name}-${trace.status}-${JSON.stringify(trace.arguments)}`}
+          // biome-ignore lint/suspicious/noArrayIndexKey: 工具调用可能没有稳定 id，位置作兜底
+          key={`${trace.name}-${trace.status}-${index}`}
           title={trace.detail || undefined}
           className={`rounded px-1.5 py-0.5 text-[11px] ${
             trace.status === "ok"

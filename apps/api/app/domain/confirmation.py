@@ -26,6 +26,8 @@ class ConfirmationKind(StrEnum):
     agent_external_call = "agent_external_call"
     # 修复计划：人要看过"将改动哪些地方"才允许写到副本上。
     patch_plan = "patch_plan"
+    # 批量接受/自动应用对话式修改提案。
+    edit_batch = "edit_batch"
 
 
 class ConfirmationStatus(StrEnum):

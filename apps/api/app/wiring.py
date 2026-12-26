@@ -43,7 +43,7 @@ def build_model_gateway(
     )
     return ModelGateway(
         provider,
-        allow_external=True,
+        allow_external=settings.model_allow_external,
         fallback=MockProvider(),
         recorder=recorder,
         max_attempts=settings.model_max_attempts,

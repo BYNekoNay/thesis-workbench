@@ -91,6 +91,8 @@ class AgentTurn:
     stopped_reason: str = "answered"  # answered / max_rounds / tool_budget / needs_confirmation
     pending_tool: str | None = None
     pending_arguments: dict[str, Any] = field(default_factory=dict)
+    # 同一轮模型可能一次返回多个写/外发工具调用；全部保留，逐一建确认单而不是只留第一个。
+    pending_calls: tuple[ToolCall, ...] = ()
     rounds: int = 0
     degraded: bool = False
 
@@ -258,7 +260,7 @@ class AgentLoop:
                 Message(role="assistant", content=response.text, tool_calls=response.tool_calls)
             )
 
-            for call in response.tool_calls:
+            for index, call in enumerate(response.tool_calls):
                 calls_used += 1
                 if calls_used > self.max_tool_calls:
                     return AgentTurn(
@@ -287,22 +289,39 @@ class AgentLoop:
                     continue
 
                 if spec.access != "read":
-                    # 非只读工具一律不执行：交回上层建确认单，模型无法自行放行。
-                    traces.append(
-                        ToolTrace(
-                            name=call.name,
-                            arguments=call.arguments,
-                            status="needs_confirmation",
-                            detail=f"access={spec.access}",
+                    # 非只读工具一律不执行：当前及同一批里其余的写/外发调用都保留为待确认事项。
+                    pending: list[ToolCall] = []
+                    for remaining in response.tool_calls[index:]:
+                        remaining_spec = self.tools.get(remaining.name)
+                        if remaining_spec is None:
+                            traces.append(
+                                ToolTrace(
+                                    name=remaining.name,
+                                    arguments=remaining.arguments,
+                                    status="unknown_tool",
+                                )
+                            )
+                            continue
+                        if remaining_spec.access == "read":
+                            continue
+                        pending.append(remaining)
+                        traces.append(
+                            ToolTrace(
+                                name=remaining.name,
+                                arguments=remaining.arguments,
+                                status="needs_confirmation",
+                                detail=f"access={remaining_spec.access}",
+                            )
                         )
-                    )
+                    first = pending[0]
                     return AgentTurn(
                         reply=response.text.strip()
-                        or f"这一步需要你确认后我才能继续（{call.name}）。",
+                        or f"这一步需要你确认后我才能继续（{first.name}）。",
                         tool_traces=tuple(traces),
                         stopped_reason="needs_confirmation",
-                        pending_tool=call.name,
-                        pending_arguments=call.arguments,
+                        pending_tool=first.name,
+                        pending_arguments=first.arguments,
+                        pending_calls=tuple(pending),
                         rounds=round_index,
                         degraded=degraded,
                     )

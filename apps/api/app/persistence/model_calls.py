@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.agent import ModelCallRow
@@ -56,17 +56,26 @@ class SqlModelCallRecorder:
             logger.warning("model_call.persist_failed", extra={"check": type(exc).__name__})
 
 
-def model_calls_for_task(session: Session, task_id: str) -> list[ModelCallRow]:
+def model_calls_for_task(
+    session: Session,
+    task_id: str,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[ModelCallRow]:
     statement = (
         select(ModelCallRow)
         .where(ModelCallRow.task_id == task_id)
-        .order_by(ModelCallRow.created_at)
+        .order_by(ModelCallRow.created_at, ModelCallRow.id)
+        .offset(max(0, offset))
     )
+    if limit is not None:
+        statement = statement.limit(max(0, limit))
     return list(session.execute(statement).scalars())
 
 
 def model_call_count(session: Session) -> int:
-    return len(list(session.execute(select(ModelCallRow.id)).scalars()))
+    return int(session.execute(select(func.count(ModelCallRow.id))).scalar_one())
 
 
 def call_row_to_dict(row: ModelCallRow) -> dict[str, Any]:

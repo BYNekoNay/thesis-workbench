@@ -94,7 +94,16 @@
         "header_distance_mm": {"type": ["number", "null"]},
         "footer_distance_mm": {"type": ["number", "null"]},
         "has_page_number": {"type": ["boolean", "null"]},
-        "page_number_format": {"type": ["string", "null"]}
+        "page_number_format": {"type": ["string", "null"]},
+        "page_number_start": {"type": ["integer", "null"]},
+        "different_first_page": {"type": ["boolean", "null"]},
+        "even_odd_headers": {"type": ["boolean", "null"]},
+        "first_page_header_text": {"type": ["string", "null"]},
+        "first_page_footer_text": {"type": ["string", "null"]},
+        "first_page_has_page_number": {"type": ["boolean", "null"]},
+        "even_page_header_text": {"type": ["string", "null"]},
+        "even_page_footer_text": {"type": ["string", "null"]},
+        "even_page_has_page_number": {"type": ["boolean", "null"]}
       }
     },
     "locator": {

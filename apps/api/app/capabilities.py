@@ -88,10 +88,15 @@ def _describe_target(url: str) -> str:
 
 def check_database(engine: Engine, *, timeout_s: float = 5.0) -> CheckResult:
     started = time.perf_counter()
+    dialect = engine.dialect.name
     try:
         with engine.connect() as conn:
+            timeout_ms = max(1, int(timeout_s * 1000))
+            if dialect == "sqlite":
+                conn.execute(text(f"PRAGMA busy_timeout = {timeout_ms}"))
+            elif dialect.startswith("postgresql"):
+                conn.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
             conn.execute(text("SELECT 1"))
-        dialect = engine.dialect.name
         version = "?"
         try:
             with engine.connect() as conn:

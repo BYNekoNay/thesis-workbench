@@ -24,7 +24,15 @@ from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from docx_engine.parser import _heading_level
+from docx_engine.parser import (
+    _cell_grid_span,
+    _cell_vmerge,
+    _heading_level,
+    _paragraph_figure_sources,
+    _table_row_elements,
+    _table_rows_clean,
+    _tc_text,
+)
 
 MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 # 阅读视图是给人看的，上限比审计用的 IR 宽得多，但仍要有界。
@@ -33,6 +41,16 @@ MAX_CELL_TEXT = 4000
 
 _CAPTION_FIGURE = re.compile(r"^\s*图\s*[（(]?[\d一二三四五六七八九十]")
 _CAPTION_TABLE = re.compile(r"^\s*表\s*[（(]?[\d一二三四五六七八九十]")
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewCell:
+    text: str
+    colspan: int = 1
+    rowspan: int = 1
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"text": self.text, "colspan": self.colspan, "rowspan": self.rowspan}
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +67,7 @@ class PreviewBlock:
     level: int | None = None
     style: str | None = None
     rows: tuple[tuple[str, ...], ...] = ()
+    cells: tuple[tuple[PreviewCell, ...], ...] = ()
     image_id: str | None = None
     caption: str | None = None
     locator: str | None = None
@@ -63,6 +82,8 @@ class PreviewBlock:
             payload["style"] = self.style
         if self.rows:
             payload["rows"] = [list(row) for row in self.rows]
+        if self.cells:
+            payload["cells"] = [[cell.to_dict() for cell in row] for row in self.cells]
         if self.image_id is not None:
             payload["image_id"] = self.image_id
         if self.caption is not None:
@@ -93,27 +114,42 @@ class PreviewDocument:
         }
 
 
-def _image_ids(paragraph: Paragraph, document: Any) -> list[str]:
-    """段落内每个图片的关系 id 换成包内路径（``media/image1.png``）。"""
-    image_ids: list[str] = []
-    for blip in paragraph._p.iter(qn("a:blip")):
-        embed = blip.get(qn("r:embed"))
-        if not embed:
-            continue
-        part = document.part.related_parts.get(embed)
-        if part is None:
-            continue
-        name = str(part.partname)
-        name = name[len("/word/") :] if name.startswith("/word/") else name.lstrip("/")
-        image_ids.append(name)
-    return image_ids
+def _image_ids(paragraph: Paragraph, document: Any) -> list[str | None]:
+    """段落内每张图（含无 r:embed 的 VML 占位）转成包内路径。"""
+    return _paragraph_figure_sources(paragraph, document)
 
 
 def _table_rows(table: Table) -> tuple[tuple[str, ...], ...]:
-    rows: list[tuple[str, ...]] = []
-    for row in table.rows:
-        rows.append(tuple((cell.text or "").strip()[:MAX_CELL_TEXT] for cell in row.cells))
-    return tuple(rows)
+    return tuple(tuple(row) for row in _table_rows_clean(table))
+
+
+def _table_cells(table: Table) -> tuple[tuple[PreviewCell, ...], ...]:
+    """结构化单元格（colspan/rowspan）；vMerge 续格不重复输出，由起始格覆盖。"""
+    row_elements = _table_row_elements(table)
+    parsed_rows: list[list[tuple[str, int, str | None]]] = []
+    for tr in row_elements:
+        row: list[tuple[str, int, str | None]] = []
+        for tc in tr.findall(qn("w:tc")):
+            row.append((_tc_text(tc)[:MAX_CELL_TEXT], _cell_grid_span(tc), _cell_vmerge(tc)))
+        parsed_rows.append(row)
+
+    result: list[tuple[PreviewCell, ...]] = []
+    for row_index, row in enumerate(parsed_rows):
+        out: list[PreviewCell] = []
+        for text, colspan, vmerge in row:
+            if vmerge == "continue":
+                continue
+            rowspan = 1
+            if vmerge == "restart":
+                next_index = row_index + 1
+                while next_index < len(parsed_rows) and any(
+                    item[2] == "continue" for item in parsed_rows[next_index]
+                ):
+                    rowspan += 1
+                    next_index += 1
+            out.append(PreviewCell(text=text, colspan=colspan, rowspan=rowspan))
+        result.append(tuple(out))
+    return tuple(result)
 
 
 def _attach_captions(blocks: list[PreviewBlock]) -> list[PreviewBlock]:
@@ -215,10 +251,12 @@ def build_preview(path: Path, *, filename: str | None = None) -> PreviewDocument
                 )
             paragraph_index += 1
         elif tag == "tbl":
+            parsed_table = Table(child, document)
             blocks.append(
                 PreviewBlock(
                     kind="table",
-                    rows=_table_rows(Table(child, document)),
+                    rows=_table_rows(parsed_table),
+                    cells=_table_cells(parsed_table),
                     locator=f"docx:body/tbl[{table_index}]",
                 )
             )
@@ -251,6 +289,7 @@ __all__ = [
     "MAX_BLOCKS",
     "MEDIA_TYPE",
     "PreviewBlock",
+    "PreviewCell",
     "PreviewDocument",
     "build_preview",
 ]

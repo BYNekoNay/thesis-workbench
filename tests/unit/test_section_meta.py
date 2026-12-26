@@ -140,6 +140,6 @@ def test_page_number_and_header_rules_report_only() -> None:
     assert paths.count("page.footer.number_format") == 1
     assert paths.count("page.header.text") == 1
     assert paths.count("page.sections.start_new_page") == 1
-    assert all(finding.fixable is False for finding in report.findings), (
-        "页码/页眉/分节默认只报告，不自动改"
+    assert all(finding.fixable is True for finding in report.findings), (
+        "已确认规则包中的页码/页眉/分节项应支持自动修复闭环"
     )

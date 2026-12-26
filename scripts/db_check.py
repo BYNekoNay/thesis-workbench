@@ -23,15 +23,34 @@ def main(argv: list[str]) -> int:
         return 2
 
     connection = sqlite3.connect(argv[1])
+    tables: list[str] = []
+    stamp: tuple[str] | None = None
+    meta: tuple[str] | None = None
     try:
         tables = sorted(
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         )
-        stamp = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        meta = connection.execute(
-            "SELECT value FROM app_meta WHERE key='schema_version'"
-        ).fetchone()
+        # 空库/未迁移库没有这些表；直接 SELECT 会抛 OperationalError 破坏 JSON 契约。
+        if "alembic_version" in tables:
+            stamp = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+        if "app_meta" in tables:
+            meta = connection.execute(
+                "SELECT value FROM app_meta WHERE key='schema_version'"
+            ).fetchone()
+    except sqlite3.Error as exc:
+        print(
+            json.dumps(
+                {
+                    "tables": tables,
+                    "alembic_version": stamp[0] if stamp else None,
+                    "schema_version": meta[0] if meta else None,
+                    "error": str(exc),
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 1
     finally:
         connection.close()
 

@@ -162,4 +162,9 @@ def test_rule_confirmation_flow(agent_client: TestClient) -> None:
     confirmed = agent_client.post(f"/api/v1/tasks/{task_id}/rules/confirm")
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["status"] == "confirmed"
-    assert confirmed.json()["version"] == updated.json()["version"]
+    assert confirmed.json()["version"] == updated.json()["version"] + 1
+    versions = agent_client.get(f"/api/v1/rule-packs/{updated.json()['pack_id']}/versions").json()
+    assert any(
+        item["version"] == updated.json()["version"] and item["status"] == "draft"
+        for item in versions["versions"]
+    )
