@@ -374,8 +374,10 @@ def _extract_indent_pt(clause: str, *, kind: str) -> float | None:
 
 
 def _extract_space_pt(clause: str, *, which: str) -> float | None:
+    # 仅在显式同时出现「段前…段后…」时才复用同一个值；
+    # 像「段前12磅，段后6磅」这类分别给出的写法必须分别解析，避免段后被误读为段前值。
     both = re.search(
-        r"段前(?:段后|、段后|和段后|与段后)?(?:各|均|都|为)?\s*(\d+(?:\.\d+)?)\s*(?:磅|pt)",
+        r"段前\s*(?:[、,，]?\s*)?(?:和|与|及)?\s*段后(?:各|均|都|为)?\s*(\d+(?:\.\d+)?)\s*(?:磅|pt)",
         clause,
     )
     if both is not None and which in {"before", "after"}:

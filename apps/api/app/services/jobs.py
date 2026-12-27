@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -63,6 +64,10 @@ TERMINAL_STATUSES = {
     JobStatus.failed.value,
     JobStatus.cancelled.value,
 }
+
+# LibreOffice 渲染类重作业：走独立执行池 + 独立并发信号量（默认 1），
+# 不占用 audit/apply 的主线程池，也不会并发跑多个 soffice 互相拖垮。
+RENDER_JOB_KINDS = frozenset({JobKind.changeset_render.value})
 
 
 class JobAwaitingReview(Exception):
@@ -324,8 +329,14 @@ class JobRunner:
 
     name: str = "abstract"
 
-    def submit(self, job_id: str, deps: JobDeps) -> None:  # pragma: no cover - 接口
+    def submit(
+        self, job_id: str, deps: JobDeps, *, kind: str | None = None
+    ) -> None:  # pragma: no cover - 接口
         raise NotImplementedError
+
+    def render_slot(self) -> AbstractContextManager[None]:
+        """渲染类重作业的并发名额；默认不限制，LocalThreadJobRunner 用独立信号量。"""
+        return nullcontext()
 
     def shutdown(self) -> None:  # pragma: no cover - 接口
         raise NotImplementedError
@@ -386,7 +397,9 @@ def _finalize(
         session.commit()
 
 
-def _run_job(job_id: str, deps: JobDeps) -> None:
+def _run_job(
+    job_id: str, deps: JobDeps, render_slots: threading.BoundedSemaphore | None = None
+) -> None:
     """线程池工作函数：推进一个作业从 queued 到终态。"""
     with deps.session_factory() as session:
         row = session.get(BackgroundJobRow, job_id)
@@ -420,7 +433,12 @@ def _run_job(job_id: str, deps: JobDeps) -> None:
         )
         return
     try:
-        result = executor(ctx, deps, task_id, payload)
+        if render_slots is not None and kind in RENDER_JOB_KINDS:
+            with render_slots:
+                ctx.check_cancelled()
+                result = executor(ctx, deps, task_id, payload)
+        else:
+            result = executor(ctx, deps, task_id, payload)
     except JobAwaitingReview as exc:
         _finalize(
             deps,
@@ -484,27 +502,58 @@ def _emit_cancelled(deps: JobDeps, job_id: str, task_id: str, kind: str) -> None
 
 
 class LocalThreadJobRunner(JobRunner):
-    """零依赖默认执行器：进程内线程池 + SQLite/PostgreSQL 持久化状态。"""
+    """零依赖默认执行器：进程内线程池 + SQLite/PostgreSQL 持久化状态。
+
+    ``audit`` / ``apply`` 等轻量作业跑主线程池（``max_workers``）；LibreOffice 渲染类
+    重作业（``RENDER_JOB_KINDS``）跑独立渲染线程池，并受独立信号量
+    ``render_max_concurrency``（默认 1）约束。同步视觉对比接口通过 ``render_slot()``
+    共用同一信号量，防止同步渲染绕过并发上限。
+    """
 
     name = "local-thread"
 
-    def __init__(self, max_workers: int = 4) -> None:
+    def __init__(self, max_workers: int = 4, *, render_max_concurrency: int = 1) -> None:
         self._executor = ThreadPoolExecutor(
             max_workers=max(1, max_workers), thread_name_prefix="tsw-job"
         )
+        self.render_max_concurrency = max(1, render_max_concurrency)
+        self._render_executor = ThreadPoolExecutor(
+            max_workers=self.render_max_concurrency, thread_name_prefix="tsw-render"
+        )
+        self._render_slots = threading.BoundedSemaphore(self.render_max_concurrency)
         self._lock = threading.Lock()
         self._closed = False
 
-    def submit(self, job_id: str, deps: JobDeps) -> None:
+    @contextmanager
+    def _render_slot_cm(self) -> Iterator[None]:
+        with self._render_slots:
+            yield
+
+    def render_slot(self) -> AbstractContextManager[None]:
+        return self._render_slot_cm()
+
+    def _kind_of(self, job_id: str, deps: JobDeps, kind: str | None) -> str:
+        if kind is not None:
+            return kind
+        with deps.session_factory() as session:
+            row = session.get(BackgroundJobRow, job_id)
+            return row.kind if row is not None else ""
+
+    def submit(self, job_id: str, deps: JobDeps, *, kind: str | None = None) -> None:
+        resolved_kind = self._kind_of(job_id, deps, kind)
         with self._lock:
             if self._closed:
                 raise RuntimeError("作业执行器已关闭")
-            self._executor.submit(_run_job, job_id, deps)
+            if resolved_kind in RENDER_JOB_KINDS:
+                self._render_executor.submit(_run_job, job_id, deps, self._render_slots)
+            else:
+                self._executor.submit(_run_job, job_id, deps, None)
 
     def shutdown(self) -> None:
         with self._lock:
             self._closed = True
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._render_executor.shutdown(wait=False, cancel_futures=True)
 
 
 def build_job_runner(settings: Settings) -> JobRunner:
@@ -514,7 +563,10 @@ def build_job_runner(settings: Settings) -> JobRunner:
     未来接入 Redis 队列时在此返回对应实现，调用方与路由无需改动。当前即便配置了
     Redis，也仍使用进程内执行器（扩展尚未落地），并在 probe 中如实标注。
     """
-    return LocalThreadJobRunner(max_workers=settings.job_max_workers)
+    return LocalThreadJobRunner(
+        max_workers=settings.job_max_workers,
+        render_max_concurrency=settings.max_render_concurrency,
+    )
 
 
 # ---------------------------------------------------------------- 作业 CRUD（请求事务内）
@@ -593,6 +645,7 @@ class JobService:
 
 __all__ = [
     "EXECUTORS",
+    "RENDER_JOB_KINDS",
     "TERMINAL_STATUSES",
     "JobAwaitingReview",
     "JobCancelled",

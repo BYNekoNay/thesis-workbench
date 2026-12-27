@@ -42,7 +42,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke.ps1
 - 装了 PowerShell 7 可把 `powershell -NoProfile -ExecutionPolicy Bypass` 换成 `pwsh`；
   装了 `make` 也可用 `make bootstrap` / `make dev` / `make test` / `make smoke`。
 - 未安装 LibreOffice 时，`GET /api/v1/health` 会返回 `capabilities.render_pdf = false`，页面会直接提示
-  使用 DOCX 预览与 Word 修订对比稿（`documents/redline-diff.docx`），不会等到导出时才报 409。
+  使用 DOCX 预览与 Word 修订对比稿（`documents/redline-diff.docx`），不会等到导出时才报 409；
+  需要 PDF 渲染与页级视觉对比时，使用下方「路径 B+」的 `docker-compose.full.yml` 全功能一键部署。
 
 ### 路径 B：Docker 鉴权部署（Postgres + Redis + API + Web）
 
@@ -74,6 +75,62 @@ docker compose down
   `TSW_API_BASE_URL=http://api:8000`。可用环境变量 `TSW_MAX_UPLOAD_MB` 覆盖上传上限（默认 50）。
 - 容器镜像不含 LibreOffice，健康检查会如实返回 `libreoffice: unavailable`，并启用 DOCX + 修订对比稿交付。
 - 未配置 `TSW_API_TOKEN` 时 API 仍可启动且 `/api/v1/health` 正常，但受保护接口会统一返回 401。
+
+### 路径 B+：全功能一键部署（内置 LibreOffice + 中文字体，解锁 PDF 渲染与页级视觉对比）
+
+`docker-compose.full.yml` 在轻量编排基础上叠加 `INSTALL_LIBREOFFICE=true` 构建参数：镜像构建层固化安装
+`libreoffice-writer`、`fonts-noto-cjk`、`fonts-liberation` 并刷新 `fc-cache`（不依赖运行时下载），
+`/api/v1/health` 返回 `capabilities.render_pdf = true`，可直接使用 PDF 渲染与页级视觉对比。
+
+```powershell
+$env:TSW_API_TOKEN = "replace-with-a-long-random-token"
+$env:NEXT_PUBLIC_TSW_API_TOKEN = $env:TSW_API_TOKEN
+
+# 构建并后台启动全功能镜像（独立项目名 thesis-workbench-full 与独立数据卷）
+docker compose -f docker-compose.full.yml up -d --build
+
+# 验证是否解锁渲染能力：health 中 capabilities.render_pdf 应为 true
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
+
+# 停止（保留数据卷）；加 -v 才会清空数据
+docker compose -f docker-compose.full.yml down
+```
+
+- 原 `docker-compose.yml` 与 `apps/api/Dockerfile` 的默认轻量行为保持不变（`INSTALL_LIBREOFFICE=false` 零回归）。
+- `TSW_MAX_RENDER_CONCURRENCY` 控制 LibreOffice 渲染类重作业的独立并发上限（默认 1），避免挤占 `audit` / `apply` 线程。
+
+## 异步作业与 PDF 页级视觉对比（v1.1.0）
+
+### 持久化异步作业与实时进度
+
+- 默认零 Redis 开箱即用：API 进程内 `LocalThreadJobRunner` 线程池执行 + `background_jobs` 表持久化作业状态，
+  进度与终态同步写入 `events` 表（`job.progress` / `job.completed` / `job.failed` / `job.cancelled`）；
+  配置 `TSW_REDIS_URL` 时为可插拔扩展点（`workers/main.py probe` 如实报告 `local-thread` 与 Redis 状态）。
+- 接口：`POST /api/v1/tasks/{task_id}/jobs`（`202 Accepted`，`kind` 支持 `audit` / `changeset_apply` /
+  `changeset_render` / `suggestions_generate` / `export_build`）、`GET /api/v1/tasks/{task_id}/jobs`、
+  `GET /api/v1/jobs/{job_id}`、`POST /api/v1/jobs/{job_id}/cancel`。既有同步端点 100% 向后兼容保留。
+- 终态语义：`succeeded` 表示已自动完成；非 `local/test` 环境触发 `changeset_review_required` 时进入
+  `awaiting_review` 等待人工审批，前端进度条提供一键跳转审批。
+- 前端通过 `apps/web/hooks/useTaskProgress.ts` 订阅/轮询作业进度，`JobProgressBar.tsx` 展示阶段文案、百分比与取消按钮。
+
+### LLM 预算熔断与提示词注入隔离
+
+- 默认单任务预算：`default_max_llm_calls = 30`、`default_max_llm_tokens = 120000`（任务可用 `max_llm_calls` /
+  `max_llm_tokens` 覆盖）；超限时拒绝外发并返回 `409 llm_budget_exceeded`，`details` 含
+  `used_calls` / `max_calls` / `used_tokens` / `max_tokens`，前端引导条直接展示已用/上限。
+- 论文正文进入模型上下文前统一经 `packages/model_gateway/prompt_guard.py` 的
+  `<THESIS_DATA_BEGIN>` / `<THESIS_DATA_END>` 数据边界包裹并转义同名标签，防止论文内容劫持系统指令。
+
+### PDF 页级视觉对比
+
+- `POST /api/v1/changesets/{changeset_id}/visual-diff`：对已应用 ChangeSet 的基线稿与修复稿逐页渲染对比，
+  返回每页 `status`（`unchanged` / `modified` / `added` / `removed`）、`diff_ratio`（0–1）、
+  `page_delta`、`changed_pages` 及经短期签名票据访问的基线页 / 修复页 / 差异高亮页图片 URL；
+  环境无 LibreOffice 时返回 `409 render_unavailable`。
+- 前端「对比导出」步骤内置「页级视觉对比」面板：`render_pdf = true` 时一键生成并双栏对照（基线页 / 修复页 /
+  差异高亮页），支持页码跳转与「仅看变化页」筛选；`render_pdf = false` 时优雅降级，提示用
+  `docker-compose.full.yml` 解锁，当前继续使用 DOCX 块级预览与 `redline-diff.docx` 修订对比稿。
+- 相关配置：`TSW_MAX_RENDER_CONCURRENCY`（默认 1，渲染并发隔离）、`TSW_LIBREOFFICE_PATH`（可选，指定 soffice 路径）。
 
 ## 批量处理论文库
 
@@ -786,8 +843,10 @@ docker compose up --build -d
 - API 容器固定 `TSW_APP_ENV=prod`，通过 `TSW_API_TOKEN` 校验 Bearer Token；Web 构建注入
   `NEXT_PUBLIC_TSW_API_BASE_URL`（默认 `http://127.0.0.1:8000`）与 `NEXT_PUBLIC_TSW_API_TOKEN`，
   修改 Token 后需重新构建 Web。未配置令牌时受保护接口统一返回 401。
-- 本机没有可用的 Docker 守护进程，上述配置仅通过配置/静态测试校验，**未实际起过容器**；容器镜像不含 LibreOffice，
+- 本机没有可用的 Docker 守护进程，上述配置仅通过配置/静态测试校验，**未实际起过容器**；默认轻量镜像不含 LibreOffice，
   因此容器里的健康报告同样是 `libreoffice: unavailable`，并自动启用 DOCX 预览与 Word 修订对比稿交付。
+  如需容器内解锁 PDF 渲染与页级视觉对比，改用全功能一键部署 `docker compose -f docker-compose.full.yml up -d --build`
+  （`ARG INSTALL_LIBREOFFICE=true`，构建层固化安装 `libreoffice-writer` + `fonts-noto-cjk` + `fonts-liberation` 并刷新 `fc-cache`）。
   在没有 Docker 的机器上，`.ps1` 脚本 + SQLite + mock provider 是完全离线可用的路径。
 
 ## 已知限制

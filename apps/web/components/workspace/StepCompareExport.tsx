@@ -5,6 +5,7 @@ import { Pill } from "@/components/common/Pill";
 import { RedlineSummary } from "@/components/common/RedlineSummary";
 import { DocumentPreview } from "@/components/preview/DocumentPreview";
 import { TaskSidebar } from "@/components/task/TaskSidebar";
+import { VisualDiffPanel } from "@/components/workspace/VisualDiffPanel";
 import type { AuditController } from "@/hooks/useAudit";
 import type { ExportController } from "@/hooks/useExport";
 import type { LocatorHighlightController } from "@/hooks/useLocatorHighlight";
@@ -307,6 +308,13 @@ export function StepCompareExport({
               ) : null}
             </div>
           </div>
+
+          <VisualDiffPanel
+            key={changeset?.status === "applied" ? `vd-${changeset.id}` : "vd-none"}
+            changesetId={changeset?.status === "applied" ? changeset.id : null}
+            renderAvailable={renderPdfAvailable}
+            busy={busy}
+          />
         </section>
 
         <div className="min-h-[360px] lg:max-h-[calc(100vh-16rem)]">

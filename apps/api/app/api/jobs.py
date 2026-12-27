@@ -68,7 +68,7 @@ def create_job(task_id: str, payload: CreateJobIn, request: Request, session: Se
     row = service.create(task_id, payload.kind, payload.payload)
     session.commit()
     # 先持久化 queued 再投递执行器，保证工作线程能读到作业。
-    request.app.state.job_runner.submit(row.id, _deps(request))
+    request.app.state.job_runner.submit(row.id, _deps(request), kind=row.kind)
     session.refresh(row)
     return _out(row)
 

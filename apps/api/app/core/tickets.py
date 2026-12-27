@@ -20,16 +20,19 @@ from pydantic import BaseModel
 
 EVENTS_TICKET_TTL_SECONDS = 300
 DOWNLOAD_TICKET_TTL_SECONDS = 60
+VISUAL_DIFF_TICKET_TTL_SECONDS = 120
 
 _SCOPE_TTL = {
     "task_events": EVENTS_TICKET_TTL_SECONDS,
     "artifact_download": DOWNLOAD_TICKET_TTL_SECONDS,
     "artifact_image": DOWNLOAD_TICKET_TTL_SECONDS,
+    "visual_diff_image": VISUAL_DIFF_TICKET_TTL_SECONDS,
 }
 
 _TASK_EVENTS_RE = re.compile(r"^/api/v1/tasks/([^/]+)/events$")
 _ARTIFACT_DOWNLOAD_RE = re.compile(r"^/api/v1/artifacts/([^/]+)/download$")
 _ARTIFACT_IMAGE_RE = re.compile(r"^/api/v1/tasks/([^/]+)/artifacts/([^/]+)/images/.+$")
+_VISUAL_DIFF_IMAGE_RE = re.compile(r"^/api/v1/changesets/([^/]+)/visual-diff/images/([^/]+)$")
 
 
 class TicketOut(BaseModel):
@@ -181,6 +184,18 @@ def authorize_ticket(secret: str, path: str, ticket: str, *, now: int | None = N
                 now=now,
                 task_id=match.group(1),
                 artifact_id=match.group(2),
+            )
+            is not None
+        )
+    match = _VISUAL_DIFF_IMAGE_RE.match(path)
+    if match:
+        return (
+            verify_ticket(
+                secret,
+                ticket,
+                scope="visual_diff_image",
+                now=now,
+                changeset_id=match.group(1),
             )
             is not None
         )

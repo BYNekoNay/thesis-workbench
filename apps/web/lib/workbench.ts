@@ -43,6 +43,7 @@ import type {
   Task,
   TaskDetail,
   TimelineEvent,
+  VisualDiffOut,
 } from "./types";
 
 export type {
@@ -103,6 +104,7 @@ export type {
   TaskDetail,
   TimelineEvent,
   ToolTrace,
+  VisualDiffOut,
 } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_TSW_API_BASE_URL ?? "http://127.0.0.1:8000";
@@ -565,4 +567,14 @@ export const workbench = {
     request<ChangeSetRenderResult>(`/api/v1/changesets/${changesetId}/render`, {
       method: "POST",
     }),
+
+  /** M4-C：生成基线稿与修复稿的 PDF 页级视觉对比（需后端 LibreOffice）。 */
+  visualDiff: (changesetId: string) =>
+    request<VisualDiffOut>(`/api/v1/changesets/${changesetId}/visual-diff`, {
+      method: "POST",
+    }),
+
+  /** M4-C：视觉对比图片地址；prod 环境需附带后端签发的短期票据。 */
+  visualDiffImageUrl: (path: string, ticket?: string) =>
+    `${API_BASE}${path}${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ""}`,
 };

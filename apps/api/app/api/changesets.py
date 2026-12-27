@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.layout_fix import latest_base_artifact
@@ -15,10 +18,13 @@ from app.api.tasks import (
     UtcDateTime,
     artifact_out,
 )
+from app.core.errors import ApiError
+from app.core.tickets import issue_for_settings
 from app.domain.errors import ConflictError, NotFoundError
 from app.models.agent import ArtifactRow, ChangeSetRow
 from app.persistence.store import TaskStore
 from app.services.changesets import ChangeSetService
+from app.services.visual_diff import VisualDiffService
 
 router = APIRouter(prefix="/api/v1", tags=["changesets"])
 
@@ -139,6 +145,35 @@ class ChangeSetRenderOut(BaseModel):
     changeset_id: str
     artifact: ArtifactOut
     page_count: int
+
+
+VisualDiffStatus = Literal["unchanged", "modified", "added", "removed"]
+
+
+class PageDiffOut(BaseModel):
+    """单页视觉对比结果；图片地址需配合 VisualDiffOut.ticket 访问。"""
+
+    page: int
+    base_page: int | None = None
+    revised_page: int | None = None
+    status: VisualDiffStatus
+    diff_ratio: float
+    base_image_url: str | None = None
+    revised_image_url: str | None = None
+    highlight_image_url: str | None = None
+
+
+class VisualDiffOut(BaseModel):
+    changeset_id: str
+    base_artifact_id: str
+    revised_artifact_id: str
+    base_pages: int
+    revised_pages: int
+    page_delta: int
+    changed_pages: int
+    pages: list[PageDiffOut]
+    ticket: str = ""
+    ticket_expires_in: int = 0
 
 
 def _service(request: Request, session: Any) -> ChangeSetService:
@@ -389,6 +424,109 @@ def render_changeset(
         changeset_id=changeset_id,
         artifact=artifact_out(artifact),
         page_count=page_count,
+    )
+
+
+def _visual_service(request: Request, session: Any) -> VisualDiffService:
+    return VisualDiffService(
+        session,
+        storage=request.app.state.artifact_store,
+        settings=request.app.state.settings,
+    )
+
+
+def _visual_image_url(changeset_id: str, image_id: str | None) -> str | None:
+    if not image_id:
+        return None
+    return f"/api/v1/changesets/{changeset_id}/visual-diff/images/{image_id}"
+
+
+def _issue_visual_ticket(request: Request, changeset_id: str) -> tuple[str, int]:
+    try:
+        return issue_for_settings(
+            request.app.state.settings, scope="visual_diff_image", changeset_id=changeset_id
+        )
+    except ApiError as exc:
+        # local/test 未配置 API Token：保持单机零配置可访问，不签发弱票据。
+        if exc.code == "ticket_unavailable":
+            return "", 0
+        raise
+
+
+@router.post(
+    "/changesets/{changeset_id}/visual-diff",
+    response_model=VisualDiffOut,
+    summary="生成基线稿与修复稿的 PDF 页级视觉对比（需 LibreOffice；图片走短期票据）",
+)
+def visual_diff_changeset(
+    changeset_id: str,
+    request: Request,
+    session: SessionDep,
+) -> VisualDiffOut:
+    service = _visual_service(request, session)
+    runner = getattr(request.app.state, "job_runner", None)
+    slot_factory = getattr(runner, "render_slot", None)
+    slot: AbstractContextManager[None] = (
+        cast(Callable[[], AbstractContextManager[None]], slot_factory)()
+        if callable(slot_factory)
+        else nullcontext()
+    )
+    # 与异步渲染作业共用同一渲染并发信号量（默认 1），避免同步渲染绕过上限。
+    with slot:
+        result = service.generate(changeset_id)
+    session.commit()
+    report = result.report
+    pages = [
+        PageDiffOut(
+            page=item.page,
+            base_page=item.base_page,
+            revised_page=item.revised_page,
+            status=item.status,
+            diff_ratio=item.diff_ratio,
+            base_image_url=_visual_image_url(
+                changeset_id, result.image_ids.get((item.page, "base"))
+            ),
+            revised_image_url=_visual_image_url(
+                changeset_id, result.image_ids.get((item.page, "revised"))
+            ),
+            highlight_image_url=_visual_image_url(
+                changeset_id, result.image_ids.get((item.page, "highlight"))
+            ),
+        )
+        for item in report.pages
+    ]
+    ticket, expires_in = _issue_visual_ticket(request, changeset_id)
+    return VisualDiffOut(
+        changeset_id=changeset_id,
+        base_artifact_id=result.base_artifact_id,
+        revised_artifact_id=result.revised_artifact_id,
+        base_pages=report.base_pages,
+        revised_pages=report.revised_pages,
+        page_delta=report.page_delta,
+        changed_pages=report.changed_pages,
+        pages=pages,
+        ticket=ticket,
+        ticket_expires_in=expires_in,
+    )
+
+
+@router.get(
+    "/changesets/{changeset_id}/visual-diff/images/{image_id}",
+    summary="取视觉对比图片（短期签名票据或 Bearer 访问）",
+    responses={200: {"content": {"image/png": {}}, "description": "PNG 图片"}},
+)
+def visual_diff_image(
+    changeset_id: str,
+    image_id: str,
+    request: Request,
+    session: SessionDep,
+) -> Response:
+    service = _visual_service(request, session)
+    path = service.image_file(changeset_id, image_id)
+    return Response(
+        content=path.read_bytes(),
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
     )
 
 

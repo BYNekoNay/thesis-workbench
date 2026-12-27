@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     default_max_llm_tokens: int = Field(default=120000, ge=1)
     # 进程内异步作业线程池大小（零 Redis 默认执行器）；配置 TSW_REDIS_URL 时可插拔扩展。
     job_max_workers: int = Field(default=4, ge=1, le=32)
+    # LibreOffice 渲染类重作业的独立并发上限（M4-C）：默认 1，避免挤占 audit/apply 线程。
+    max_render_concurrency: int = Field(default=1, ge=1, le=4)
     log_level: LogLevel = "info"
     short_timeout_s: float = Field(default=2.0, gt=0, le=30)
     # 文件型 Artifact：原稿只读存放在这里，默认在仓库 var/ 下，不进 git。

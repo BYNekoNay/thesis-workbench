@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 import time
@@ -39,6 +40,8 @@ MAGIC_PREFIXES: dict[str, bytes] = {
 }
 BUNDLE_MIME = "application/zip"
 BUNDLE_MAGIC = b"PK\x03\x04"
+PNG_MIME = "image/png"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 class UploadRejected(Exception):
@@ -206,6 +209,23 @@ class LocalArtifactStore:
             suffix=".zip",
             media_type=BUNDLE_MIME,
             magic=BUNDLE_MAGIC,
+        )
+
+    def save_image(self, task_id: str, filename: str, data: bytes, *, max_bytes: int) -> StoredFile:
+        """保存内部生成的 PNG（视觉对比缩略图/高亮图）；上传接口仍只接受 DOCX/PDF。"""
+        clean_name = safe_filename(filename)
+        if not clean_name.lower().endswith(".png"):
+            raise UnsupportedFileType(
+                "内部图片只支持 .png", details={"filename": clean_name, "allowed": [".png"]}
+            )
+        return self._save(
+            task_id,
+            clean_name,
+            io.BytesIO(data),
+            max_bytes=max_bytes,
+            suffix=".png",
+            media_type=PNG_MIME,
+            magic=PNG_MAGIC,
         )
 
     def _save(

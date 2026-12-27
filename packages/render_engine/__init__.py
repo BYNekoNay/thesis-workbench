@@ -14,6 +14,14 @@ from pathlib import Path
 
 import pymupdf
 
+from render_engine.visual_diff import (
+    PageDiffItem,
+    VisualDiffError,
+    VisualDiffReport,
+    compare_pdfs,
+    render_page_png,
+)
+
 CANDIDATES: tuple[Path, ...] = (
     Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
     Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
@@ -118,10 +126,15 @@ def render_docx(source: Path, out_dir: Path, *, soffice: Path | None = None) -> 
 
 
 __all__ = [
+    "PageDiffItem",
     "RenderResult",
     "RenderUnavailable",
+    "VisualDiffError",
+    "VisualDiffReport",
+    "compare_pdfs",
     "convert_to_pdf",
     "find_soffice",
     "pdf_to_pngs",
     "render_docx",
+    "render_page_png",
 ]

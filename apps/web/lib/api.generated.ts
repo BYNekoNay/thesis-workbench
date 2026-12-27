@@ -435,6 +435,17 @@ export type ModelInfoOut = {
   provider: string;
 };
 
+export type PageDiffOut = {
+  base_image_url?: string | null;
+  base_page?: number | null;
+  diff_ratio: number;
+  highlight_image_url?: string | null;
+  page: number;
+  revised_image_url?: string | null;
+  revised_page?: number | null;
+  status: "added" | "modified" | "removed" | "unchanged";
+};
+
 export type PatchChangeSetItemsIn = {
   decisions?: Array<ChangeSetItemDecisionIn>;
   selected_item_ids?: Array<string> | null;
@@ -724,4 +735,17 @@ export type ValidationError = {
   loc: Array<string | number>;
   msg: string;
   type: string;
+};
+
+export type VisualDiffOut = {
+  base_artifact_id: string;
+  base_pages: number;
+  changed_pages: number;
+  changeset_id: string;
+  page_delta: number;
+  pages: Array<PageDiffOut>;
+  revised_artifact_id: string;
+  revised_pages: number;
+  ticket?: string;
+  ticket_expires_in?: number;
 };

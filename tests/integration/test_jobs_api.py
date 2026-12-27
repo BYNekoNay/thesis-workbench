@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -209,3 +210,75 @@ def test_prod_changeset_apply_job_awaits_review(settings_factory: Any, tmp_path:
             assert confirmation.status == "pending"
             assert confirmation.payload is not None
             assert confirmation.payload["changeset_id"] == changeset_id
+
+
+def test_render_jobs_use_isolated_concurrency_slot(
+    agent_client: TestClient, monkeypatch: Any
+) -> None:
+    """M4-C：渲染类重作业跑独立线程池 + 独立信号量（默认 1），不挤占 audit 主线程池。"""
+    from app.services import jobs as jobs_module
+
+    task_id = _create_task(agent_client)
+    runner = _state(agent_client).job_runner
+    assert runner.render_max_concurrency == 1
+    assert runner._render_executor._max_workers == 1
+
+    lock = threading.Lock()
+    state = {"active": 0, "max_active": 0}
+    started = threading.Event()
+    gate = threading.Event()
+
+    def fake_render(ctx: Any, deps: Any, task: str, payload: dict) -> dict:
+        with lock:
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+        try:
+            started.set()
+            # 阻塞直到测试确认 audit 已完成且同步渲染名额被挡住。
+            assert gate.wait(timeout=5.0), "测试闸门未被放行"
+            ctx.report(80, "rendering", "fake render done")
+            return {"ok": True, "changeset_id": payload.get("changeset_id")}
+        finally:
+            with lock:
+                state["active"] -= 1
+
+    def fake_audit(ctx: Any, deps: Any, task: str, payload: dict) -> dict:
+        return {"ok": True}
+
+    monkeypatch.setitem(jobs_module.EXECUTORS, "changeset_render", fake_render)
+    monkeypatch.setitem(jobs_module.EXECUTORS, "audit", fake_audit)
+
+    first = _submit(agent_client, task_id, "changeset_render", {"changeset_id": "cs-first"}, None)
+    second = _submit(agent_client, task_id, "changeset_render", {"changeset_id": "cs-second"}, None)
+    assert started.wait(timeout=5.0), "首个渲染作业未启动"
+    # 两个渲染作业排队：渲染池并发为 1，第二个尚未进入执行器。
+    assert state["active"] == 1
+
+    # 渲染作业被闸门卡住期间，audit 作业仍能在主线程池立即完成。
+    audit = _submit(agent_client, task_id, "audit", {}, None)
+    audit_final = _wait_job(agent_client, audit["id"], timeout=5.0)
+    assert audit_final["status"] == "succeeded", audit_final
+    assert state["active"] == 1
+
+    # 同步视觉对比走同一渲染信号量：渲染作业占着名额时需等待。
+    slot_acquired = threading.Event()
+
+    def acquire_slot() -> None:
+        with runner.render_slot():
+            slot_acquired.set()
+
+    worker = threading.Thread(target=acquire_slot, daemon=True)
+    worker.start()
+    try:
+        time.sleep(0.05)
+        assert not slot_acquired.is_set(), "同步渲染不应绕过渲染并发信号量"
+    finally:
+        gate.set()
+        worker.join(timeout=5.0)
+    assert slot_acquired.is_set()
+
+    first_final = _wait_job(agent_client, first["id"], timeout=5.0)
+    second_final = _wait_job(agent_client, second["id"], timeout=5.0)
+    assert first_final["status"] == "succeeded", first_final
+    assert second_final["status"] == "succeeded", second_final
+    assert state["max_active"] == 1

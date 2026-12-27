@@ -48,6 +48,8 @@ NEW_OPERATIONS = [
     ("post", "/api/v1/changesets/{changeset_id}/apply"),
     ("post", "/api/v1/changesets/{changeset_id}/verify"),
     ("post", "/api/v1/changesets/{changeset_id}/render"),
+    ("post", "/api/v1/changesets/{changeset_id}/visual-diff"),
+    ("get", "/api/v1/changesets/{changeset_id}/visual-diff/images/{image_id}"),
 ]
 
 

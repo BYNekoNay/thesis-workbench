@@ -2543,6 +2543,91 @@
         "title": "ModelInfoOut",
         "type": "object"
       },
+      "PageDiffOut": {
+        "description": "单页视觉对比结果；图片地址需配合 VisualDiffOut.ticket 访问。",
+        "properties": {
+          "base_image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Image Url"
+          },
+          "base_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Page"
+          },
+          "diff_ratio": {
+            "title": "Diff Ratio",
+            "type": "number"
+          },
+          "highlight_image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Highlight Image Url"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "revised_image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revised Image Url"
+          },
+          "revised_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revised Page"
+          },
+          "status": {
+            "enum": [
+              "unchanged",
+              "modified",
+              "added",
+              "removed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page",
+          "status",
+          "diff_ratio"
+        ],
+        "title": "PageDiffOut",
+        "type": "object"
+      },
       "PatchChangeSetItemsIn": {
         "properties": {
           "decisions": {
@@ -4091,6 +4176,67 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "VisualDiffOut": {
+        "properties": {
+          "base_artifact_id": {
+            "title": "Base Artifact Id",
+            "type": "string"
+          },
+          "base_pages": {
+            "title": "Base Pages",
+            "type": "integer"
+          },
+          "changed_pages": {
+            "title": "Changed Pages",
+            "type": "integer"
+          },
+          "changeset_id": {
+            "title": "Changeset Id",
+            "type": "string"
+          },
+          "page_delta": {
+            "title": "Page Delta",
+            "type": "integer"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/PageDiffOut"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "revised_artifact_id": {
+            "title": "Revised Artifact Id",
+            "type": "string"
+          },
+          "revised_pages": {
+            "title": "Revised Pages",
+            "type": "integer"
+          },
+          "ticket": {
+            "default": "",
+            "title": "Ticket",
+            "type": "string"
+          },
+          "ticket_expires_in": {
+            "default": 0,
+            "title": "Ticket Expires In",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changeset_id",
+          "base_artifact_id",
+          "revised_artifact_id",
+          "base_pages",
+          "revised_pages",
+          "page_delta",
+          "changed_pages",
+          "pages"
+        ],
+        "title": "VisualDiffOut",
+        "type": "object"
       }
     }
   },
@@ -4435,6 +4581,98 @@
           }
         },
         "summary": "重新解析派生稿并复核已解决/残余问题",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/v1/changesets/{changeset_id}/visual-diff": {
+      "post": {
+        "operationId": "visual_diff_changeset_api_v1_changesets__changeset_id__visual_diff_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VisualDiffOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "生成基线稿与修复稿的 PDF 页级视觉对比（需 LibreOffice；图片走短期票据）",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/v1/changesets/{changeset_id}/visual-diff/images/{image_id}": {
+      "get": {
+        "operationId": "visual_diff_image_api_v1_changesets__changeset_id__visual_diff_images__image_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "image_id",
+            "required": true,
+            "schema": {
+              "title": "Image Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "image/png": {}
+            },
+            "description": "PNG 图片"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "取视觉对比图片（短期签名票据或 Bearer 访问）",
         "tags": [
           "changesets"
         ]
