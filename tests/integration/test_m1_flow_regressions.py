@@ -178,7 +178,7 @@ def test_edit_batch_confirmation_unblocks_auto_apply_in_prod(settings_factory) -
             headers=headers,
         )
         assert blocked.status_code == 409, blocked.text
-        assert blocked.json()["error"]["code"] == "edit_batch_approval_required"
+        assert blocked.json()["error"]["code"] == "changeset_review_required"
         detail = client.get(f"/api/v1/tasks/{task_id}", headers=headers).json()
         assert detail["task"]["auto_apply_edits"] is False, "守卫失败不能留下被改过的属性"
 
@@ -187,7 +187,8 @@ def test_edit_batch_confirmation_unblocks_auto_apply_in_prod(settings_factory) -
         )
         assert created.status_code == 200, created.text
         confirmation = created.json()
-        assert confirmation["kind"] == "edit_batch"
+        assert confirmation["kind"] == "changeset_review"
+        assert confirmation["payload"]["changeset_id"]
         assert confirmation["status"] == "pending"
         again = client.post(f"/api/v1/tasks/{task_id}/edits/request-confirmation", headers=headers)
         assert again.status_code == 200
@@ -338,8 +339,9 @@ def test_suggestion_confirmation_endpoints_unblock_scope_and_apply_in_prod(
         )
         assert apply_conf.status_code == 200, apply_conf.text
         apply_body = apply_conf.json()
-        assert apply_body["kind"] == "suggestion_review"
+        assert apply_body["kind"] == "changeset_review"
         assert apply_body["status"] == "pending"
+        assert apply_body["payload"]["changeset_id"]
 
         apply_approved = client.post(
             f"/api/v1/tasks/{task_id}/confirmations/{apply_body['id']}",

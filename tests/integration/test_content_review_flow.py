@@ -275,6 +275,17 @@ def test_default_mock_runs_the_whole_loop_to_export(
     )
     assert accepted.status_code == 200
 
+    requested = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/request-apply-approval")
+    assert requested.status_code == 200, requested.text
+    apply_confirmation = requested.json()
+    assert apply_confirmation["kind"] == "changeset_review"
+    assert apply_confirmation["payload"]["changeset_id"]
+    approved_apply = agent_client.post(
+        f"/api/v1/tasks/{task_id}/confirmations/{apply_confirmation['id']}",
+        json={"decision": "approved"},
+    )
+    assert approved_apply.status_code == 200, approved_apply.text
+
     applied = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
     assert applied.status_code == 200, applied.text
     assert applied.json()["artifact"]["kind"] == "rewritten_docx"

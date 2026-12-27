@@ -1,15 +1,13 @@
-"""确定性分析与修复接口：不调用模型，供批量脚本与界面按钮复用。
+"""确定性分析与修复接口：写副本的修复统一委托 ChangeSetService。
 
-- ``POST /tasks/{id}/audit/run``：用当前**已确认**规则包跑一次审计（纯函数）；
-- ``POST /tasks/{id}/fixes/structure``：标题缺空格 / 空标题 / 伪标题 / 编号重排；
-- ``POST /tasks/{id}/fixes/numbering``：图/表/公式题注 + 参考文献顺序。
-
-两个修复接口默认 ``apply=true``：只把**本轮新增**的提案接受并写入副本，历史积压提案不夹带；
-与对话里的自动应用口径一致（见 ``app/api/conversations.py`` 的 ``_auto_apply_note``）。
+非 local/test 环境 ``/fixes/*`` 的 ``apply=true`` 必须先生成 pending
+``changeset_review`` 确认单并返回 409，严禁免守卫直写副本；local/test 允许
+通过 ChangeSetService 直通应用，但同样完整落库 ``changesets`` + ``changeset_items``。
 """
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -21,13 +19,14 @@ from app.agent.agent_tools import (
     run_structure_fixes,
 )
 from app.agent.fix_pipeline import ALL_CATEGORIES, run_fix_pipeline
-from app.agent.layout_fix import fix_typography as apply_typography
-from app.api.edits import apply_task_edits
+from app.agent.layout_fix import latest_base_artifact
+from app.agent.layout_plan import build_layout_operations
 from app.api.tasks import ArtifactOut, SessionDep, artifact_out
-from app.domain.errors import ConflictError
+from app.domain.errors import ConflictError, DomainError
 from app.persistence.artifacts import load_active_ir, load_task_ir
 from app.persistence.issues import sync_issues
 from app.persistence.store import TaskStore
+from app.services.changesets import LOCAL_ENVS, ChangeSetService
 from rule_engine import PackStatus, RulePack, audit_document
 
 router = APIRouter(prefix="/api/v1", tags=["analysis"])
@@ -58,6 +57,26 @@ class FixOut(BaseModel):
     error: str | None = None
 
 
+def _service(request: Request, session: Any) -> ChangeSetService:
+    return ChangeSetService(
+        session,
+        storage=request.app.state.artifact_store,
+        settings=request.app.state.settings,
+    )
+
+
+def _local_mode(request: Request) -> bool:
+    return request.app.state.settings.app_env.value in LOCAL_ENVS
+
+
+def _op_counts(changes: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for change in changes:
+        key = str(change.get("op") or "unknown")
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
 @router.post(
     "/tasks/{task_id}/audit/run",
     response_model=AuditRunOut,
@@ -78,7 +97,6 @@ def run_audit(task_id: str, request: Request, session: SessionDep) -> AuditRunOu
             f"规则包状态为 {pack.status.value}，确认后才能审计",
             code="rule_pack_not_confirmed",
         )
-    # 审计当前版本（active 派生稿），而不是永远审计上传时的原稿。
     ir = load_active_ir(session, task_id, request.app.state.artifact_store)
     report = audit_document(ir, pack)
     warnings: list[str] = []
@@ -98,10 +116,25 @@ def run_audit(task_id: str, request: Request, session: SessionDep) -> AuditRunOu
     )
 
 
+def _block_pending_review(
+    session: Any,
+    changeset_id: str,
+    confirmation_id: str,
+    *,
+    title: str,
+) -> None:
+    # 被风控拦下时要先持久化 pending ChangeSet 与确认单，再返回 409。
+    session.commit()
+    raise ConflictError(
+        f"{title}需要用户先批准 changeset_review 确认单（仅 local/test 允许直通）",
+        code="changeset_review_required",
+        details={"changeset_id": changeset_id, "confirmation_id": confirmation_id},
+    )
+
+
 def _run_fix(handler: Any, task_id: str, payload: FixIn, request: Request, session: Any) -> FixOut:
     store = TaskStore(session)
     store.require_task(task_id)
-    # 先按统一口径校验原稿与解析状态：没原稿 → no_thesis_artifact；未解析 → document_not_parsed。
     load_task_ir(session, task_id)
     before = {row.id for row in store.edits(task_id)}
     context = AgentToolContext(session=session, store=store, task_id=task_id)
@@ -128,11 +161,30 @@ def _run_fix(handler: Any, task_id: str, payload: FixIn, request: Request, sessi
         session.commit()
         return out
 
-    for row in store.edits(task_id):
-        if row.id in created_ids and row.status == "pending":
-            store.decide_edit(row.id, decision="accepted")
-    session.flush()
-    applied = apply_task_edits(store, request, session, task_id)
+    service = _service(request, session)
+    handler_name = getattr(handler, "__name__", "fix")
+    changeset = service.create_edit_draft(
+        task_id,
+        edit_ids=created_ids,
+        include_pending=True,
+        title=f"确定性修复：{handler_name}",
+        summary=f"{handler_name} 生成的 {len(created_ids)} 条修改提案",
+        source_refs={"source": "layout_fix", "handler": handler_name},
+    )
+    if not _local_mode(request):
+        confirmation = service.confirm(
+            changeset.id,
+            step_id="fixes",
+            title="确认应用修复提案",
+            summary=f"批准后才会把 {len(created_ids)} 条确定性修复写入论文副本。",
+        )
+        _block_pending_review(
+            session,
+            changeset.id,
+            confirmation.id,
+            title="应用修复提案",
+        )
+    applied = service.apply(changeset.id, allow_local_bypass=True)
     out.applied = len(applied.applied_edit_ids)
     out.artifact = artifact_out(applied.artifact)
     out.skipped = list(applied.skipped)
@@ -144,6 +196,7 @@ def _run_fix(handler: Any, task_id: str, payload: FixIn, request: Request, sessi
     "/tasks/{task_id}/fixes/structure",
     response_model=FixOut,
     summary="确定性修复标题结构（缺空格/空标题/伪标题/编号重排）",
+    deprecated=True,
 )
 def fix_structure(task_id: str, payload: FixIn, request: Request, session: SessionDep) -> FixOut:
     return _run_fix(run_structure_fixes, task_id, payload, request, session)
@@ -153,6 +206,7 @@ def fix_structure(task_id: str, payload: FixIn, request: Request, session: Sessi
     "/tasks/{task_id}/fixes/numbering",
     response_model=FixOut,
     summary="确定性修复编号（图/表/公式题注 + 参考文献顺序）",
+    deprecated=True,
 )
 def fix_numbering(task_id: str, payload: FixIn, request: Request, session: SessionDep) -> FixOut:
     return _run_fix(run_numbering_fixes, task_id, payload, request, session)
@@ -187,26 +241,107 @@ def _typography_out(task_id: str, result: dict[str, Any]) -> TypographyOut:
     )
 
 
+def _typography_core(
+    service: ChangeSetService,
+    store: TaskStore,
+    session: Any,
+    task_id: str,
+    storage: Any,
+    *,
+    apply: bool,
+    local_mode: bool,
+) -> tuple[dict[str, Any], tuple[str, str] | None]:
+    pack_row = store.current_rule_pack(task_id)
+    if pack_row is None:
+        raise ConflictError("该任务还没有规则包", code="no_rule_pack")
+    pack = RulePack.from_dict(pack_row.content)
+    if pack.status is not PackStatus.confirmed:
+        raise ConflictError("规则包尚未确认，不能修排版", code="rule_pack_not_confirmed")
+    base = latest_base_artifact(store, task_id)
+    if base is None or base.storage_path is None:
+        raise ConflictError("没有可修复的论文原稿", code="no_thesis_artifact")
+    source = storage.resolve(base.storage_path)
+    if hashlib.sha256(source.read_bytes()).hexdigest() != base.sha256:
+        raise ConflictError("原稿哈希与上传时不一致", code="artifact_integrity_error")
+    ir = load_active_ir(session, task_id, storage, artifact_id=base.id)
+    report = audit_document(ir, pack)
+    operations, skipped = build_layout_operations(list(report.to_dict()["findings"]), set())
+    out: dict[str, Any] = {
+        "created": len(operations),
+        "applied": 0,
+        "reused": False,
+        "artifact": None,
+        "changes": [],
+        "op_counts": {},
+        "skipped": skipped[:200],
+        "audit_before": dict(report.counts),
+        "error": None,
+    }
+    if not operations or not apply:
+        return out, None
+    try:
+        changeset = service.create_layout_draft(
+            task_id,
+            title="排版修复草稿",
+            summary="按已确认规则自动修排版（页边距/字号字体/行距/各级标题）",
+            source_refs={"source": "layout_fix"},
+        )
+    except ConflictError as exc:
+        if exc.code == "nothing_to_fix":
+            return out, None
+        raise
+    if not local_mode:
+        confirmation = service.confirm(
+            changeset.id,
+            step_id="fixes",
+            title="确认排版修复",
+            summary=f"批准后才会把 {len(operations)} 项排版修复写入论文副本。",
+        )
+        return out, (changeset.id, confirmation.id)
+    try:
+        result = service.apply(changeset.id, allow_local_bypass=True)
+    except DomainError as exc:
+        out["error"] = exc.code
+        return out, None
+    changes = list(result.changes)
+    out.update(
+        {
+            "applied": len(result.applied_item_ids),
+            "reused": result.reused,
+            "artifact": result.artifact,
+            "changes": changes[:200],
+            "op_counts": _op_counts(changes),
+            "skipped": list(result.skipped)[:200],
+        }
+    )
+    return out, None
+
+
 @router.post(
     "/tasks/{task_id}/fixes/typography",
     response_model=TypographyOut,
     summary="按已确认规则自动修排版（页边距/字号字体/行距/各级标题）",
+    deprecated=True,
 )
 def fix_typography(
     task_id: str, payload: FixIn, request: Request, session: SessionDep
 ) -> TypographyOut:
     store = TaskStore(session)
     store.require_task(task_id)
-    result = apply_typography(
-        store=store,
-        session=session,
-        task_id=task_id,
-        storage=request.app.state.artifact_store,
-        max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+    service = _service(request, session)
+    out, pending = _typography_core(
+        service,
+        store,
+        session,
+        task_id,
+        request.app.state.artifact_store,
         apply=payload.apply,
+        local_mode=_local_mode(request),
     )
+    if pending is not None:
+        _block_pending_review(session, pending[0], pending[1], title="应用排版修复")
     session.commit()
-    return _typography_out(task_id, result)
+    return _typography_out(task_id, out)
 
 
 class FixRunIn(BaseModel):
@@ -224,21 +359,104 @@ class FixRunOut(BaseModel):
     "/tasks/{task_id}/fixes/run",
     response_model=FixRunOut,
     summary="统一修复管线：结构/编号/排版/编辑 + 修复后复核",
+    deprecated=True,
 )
 def fix_run(task_id: str, payload: FixRunIn, request: Request, session: SessionDep) -> FixRunOut:
-    """一次跑完选定类别，并重新解析/审计，返回已解决、残余可修、需人工三类结果。"""
     store = TaskStore(session)
     store.require_task(task_id)
-    report = run_fix_pipeline(
-        session=session,
-        store=store,
-        task_id=task_id,
-        storage=request.app.state.artifact_store,
-        max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
-        categories=payload.categories,
-        max_passes=payload.max_passes,
-        apply=payload.apply,
-    )
+    service = _service(request, session)
+    local_mode = _local_mode(request)
+
+    if local_mode:
+
+        def edit_callback(accepted_ids: list[str]) -> Any:
+            if not accepted_ids:
+                raise ConflictError("没有已接受的修改提案", code="no_accepted_edits")
+            changeset = service.create_edit_draft(
+                task_id,
+                edit_ids=accepted_ids,
+                title="修复管线：修改提案",
+                summary=f"修复管线产生并应用的 {len(accepted_ids)} 条修改",
+                source_refs={"source": "layout_fix", "handler": "fix_pipeline"},
+            )
+            return service.apply(changeset.id, allow_local_bypass=True)
+
+        def typography_runner(**kwargs: Any) -> dict[str, Any]:
+            result, _pending = _typography_core(
+                service,
+                store,
+                session,
+                task_id,
+                kwargs["storage"],
+                apply=bool(kwargs.get("apply", True)),
+                local_mode=True,
+            )
+            return result
+
+        report = run_fix_pipeline(
+            session=session,
+            store=store,
+            task_id=task_id,
+            storage=request.app.state.artifact_store,
+            max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+            categories=payload.categories,
+            max_passes=payload.max_passes,
+            apply=payload.apply,
+            edit_apply_callback=edit_callback if payload.apply else None,
+            typography_fn=typography_runner,
+        )
+    elif not payload.apply:
+        report = run_fix_pipeline(
+            session=session,
+            store=store,
+            task_id=task_id,
+            storage=request.app.state.artifact_store,
+            max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+            categories=payload.categories,
+            max_passes=payload.max_passes,
+            apply=False,
+        )
+    else:
+        # 非 local/test：先跑提案（不写副本），统一落成 pending changeset_review 后返回 409。
+        proposed_report = run_fix_pipeline(
+            session=session,
+            store=store,
+            task_id=task_id,
+            storage=request.app.state.artifact_store,
+            max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+            categories=payload.categories,
+            max_passes=payload.max_passes,
+            apply=False,
+        )
+        edit_rows = [row for row in store.edits(task_id) if row.status in {"pending", "accepted"}]
+        if edit_rows:
+            changeset = service.create_edit_draft(
+                task_id,
+                include_pending=True,
+                title="确认应用修复管线变更",
+                summary=f"批准后才会把 {len(edit_rows)} 条修复提案写入论文副本。",
+                source_refs={"source": "layout_fix", "handler": "fix_pipeline"},
+            )
+            confirmation = service.confirm(
+                changeset.id,
+                step_id="fixes",
+                title="确认应用修复管线变更",
+                summary=f"批准后才会把 {len(edit_rows)} 条修复提案写入论文副本。",
+            )
+            _block_pending_review(session, changeset.id, confirmation.id, title="应用修复管线变更")
+        _out, pending = _typography_core(
+            service,
+            store,
+            session,
+            task_id,
+            request.app.state.artifact_store,
+            apply=True,
+            local_mode=False,
+        )
+        if pending is not None:
+            _block_pending_review(session, pending[0], pending[1], title="应用排版修复")
+        report = proposed_report
+
     rows = sync_issues(session, task_id, report.manual_items)
     by_fingerprint = {row.fingerprint: row for row in rows}
     for item in report.manual_items:

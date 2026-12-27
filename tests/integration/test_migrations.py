@@ -175,6 +175,100 @@ def test_0018_upgrade_with_seed_rows_downgrade_and_reupgrade(tmp_path: Path) -> 
         engine.dispose()
 
 
+def test_0019_changeset_migration_and_idempotent_backfill_roundtrip(tmp_path: Path) -> None:
+    """带存量计划/提案数据：0018 -> seed -> 0019 -> 回填 -> 重复回填 -> downgrade -> 再 upgrade。"""
+    url = f"sqlite:///{(tmp_path / 'm2b-roundtrip.db').as_posix()}"
+    config = _config(url)
+
+    command.upgrade(config, "0018_wave1_hardening")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO tasks (id, status, goal, content_review, auto_apply_edits, "
+                    "created_at, updated_at) VALUES "
+                    "('t1', 'created', 'm2b migration', 0, 0, "
+                    "'2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO patch_plans (id, task_id, status, base_artifact_id, "
+                    "base_sha256, operations, skipped, created_at) VALUES "
+                    "('plan_1', 't1', 'draft', 'art_base', 'sha_base', "
+                    '\'[{"op": "set_margins", "target_locator": "docx:body", '
+                    '"old_value": null, "new_value": {"top": 2.54}, '
+                    '"rule_id": "page.margins.top", "confidence": 1.0, '
+                    "\"reversible\": true}]', '[]', '2026-01-01 00:00:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO suggestion_plans (id, task_id, status, base_artifact_id, "
+                    "base_sha256, suggestion_ids, operations, skipped, created_at) VALUES "
+                    "('splan_1', 't1', 'draft', 'art_base', 'sha_base', '[\"sug_1\"]', "
+                    '\'[{"op": "rewrite_paragraph", "target_locator": "docx:body/p[0]", '
+                    '"old_value": "old", "new_value": "new", '
+                    '"rule_id": "suggestion:sug_1", "confidence": 1.0, '
+                    "\"reversible\": true}]', '[]', '2026-01-01 00:00:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO edits (id, task_id, paragraph_node_id, locator, operation, "
+                    "original, suggested, reason, status, created_at) VALUES "
+                    "('edit_1', 't1', 'p1', 'docx:body/p[0]', 'replace', 'a', 'b', 'r', "
+                    "'pending', '2026-01-01 00:00:00'), "
+                    "('edit_2', 't1', 'p2', 'docx:body/p[1]', 'replace', 'c', 'd', 'r', "
+                    "'rejected', '2026-01-01 00:00:00')"
+                )
+            )
+
+        command.upgrade(config, "head")
+        from scripts.backfill_changesets import backfill_changesets
+
+        first = backfill_changesets(engine)
+        assert first["changesets_created"] == 3
+        assert first["patch_plans_created"] == 1
+        assert first["suggestion_plans_created"] == 1
+        assert first["edit_groups_created"] == 1
+
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT id, kind, status FROM changesets")).all()
+            ids = {row[0] for row in rows}
+            assert "cs_patch_plan_1" in ids
+            assert "cs_splan_splan_1" in ids
+            assert sum(1 for item in ids if item.startswith("cs_edit_")) == 1
+            assert conn.execute(text("SELECT count(*) FROM changeset_items")).scalar_one() == 4
+            assert conn.execute(text("SELECT count(*) FROM changesets")).scalar_one() == 3
+
+        second = backfill_changesets(engine)
+        assert second["changesets_created"] == 0
+        assert second["changesets_skipped"] == 3
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM changesets")).scalar_one() == 3
+            assert conn.execute(text("SELECT count(*) FROM changeset_items")).scalar_one() == 4
+
+        command.downgrade(config, "-1")
+        with engine.connect() as conn:
+            tables = set(inspect(conn).get_table_names())
+            assert "changesets" not in tables and "changeset_items" not in tables
+            assert conn.execute(text("SELECT count(*) FROM patch_plans")).scalar_one() == 1
+            assert conn.execute(text("SELECT count(*) FROM suggestion_plans")).scalar_one() == 1
+            assert conn.execute(text("SELECT count(*) FROM edits")).scalar_one() == 2
+
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM changesets")).scalar_one() == 0
+            assert conn.execute(text("SELECT count(*) FROM changeset_items")).scalar_one() == 0
+            fks = conn.execute(text("PRAGMA foreign_key_list('changeset_items')")).all()
+            assert any(row[2] == "changesets" and row[3] == "changeset_id" for row in fks)
+            assert any(row[2] == "tasks" and row[3] == "task_id" for row in fks)
+    finally:
+        engine.dispose()
+
+
 def test_cli_entrypoint_resolves_to_configured_database(tmp_path: Path, monkeypatch) -> None:
     """不注入 attributes 时，env.py 必须回落到 TSW_DATABASE_URL。"""
     db = tmp_path / "from-env.db"

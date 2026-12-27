@@ -18,8 +18,9 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agent.guards import EXTERNAL_SEND_APPROVAL, WRITE_COPY_APPROVAL, require_approval
-from app.agent.rewrite_apply import apply_accepted_suggestions
+from app.agent.guards import EXTERNAL_SEND_APPROVAL, require_approval
+from app.agent.layout_fix import latest_base_artifact
+from app.agent.rewrite_apply import prepare_rewrite_operations
 from app.agent.suggestion_flow import (
     build_rewrite_request,
     generate_suggestions,
@@ -38,6 +39,7 @@ from app.domain.errors import ConflictError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore
+from app.services.changesets import ChangeSetService
 from model_gateway import ModelGateway
 from rule_engine.rewrite import select_paragraphs
 
@@ -303,16 +305,26 @@ def request_rewrite_scope_confirmation(
 @router.post(
     "/tasks/{task_id}/suggestions/request-apply-approval",
     response_model=ConfirmationOut,
-    summary="为应用润色建议发起 suggestion_review 确认单（供界面在 409 后引导批准）",
+    summary="为应用润色建议发起 changeset_review 确认单（payload.changeset_id 精确绑定）",
+    deprecated=True,
 )
-def request_suggestion_apply_approval(task_id: str, session: SessionDep) -> ConfirmationOut:
+def request_suggestion_apply_approval(
+    task_id: str, request: Request, session: SessionDep
+) -> ConfirmationOut:
     store = TaskStore(session)
     store.require_task(task_id)
+    service = ChangeSetService(
+        session,
+        storage=request.app.state.artifact_store,
+        settings=request.app.state.settings,
+    )
     pending = next(
         (
             item
-            for item in store.confirmations(task_id)
-            if item.kind == ConfirmationKind.suggestion_review.value and item.status == "pending"
+            for item in reversed(store.confirmations(task_id))
+            if item.kind == ConfirmationKind.changeset_review.value
+            and item.status == "pending"
+            and (item.payload or {}).get("changeset_id")
         ),
         None,
     )
@@ -320,46 +332,33 @@ def request_suggestion_apply_approval(task_id: str, session: SessionDep) -> Conf
         return ConfirmationOut.model_validate(pending)
 
     accepted = [row for row in store.suggestions(task_id) if row.status == "accepted"]
-    items = [
-        {
-            "id": row.id,
-            "label": row.locator,
-            "detail": f"{row.status} / risk {row.risk}",
-            "risk": row.risk,
-        }
-        for row in accepted[:50]
-    ]
-    if not items:
-        items = [
-            {
-                "id": "none",
-                "label": "没有已接受的建议",
-                "detail": "当前没有已接受的润色建议可应用。",
-                "risk": "low",
-            }
-        ]
-    confirmation = store.create_confirmation(
-        task_id=task_id,
-        step_id="suggestions",
-        kind=ConfirmationKind.suggestion_review,
-        title="确认应用润色建议",
-        summary=(
-            f"将把已接受的 {len(accepted)} 条润色建议写入论文副本；原稿不变，拒绝则不改动文件。"
-        ),
-        items=items,
-        payload={"accepted": len(accepted)},
+    summary_text = (
+        f"将把已接受的 {len(accepted)} 条润色建议写入论文副本；原稿不变，拒绝则不改动文件。"
     )
-    store.append_event(
-        task_id,
-        PendingEvent(
-            type=EventType.confirmation_requested,
-            payload={
-                "confirmation_id": confirmation.id,
-                "kind": confirmation.kind,
-                "title": confirmation.title,
-            },
-            actor=Actor.agent,
-        ),
+    if accepted:
+        changeset = service.create_rewrite_draft(
+            task_id,
+            title="确认应用润色建议",
+            summary=summary_text,
+        )
+    else:
+        base = latest_base_artifact(store, task_id)
+        changeset = service.create_draft(
+            task_id,
+            kind="rewrite",
+            title="确认应用润色建议",
+            summary="当前没有已接受的润色建议可应用。",
+            base_artifact_id=base.id if base else "",
+            base_sha256=base.sha256 if base else "",
+            items=[],
+            source_refs={"source": "suggestion", "suggestion_ids": [], "skipped": []},
+        )
+    confirmation = service.confirm(
+        changeset.id,
+        step_id="suggestions",
+        title="确认应用润色建议",
+        summary=summary_text,
+        payload_extra={"accepted": len(accepted)},
     )
     session.commit()
     return ConfirmationOut.model_validate(confirmation)
@@ -438,6 +437,7 @@ def list_rewrite_candidates(
     "/tasks/{task_id}/suggestions/apply",
     response_model=ApplySuggestionsOut,
     summary="把已接受的润色建议应用到论文副本（只写派生 Artifact）",
+    deprecated=True,
 )
 def apply_suggestions(
     task_id: str,
@@ -446,19 +446,59 @@ def apply_suggestions(
 ) -> ApplySuggestionsOut:
     store = TaskStore(session)
     store.require_task(task_id)
-    ir = load_active_ir(session, task_id, request.app.state.artifact_store)
-
-    # 写副本是对论文的实际改动，必须有人批准过这批建议。
-    # 这里只校验、不消费：apply 本身幂等（重放返回同一个派生副本，不产生新副作用），
-    # 消费掉的话"再点一次应用"就得重新授权，属于误伤。
-    require_approval(store, task_id, WRITE_COPY_APPROVAL, consume=False)
-
-    result = apply_accepted_suggestions(
-        store=store,
+    service = ChangeSetService(
+        session,
         storage=request.app.state.artifact_store,
-        task_id=task_id,
-        ir=ir,
-        max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+        settings=request.app.state.settings,
+    )
+    accepted_ids = {row.id for row in store.suggestions(task_id) if row.status == "accepted"}
+
+    # 幂等重放：同一批 accepted 建议已应用过，直接返回同一个派生副本。
+    if accepted_ids:
+        applied_row = service.applied_for_suggestions(task_id, accepted_ids)
+        if applied_row is not None and applied_row.applied_artifact_id:
+            result = service.apply(applied_row.id)
+            return ApplySuggestionsOut(
+                task_id=task_id,
+                artifact=artifact_out(result.artifact),
+                changes=list(result.changes),
+                applied_suggestion_ids=list(result.applied_suggestion_ids),
+                skipped=list(result.skipped),
+                reused=True,
+            )
+
+    # 只认绑定到当前 ChangeSet 的 changeset_review；旧 suggestion_review 不再放行。
+    authorized = service.authorized_changeset(task_id, kind="rewrite")
+    if authorized is None:
+        raise ConflictError(
+            "应用润色建议需要先发起并批准 changeset_review 确认单",
+            code="suggestion_review_required",
+            details={"changeset_id": None},
+        )
+    if not accepted_ids:
+        raise ConflictError("没有已接受的润色建议", code="no_accepted_suggestions")
+
+    # 应用前按当前库内建议重新校验保护项，防止批准后被篡改。
+    ir = load_active_ir(session, task_id, request.app.state.artifact_store)
+    operations, skipped, current_ids = prepare_rewrite_operations(ir, store.suggestions(task_id))
+    if not operations:
+        raise ConflictError(
+            "没有可应用的已接受建议",
+            code="no_applicable_suggestions",
+            details={"skipped": skipped},
+        )
+    approved_ids = set((authorized.source_refs or {}).get("suggestion_ids") or [])
+    if set(current_ids) != approved_ids:
+        raise ConflictError(
+            "已接受的润色建议与已批准的变更集不一致，请重新发起 changeset_review 确认",
+            code="suggestion_review_required",
+            details={"changeset_id": authorized.id},
+        )
+
+    result = service.apply(
+        authorized.id,
+        allow_local_bypass=False,
+        approval_code="suggestion_review_required",
     )
     session.commit()
     return ApplySuggestionsOut(

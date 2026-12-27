@@ -1,7 +1,8 @@
 # M2-B 统一 ChangeSet 架构 RFC
 
-- 状态：Draft（待架构师评审，不进入本阶段实现）
-- 范围：`apps/api/app/api/*` 写入路径、`apps/api/app/models/agent.py`、`apps/web/app/page.tsx`
+- 状态：Accepted (Backend Implemented)
+- 架构师评审结论：2026-12-27 按 §6 三项建议全部通过，按“确认单切换 + Expand/Backfill/Dual-write + 环境分层风控”实施 M2-B 后端；前端三步视图拆解留待 M2-C
+- 范围：`apps/api/app/api/*` 写入路径、`apps/api/app/models/agent.py`、`apps/api/app/services/changesets.py`、`apps/web/app/page.tsx`
 - 非目标：M2-A 内不删除/重写任何现有端点；本 RFC 只定义 M2-B 的收敛目标与迁移路径
 
 ## 1. 现状盘点
@@ -250,3 +251,11 @@ apps/web/app/page.tsx      -- 只做 Provider + WorkspaceShell 装配（~80-120 
 1. **确认单 kind 是否一次性切换**：M2-B 新 ChangeSet 使用新 `changeset_review` 绑定 `changeset_id` 并强制一次性消费；旧的 `patch_plan/suggestion_review/edit_batch` 只对回填的 legacy ChangeSet 兼容。是否同意**不再为旧 kinds 增加新的未绑定授权**？（若要求旧确认单也能解锁新 ChangeSet，需要额外迁移映射，复杂度和越权面都会上升。）
 2. **旧表/旧端点保留周期**：建议旧写端点 Deprecated 但保留一个发布周期，期间旧表继续落投影；一个周期后单独迁移删旧表。是否接受“过渡期双写投影”的成本，还是要求 M2-B 一次切换并直接冻结旧表（只读回放）？
 3. **`/fixes/*` 与 `auto_apply_edits` 的默认语义**：`/fixes/*` 目前默认 `apply=true` 且绕过审批，`auto-apply` 会隐式接受并应用历史 pending edits。建议 M2-B 统一为“先生成 ChangeSet 草稿，非 local/test 必须批准 `changeset_review` 后 apply”，`auto-apply` 只保留自动接受新提案/预勾选的开关语义、不再直接写副本。是否确认这一收紧会影响现有脚本调用方并同步更新其调用方式？
+
+## 7. 架构师拍板结论（M2-B 已按此实现）
+
+1. **确认单切换**：新增 `ConfirmationKind.changeset_review`，强制 `payload.changeset_id` 精确绑定与一次性消费；`suggestion_review` / `edit_batch` 不再为新 ChangeSet 放行，仅兼容 `source_refs.backfilled=true` 的回填 legacy ChangeSet。
+2. **过渡期策略**：采用 Expand → Backfill → Dual-write/Adapter。M2-B 不删除旧表与旧端点；19 个旧写端点路径与响应 DTO 100% 保持，OpenAPI 标 `deprecated=True` 并在响应头附 `Deprecation: true`，内部统一委托 `ChangeSetService` 并同步投影 `patch_plans` / `suggestion_plans` / `edits`。
+3. **环境分层风控**：`/fixes/*` 与 `auto-apply` 在非 `local/test` 环境必须走 `changeset_review` 审批（阻断返回 409 `changeset_review_required` 并落库 pending ChangeSet + 确认单）；`local/test` 允许经 `ChangeSetService` 直通应用，但必须完整写入 `changesets` + `changeset_items` 审计记录。
+
+并发与事务铁律：`ChangeSetService.apply()` 在单事务内校验 `base_sha256`、`status`、消费授权并更新 `tasks.active_artifact_id`；基线漂移返回 409 `changeset_base_stale` 并将 ChangeSet 置 `stale`；重复 `apply` 幂等返回同一 `applied_artifact_id`。

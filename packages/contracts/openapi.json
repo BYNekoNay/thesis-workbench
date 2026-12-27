@@ -594,6 +594,587 @@
         "title": "Body_upload_artifact_api_v1_tasks__task_id__artifacts_post",
         "type": "object"
       },
+      "ChangeSetApplyOut": {
+        "properties": {
+          "applied_edit_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Applied Edit Ids",
+            "type": "array"
+          },
+          "applied_item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Applied Item Ids",
+            "type": "array"
+          },
+          "applied_suggestion_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Applied Suggestion Ids",
+            "type": "array"
+          },
+          "artifact": {
+            "$ref": "#/components/schemas/ArtifactOut"
+          },
+          "changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "changeset": {
+            "$ref": "#/components/schemas/ChangeSetOut"
+          },
+          "reused": {
+            "title": "Reused",
+            "type": "boolean"
+          },
+          "skipped": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "changeset",
+          "artifact",
+          "changes",
+          "skipped",
+          "applied_item_ids",
+          "applied_suggestion_ids",
+          "applied_edit_ids",
+          "reused"
+        ],
+        "title": "ChangeSetApplyOut",
+        "type": "object"
+      },
+      "ChangeSetConfirmOut": {
+        "properties": {
+          "changeset": {
+            "$ref": "#/components/schemas/ChangeSetOut"
+          },
+          "confirmation_id": {
+            "title": "Confirmation Id",
+            "type": "string"
+          },
+          "confirmation_status": {
+            "title": "Confirmation Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "changeset",
+          "confirmation_id",
+          "confirmation_status"
+        ],
+        "title": "ChangeSetConfirmOut",
+        "type": "object"
+      },
+      "ChangeSetItemDecisionIn": {
+        "properties": {
+          "decision": {
+            "enum": [
+              "accepted",
+              "rejected",
+              "proposed"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "decision"
+        ],
+        "title": "ChangeSetItemDecisionIn",
+        "type": "object"
+      },
+      "ChangeSetItemIn": {
+        "properties": {
+          "after": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "before": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "diff": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diff"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "order_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order No"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "risk": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Risk",
+            "type": "string"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "source": {
+            "default": "manual",
+            "enum": [
+              "audit_rule",
+              "layout_fix",
+              "suggestion",
+              "edit",
+              "manual"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "source_ref": {
+            "default": "",
+            "title": "Source Ref",
+            "type": "string"
+          },
+          "status": {
+            "default": "accepted",
+            "enum": [
+              "proposed",
+              "accepted",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "additionalProperties": true,
+            "title": "Target",
+            "type": "object"
+          }
+        },
+        "required": [
+          "locator",
+          "operation"
+        ],
+        "title": "ChangeSetItemIn",
+        "type": "object"
+      },
+      "ChangeSetItemOut": {
+        "properties": {
+          "after": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "before": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "changeset_id": {
+            "title": "Changeset Id",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "diff": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diff"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "order_no": {
+            "title": "Order No",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "risk": {
+            "title": "Risk",
+            "type": "string"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "source_ref": {
+            "title": "Source Ref",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "additionalProperties": true,
+            "title": "Target",
+            "type": "object"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "changeset_id",
+          "task_id",
+          "locator",
+          "operation",
+          "target",
+          "reason",
+          "source",
+          "source_ref",
+          "risk",
+          "status",
+          "order_no",
+          "created_at"
+        ],
+        "title": "ChangeSetItemOut",
+        "type": "object"
+      },
+      "ChangeSetOut": {
+        "properties": {
+          "applied_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied Artifact Id"
+          },
+          "applied_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied At"
+          },
+          "approval_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "approved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved At"
+          },
+          "base_artifact_id": {
+            "title": "Base Artifact Id",
+            "type": "string"
+          },
+          "base_sha256": {
+            "title": "Base Sha256",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "source_refs": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Refs"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "kind",
+          "title",
+          "base_artifact_id",
+          "base_sha256",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ChangeSetOut",
+        "type": "object"
+      },
+      "ChangeSetRenderOut": {
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/ArtifactOut"
+          },
+          "changeset_id": {
+            "title": "Changeset Id",
+            "type": "string"
+          },
+          "page_count": {
+            "title": "Page Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changeset_id",
+          "artifact",
+          "page_count"
+        ],
+        "title": "ChangeSetRenderOut",
+        "type": "object"
+      },
+      "ChangeSetVerifyOut": {
+        "properties": {
+          "changeset_id": {
+            "title": "Changeset Id",
+            "type": "string"
+          },
+          "checksum": {
+            "title": "Checksum",
+            "type": "string"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "needs_review": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Needs Review",
+            "type": "array"
+          },
+          "remaining": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Remaining",
+            "type": "array"
+          },
+          "resolved": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Resolved",
+            "type": "array"
+          }
+        },
+        "required": [
+          "changeset_id",
+          "resolved",
+          "remaining",
+          "needs_review",
+          "counts",
+          "checksum"
+        ],
+        "title": "ChangeSetVerifyOut",
+        "type": "object"
+      },
       "CheckOut": {
         "properties": {
           "detail": {
@@ -768,6 +1349,116 @@
           "messages"
         ],
         "title": "ConversationOut",
+        "type": "object"
+      },
+      "CreateChangeSetIn": {
+        "properties": {
+          "base_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Artifact Id"
+          },
+          "edit_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Ids"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChangeSetItemIn"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "layout",
+                  "rewrite",
+                  "edit",
+                  "mixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "rule_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rule Paths",
+            "type": "array"
+          },
+          "source_refs": {
+            "additionalProperties": true,
+            "title": "Source Refs",
+            "type": "object"
+          },
+          "suggestion_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion Ids"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "CreateChangeSetIn",
         "type": "object"
       },
       "CreateExportIn": {
@@ -1877,6 +2568,33 @@
           "max_attempts"
         ],
         "title": "ModelInfoOut",
+        "type": "object"
+      },
+      "PatchChangeSetItemsIn": {
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetItemDecisionIn"
+            },
+            "title": "Decisions",
+            "type": "array"
+          },
+          "selected_item_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Item Ids"
+          }
+        },
+        "title": "PatchChangeSetItemsIn",
         "type": "object"
       },
       "PatchPlanApprovalOut": {
@@ -3709,6 +4427,268 @@
         ]
       }
     },
+    "/api/v1/changesets/{changeset_id}": {
+      "get": {
+        "operationId": "get_changeset_api_v1_changesets__changeset_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "查看 ChangeSet 及其变更项",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/v1/changesets/{changeset_id}/apply": {
+      "post": {
+        "operationId": "apply_changeset_api_v1_changesets__changeset_id__apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetApplyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "单事务应用变更集（基线校验、一次性消费授权、幂等）",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/v1/changesets/{changeset_id}/confirm": {
+      "post": {
+        "operationId": "confirm_changeset_api_v1_changesets__changeset_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetConfirmOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "发起 changeset_review 确认单（payload.changeset_id 精确绑定）",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/v1/changesets/{changeset_id}/items": {
+      "patch": {
+        "operationId": "patch_changeset_items_api_v1_changesets__changeset_id__items_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchChangeSetItemsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "批量勾选/拒绝变更项（仅 draft 状态）",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/v1/changesets/{changeset_id}/render": {
+      "post": {
+        "operationId": "render_changeset_api_v1_changesets__changeset_id__render_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetRenderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "渲染派生稿页面（缺失时明确不可用）",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/v1/changesets/{changeset_id}/verify": {
+      "post": {
+        "operationId": "verify_changeset_api_v1_changesets__changeset_id__verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetVerifyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "重新解析派生稿并复核已解决/残余问题",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
     "/api/v1/edits/{edit_id}/decision": {
       "post": {
         "operationId": "decide_edit_api_v1_edits__edit_id__decision_post",
@@ -3847,6 +4827,7 @@
     },
     "/api/v1/patch-plans/{plan_id}": {
       "get": {
+        "deprecated": true,
         "operationId": "get_patch_plan_api_v1_patch_plans__plan_id__get",
         "parameters": [
           {
@@ -3889,6 +4870,7 @@
     },
     "/api/v1/patch-plans/{plan_id}/apply": {
       "post": {
+        "deprecated": true,
         "operationId": "apply_patch_plan_api_v1_patch_plans__plan_id__apply_post",
         "parameters": [
           {
@@ -3931,7 +4913,7 @@
     },
     "/api/v1/patch-plans/{plan_id}/confirm": {
       "post": {
-        "description": "不再直接把计划置为 confirmed，而是产出一张确认单等用户批准。\n\n这样\"确认\"必须有人在界面上点一次——Agent 没法自己把计划变成可应用状态。\n同一张计划重复请求时复用已有的待确认单，不重复弹卡。",
+        "deprecated": true,
         "operationId": "confirm_patch_plan_api_v1_patch_plans__plan_id__confirm_post",
         "parameters": [
           {
@@ -3974,6 +4956,7 @@
     },
     "/api/v1/patch-plans/{plan_id}/render": {
       "post": {
+        "deprecated": true,
         "operationId": "render_patch_plan_api_v1_patch_plans__plan_id__render_post",
         "parameters": [
           {
@@ -4016,6 +4999,7 @@
     },
     "/api/v1/patch-plans/{plan_id}/verify": {
       "post": {
+        "deprecated": true,
         "operationId": "verify_patch_plan_api_v1_patch_plans__plan_id__verify_post",
         "parameters": [
           {
@@ -4262,6 +5246,7 @@
     },
     "/api/v1/suggestion-plans/{plan_id}": {
       "get": {
+        "deprecated": true,
         "operationId": "get_suggestion_plan_api_v1_suggestion_plans__plan_id__get",
         "parameters": [
           {
@@ -4304,6 +5289,7 @@
     },
     "/api/v1/suggestion-plans/{plan_id}/apply": {
       "post": {
+        "deprecated": true,
         "operationId": "apply_suggestion_plan_api_v1_suggestion_plans__plan_id__apply_post",
         "parameters": [
           {
@@ -4346,6 +5332,7 @@
     },
     "/api/v1/suggestion-plans/{plan_id}/confirm": {
       "post": {
+        "deprecated": true,
         "operationId": "confirm_suggestion_plan_api_v1_suggestion_plans__plan_id__confirm_post",
         "parameters": [
           {
@@ -5096,6 +6083,58 @@
         ]
       }
     },
+    "/api/v1/tasks/{task_id}/changesets": {
+      "post": {
+        "operationId": "create_changeset_api_v1_tasks__task_id__changesets_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateChangeSetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "创建 ChangeSet 草稿（排版修复/润色/修改提案/手动 items）",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
     "/api/v1/tasks/{task_id}/confirmations/{confirmation_id}": {
       "post": {
         "operationId": "resolve_confirmation_api_v1_tasks__task_id__confirmations__confirmation_id__post",
@@ -5239,6 +6278,7 @@
     },
     "/api/v1/tasks/{task_id}/edits/apply": {
       "post": {
+        "deprecated": true,
         "operationId": "apply_edits_api_v1_tasks__task_id__edits_apply_post",
         "parameters": [
           {
@@ -5281,6 +6321,7 @@
     },
     "/api/v1/tasks/{task_id}/edits/apply-pending": {
       "post": {
+        "deprecated": true,
         "operationId": "apply_pending_edits_api_v1_tasks__task_id__edits_apply_pending_post",
         "parameters": [
           {
@@ -5323,6 +6364,7 @@
     },
     "/api/v1/tasks/{task_id}/edits/request-confirmation": {
       "post": {
+        "deprecated": true,
         "operationId": "request_edit_batch_confirmation_api_v1_tasks__task_id__edits_request_confirmation_post",
         "parameters": [
           {
@@ -5357,7 +6399,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "为批量应用/自动应用修改发起 edit_batch 确认单",
+        "summary": "为批量应用/自动应用修改发起 changeset_review 确认单",
         "tags": [
           "edits"
         ]
@@ -5665,6 +6707,7 @@
     },
     "/api/v1/tasks/{task_id}/fixes/numbering": {
       "post": {
+        "deprecated": true,
         "operationId": "fix_numbering_api_v1_tasks__task_id__fixes_numbering_post",
         "parameters": [
           {
@@ -5717,7 +6760,7 @@
     },
     "/api/v1/tasks/{task_id}/fixes/run": {
       "post": {
-        "description": "一次跑完选定类别，并重新解析/审计，返回已解决、残余可修、需人工三类结果。",
+        "deprecated": true,
         "operationId": "fix_run_api_v1_tasks__task_id__fixes_run_post",
         "parameters": [
           {
@@ -5770,6 +6813,7 @@
     },
     "/api/v1/tasks/{task_id}/fixes/structure": {
       "post": {
+        "deprecated": true,
         "operationId": "fix_structure_api_v1_tasks__task_id__fixes_structure_post",
         "parameters": [
           {
@@ -5822,6 +6866,7 @@
     },
     "/api/v1/tasks/{task_id}/fixes/typography": {
       "post": {
+        "deprecated": true,
         "operationId": "fix_typography_api_v1_tasks__task_id__fixes_typography_post",
         "parameters": [
           {
@@ -6162,6 +7207,7 @@
     },
     "/api/v1/tasks/{task_id}/patch-plans": {
       "post": {
+        "deprecated": true,
         "operationId": "create_patch_plan_api_v1_tasks__task_id__patch_plans_post",
         "parameters": [
           {
@@ -6666,6 +7712,7 @@
     },
     "/api/v1/tasks/{task_id}/suggestion-plans": {
       "post": {
+        "deprecated": true,
         "operationId": "create_suggestion_plan_api_v1_tasks__task_id__suggestion_plans_post",
         "parameters": [
           {
@@ -6822,6 +7869,7 @@
     },
     "/api/v1/tasks/{task_id}/suggestions/apply": {
       "post": {
+        "deprecated": true,
         "operationId": "apply_suggestions_api_v1_tasks__task_id__suggestions_apply_post",
         "parameters": [
           {
@@ -6864,6 +7912,7 @@
     },
     "/api/v1/tasks/{task_id}/suggestions/request-apply-approval": {
       "post": {
+        "deprecated": true,
         "operationId": "request_suggestion_apply_approval_api_v1_tasks__task_id__suggestions_request_apply_approval_post",
         "parameters": [
           {
@@ -6898,7 +7947,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "为应用润色建议发起 suggestion_review 确认单（供界面在 409 后引导批准）",
+        "summary": "为应用润色建议发起 changeset_review 确认单（payload.changeset_id 精确绑定）",
         "tags": [
           "suggestions"
         ]

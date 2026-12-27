@@ -1,12 +1,4 @@
-"""修改提案接口：列表 → 逐条决策 → 应用到副本。
-
-流程（与界面一致）：
-
-1. 对话 Agent 调 ``propose_edits`` 记录提案（不改文件）；
-2. 预览把对应段落标红，用户逐条接受/拒绝；
-3. 用户点「应用已接受的修改」，这里写出派生 DOCX，原稿不动；
-4. 界面切到派生副本，已应用的段落标绿。
-"""
+"""修改提案接口（旧写端点统一委托 ChangeSetService，路径/DTO 保持兼容）。"""
 
 from __future__ import annotations
 
@@ -15,8 +7,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agent.edit_apply import apply_accepted_edits
-from app.agent.guards import EDIT_BATCH_APPROVAL, require_approval_or_local
+from app.agent.layout_fix import latest_base_artifact
 from app.api.tasks import (
     ArtifactOut,
     ConfirmationOut,
@@ -26,9 +17,9 @@ from app.api.tasks import (
     artifact_out,
 )
 from app.domain.confirmation import ConfirmationKind
-from app.domain.events import Actor, EventType, PendingEvent
-from app.persistence.artifacts import load_active_ir
+from app.domain.errors import ConflictError
 from app.persistence.store import TaskStore
+from app.services.changesets import LOCAL_ENVS, ChangeSetApplyResult, ChangeSetService
 
 router = APIRouter(prefix="/api/v1", tags=["edits"])
 
@@ -70,7 +61,6 @@ class ApplyEditsOut(BaseModel):
     applied_edit_ids: list[str]
     skipped: list[dict[str, Any]]
     reused: bool
-    # 界面直接用这些 locator 把已写入的段落标绿。
     applied_locators: list[str] = Field(default_factory=list)
 
 
@@ -87,13 +77,11 @@ def list_edits(
     store = TaskStore(session)
     store.require_task(task_id)
     rows = store.edits(task_id)
-
     counts = {"pending": 0, "accepted": 0, "rejected": 0, "applied": 0}
     for row in rows:
         counts[row.status] = counts.get(row.status, 0) + 1
     if status is not None:
         rows = [row for row in rows if row.status == status]
-
     return EditListOut(
         task_id=task_id,
         edits=[EditOut.model_validate(row) for row in rows],
@@ -123,15 +111,114 @@ class AutoApplyOut(BaseModel):
     actions: list[str]
 
 
+def _service(request: Request, session: Any) -> ChangeSetService:
+    return ChangeSetService(
+        session,
+        storage=request.app.state.artifact_store,
+        settings=request.app.state.settings,
+    )
+
+
+def _local_mode(request: Request) -> bool:
+    return request.app.state.settings.app_env.value in LOCAL_ENVS
+
+
+def _apply_out(task_id: str, result: ChangeSetApplyResult) -> ApplyEditsOut:
+    return ApplyEditsOut(
+        task_id=task_id,
+        artifact=artifact_out(result.artifact),
+        changes=list(result.changes),
+        applied_edit_ids=list(result.applied_edit_ids),
+        skipped=list(result.skipped),
+        reused=result.reused,
+        applied_locators=[str(item.get("locator", "")) for item in result.changes],
+    )
+
+
+def _applied_edit_changeset(
+    service: ChangeSetService, task_id: str, active_artifact_id: str | None
+) -> str | None:
+    for row in reversed(service.changesets(task_id)):
+        if (
+            row.kind == "edit"
+            and row.status == "applied"
+            and row.applied_artifact_id
+            and row.applied_artifact_id == active_artifact_id
+        ):
+            return row.id
+    return None
+
+
+def _empty_edit_draft(
+    service: ChangeSetService,
+    store: TaskStore,
+    task_id: str,
+    *,
+    title: str,
+    summary: str,
+) -> str:
+    base = latest_base_artifact(store, task_id)
+    row = service.create_draft(
+        task_id,
+        kind="edit",
+        title=title,
+        summary=summary,
+        base_artifact_id=base.id if base else "",
+        base_sha256=base.sha256 if base else "",
+        items=[],
+        source_refs={"source": "edit", "edit_ids": [], "skipped": []},
+    )
+    return row.id
+
+
 @router.post(
     "/tasks/{task_id}/edits/apply",
     response_model=ApplyEditsOut,
     summary="把已接受的修改写到论文副本（原稿不动，幂等）",
+    deprecated=True,
 )
 def apply_edits(task_id: str, request: Request, session: SessionDep) -> ApplyEditsOut:
     store = TaskStore(session)
-    store.require_task(task_id)
-    result = apply_task_edits(store, request, session, task_id)
+    task = store.require_task(task_id)
+    service = _service(request, session)
+    accepted = [row for row in store.edits(task_id) if row.status == "accepted"]
+
+    if not accepted:
+        applied_id = _applied_edit_changeset(service, task_id, task.active_artifact_id)
+        if applied_id is not None:
+            result = service.apply(applied_id)
+            return _apply_out(task_id, result)
+        if _local_mode(request):
+            raise ConflictError("没有已接受的修改提案", code="no_accepted_edits")
+        authorized = service.authorized_changeset(task_id, kind="edit")
+        if authorized is None:
+            raise ConflictError(
+                "应用修改提案需要先发起并批准 changeset_review 确认单",
+                code="changeset_review_required",
+                details={"changeset_id": None},
+            )
+        raise ConflictError("没有已接受的修改提案", code="no_accepted_edits")
+
+    if _local_mode(request):
+        changeset = service.create_edit_draft(task_id, title="批量应用修改提案")
+        result = service.apply(
+            changeset.id,
+            allow_local_bypass=True,
+            approval_code="changeset_review_required",
+        )
+    else:
+        authorized = service.authorized_changeset(task_id, kind="edit")
+        if authorized is None:
+            raise ConflictError(
+                "应用修改提案需要先发起并批准 changeset_review 确认单",
+                code="changeset_review_required",
+                details={"changeset_id": None},
+            )
+        result = service.apply(
+            authorized.id,
+            allow_local_bypass=False,
+            approval_code="changeset_review_required",
+        )
     session.commit()
     return _apply_out(task_id, result)
 
@@ -139,16 +226,22 @@ def apply_edits(task_id: str, request: Request, session: SessionDep) -> ApplyEdi
 @router.post(
     "/tasks/{task_id}/edits/request-confirmation",
     response_model=ConfirmationOut,
-    summary="为批量应用/自动应用修改发起 edit_batch 确认单",
+    summary="为批量应用/自动应用修改发起 changeset_review 确认单",
+    deprecated=True,
 )
-def request_edit_batch_confirmation(task_id: str, session: SessionDep) -> ConfirmationOut:
+def request_edit_batch_confirmation(
+    task_id: str, request: Request, session: SessionDep
+) -> ConfirmationOut:
     store = TaskStore(session)
     store.require_task(task_id)
+    service = _service(request, session)
     pending = next(
         (
             item
-            for item in store.confirmations(task_id)
-            if item.kind == ConfirmationKind.edit_batch.value and item.status == "pending"
+            for item in reversed(store.confirmations(task_id))
+            if item.kind == ConfirmationKind.changeset_review.value
+            and item.status == "pending"
+            and (item.payload or {}).get("changeset_id")
         ),
         None,
     )
@@ -158,50 +251,33 @@ def request_edit_batch_confirmation(task_id: str, session: SessionDep) -> Confir
     edits = store.edits(task_id)
     pending_edits = [row for row in edits if row.status == "pending"]
     accepted_edits = [row for row in edits if row.status == "accepted"]
-    listed = accepted_edits or pending_edits
-    items = [
-        {
-            "id": row.id,
-            "label": row.locator,
-            "detail": (
-                f"{row.operation}：{(row.original or '')[:60]} → {(row.suggested or '')[:60]}"
-            ),
-            "status": row.status,
-            "risk": "medium",
-        }
-        for row in listed[:50]
-    ]
-    if not items:
-        items = [
-            {
-                "id": "no-pending-edits",
-                "label": "暂无待应用的修改提案",
-                "detail": "当前没有待确认或已接受的修改；批准后可用于开启自动应用。",
-                "risk": "low",
-            }
-        ]
-    confirmation = store.create_confirmation(
-        task_id=task_id,
-        step_id="edits",
-        kind=ConfirmationKind.edit_batch,
-        title="确认批量应用修改提案",
-        summary=(
-            f"批准后允许把 {len(listed)} 条修改批量写入论文副本；原稿不变，拒绝则不改动任何文件。"
-        ),
-        items=items,
-        payload={"pending": len(pending_edits), "accepted": len(accepted_edits)},
+    actionable = bool(pending_edits or accepted_edits)
+    summary_text = (
+        f"批准后允许把 {len(pending_edits) + len(accepted_edits)} 条修改批量写入论文副本；"
+        "原稿不变，拒绝则不改动任何文件。"
     )
-    store.append_event(
-        task_id,
-        PendingEvent(
-            type=EventType.confirmation_requested,
-            payload={
-                "confirmation_id": confirmation.id,
-                "kind": confirmation.kind,
-                "title": confirmation.title,
-            },
-            actor=Actor.agent,
-        ),
+    if actionable:
+        changeset = service.create_edit_draft(
+            task_id,
+            include_pending=True,
+            title="确认批量应用修改提案",
+            summary=summary_text,
+        )
+    else:
+        changeset_id = _empty_edit_draft(
+            service,
+            store,
+            task_id,
+            title="确认批量应用修改提案",
+            summary="当前没有待确认或已接受的修改；批准后可用于开启自动应用。",
+        )
+        changeset = service.get(changeset_id)
+    confirmation = service.confirm(
+        changeset.id,
+        step_id="edits",
+        title="确认批量应用修改提案",
+        summary=summary_text,
+        payload_extra={"pending": len(pending_edits), "accepted": len(accepted_edits)},
     )
     session.commit()
     return ConfirmationOut.model_validate(confirmation)
@@ -211,16 +287,46 @@ def request_edit_batch_confirmation(task_id: str, session: SessionDep) -> Confir
     "/tasks/{task_id}/edits/apply-pending",
     response_model=ApplyEditsOut,
     summary="一次性接受并应用所有待确认修改（不再逐条点）",
+    deprecated=True,
 )
 def apply_pending_edits(task_id: str, request: Request, session: SessionDep) -> ApplyEditsOut:
     store = TaskStore(session)
-    store.require_task(task_id)
-    require_approval_or_local(store, request, task_id, EDIT_BATCH_APPROVAL)
-    for row in store.edits(task_id):
-        if row.status == "pending":
-            store.decide_edit(row.id, decision="accepted")
-    session.flush()
-    result = apply_task_edits(store, request, session, task_id)
+    task = store.require_task(task_id)
+    service = _service(request, session)
+    edits = [row for row in store.edits(task_id) if row.status in {"pending", "accepted"}]
+    if _local_mode(request):
+        if not edits:
+            applied_id = _applied_edit_changeset(service, task_id, task.active_artifact_id)
+            if applied_id is not None:
+                result = service.apply(applied_id)
+                return _apply_out(task_id, result)
+            raise ConflictError("没有待应用的修改提案", code="no_accepted_edits")
+        changeset = service.create_edit_draft(
+            task_id,
+            include_pending=True,
+            title="批量应用待确认修改",
+        )
+        result = service.apply(changeset.id, allow_local_bypass=True)
+    else:
+        authorized = service.authorized_changeset(task_id, kind="edit")
+        if authorized is None:
+            raise ConflictError(
+                "应用待确认修改需要先发起并批准 changeset_review 确认单",
+                code="changeset_review_required",
+                details={"changeset_id": None},
+            )
+        accepted_items = [
+            item for item in service.items(authorized.id) if item.status == "accepted"
+        ]
+        if not accepted_items:
+            service.consume_authorization(authorized.id)
+            session.commit()
+            raise ConflictError("没有待应用的修改提案", code="no_accepted_edits")
+        result = service.apply(
+            authorized.id,
+            allow_local_bypass=False,
+            approval_code="changeset_review_required",
+        )
     session.commit()
     return _apply_out(task_id, result)
 
@@ -235,53 +341,104 @@ def set_auto_apply(
 ) -> AutoApplyOut:
     store = TaskStore(session)
     task = store.require_task(task_id)
-    if payload.enabled:
-        # 守卫校验必须前置到修改内存属性之前：校验失败时不留下被改过的 task 对象。
-        require_approval_or_local(store, request, task_id, EDIT_BATCH_APPROVAL)
-    task.auto_apply_edits = bool(payload.enabled)
-    store.touch(task)
-
+    service = _service(request, session)
     actions: list[str] = []
-    if payload.enabled:
-        # 打开开关时把已经堆着的待确认提案一并处理，避免用户还被旧提案卡着。
+
+    if not payload.enabled:
+        task.auto_apply_edits = False
+        store.touch(task)
+        session.commit()
+        return AutoApplyOut(task_id=task_id, auto_apply_edits=False, actions=actions)
+
+    if _local_mode(request):
+        task.auto_apply_edits = True
+        store.touch(task)
         for row in store.edits(task_id):
             if row.status == "pending":
                 store.decide_edit(row.id, decision="accepted")
         session.flush()
         if any(row.status == "accepted" for row in store.edits(task_id)):
-            result = apply_task_edits(store, request, session, task_id)
+            changeset = service.create_edit_draft(task_id, title="自动应用修改提案")
+            result = service.apply(changeset.id, allow_local_bypass=True)
             actions.append(f"已自动应用 {len(result.applied_edit_ids)} 条待确认修改")
+        session.commit()
+        return AutoApplyOut(
+            task_id=task_id, auto_apply_edits=task.auto_apply_edits, actions=actions
+        )
+
+    # 非 local/test：必须先有用户批准的 changeset_review；任何被拒路径都不能改 task 属性。
+    authorized = service.authorized_changeset(task_id, kind="edit")
+    if authorized is not None:
+        accepted_items = [
+            item for item in service.items(authorized.id) if item.status == "accepted"
+        ]
+        if accepted_items:
+            result = service.apply(
+                authorized.id,
+                allow_local_bypass=False,
+                approval_code="changeset_review_required",
+            )
+            actions.append(f"已自动应用 {len(result.applied_edit_ids)} 条待确认修改")
+        else:
+            service.consume_authorization(authorized.id)
+        task.auto_apply_edits = True
+        store.touch(task)
+        session.commit()
+        return AutoApplyOut(
+            task_id=task_id, auto_apply_edits=task.auto_apply_edits, actions=actions
+        )
+
+    edits = [row for row in store.edits(task_id) if row.status in {"pending", "accepted"}]
+    if edits:
+        changeset = service.create_edit_draft(
+            task_id,
+            include_pending=True,
+            title="确认开启自动应用",
+            summary="批准后将自动应用已接受及待确认的修改提案，并开启后续自动应用。",
+        )
+        changeset_row = changeset
+    else:
+        changeset_id = _empty_edit_draft(
+            service,
+            store,
+            task_id,
+            title="确认开启自动应用",
+            summary="批准后将开启后续修改提案的自动应用。",
+        )
+        changeset_row = service.get(changeset_id)
+    confirmation = service.confirm(
+        changeset_row.id,
+        step_id="edits",
+        title="确认开启自动应用",
+        summary="批准后将通过统一 ChangeSet 应用修改并开启后续自动应用。",
+    )
+    # 被拒绝的路径需要留下审计记录与待确认单，因此显式提交后再返回 409。
     session.commit()
-    return AutoApplyOut(
-        task_id=task_id,
-        auto_apply_edits=task.auto_apply_edits,
-        actions=actions,
+    raise ConflictError(
+        "开启自动应用需要先由用户批准 changeset_review 确认单",
+        code="changeset_review_required",
+        details={
+            "changeset_id": changeset_row.id,
+            "confirmation_id": confirmation.id,
+        },
     )
 
 
 def apply_task_edits(store: TaskStore, request: Request, session: Any, task_id: str) -> Any:
-    """把已接受的提案写入副本；批量/脚本接口也复用这一入口。"""
-    ir = load_active_ir(session, task_id, request.app.state.artifact_store)
-    result = apply_accepted_edits(
-        store=store,
-        storage=request.app.state.artifact_store,
-        task_id=task_id,
-        ir=ir,
-        max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
-    )
-    store.mark_edits_applied(list(result.applied_edit_ids), artifact_id=result.artifact.id)
-    return result
-
-
-def _apply_out(task_id: str, result: Any) -> ApplyEditsOut:
-    return ApplyEditsOut(
-        task_id=task_id,
-        artifact=artifact_out(result.artifact),
-        changes=list(result.changes),
-        applied_edit_ids=list(result.applied_edit_ids),
-        skipped=list(result.skipped),
-        reused=result.reused,
-        applied_locators=[str(item.get("locator", "")) for item in result.changes],
+    """兼容旧内部调用：通过 ChangeSetService 应用已接受修改。"""
+    service = _service(request, session)
+    task = store.require_task(task_id)
+    accepted = [row for row in store.edits(task_id) if row.status == "accepted"]
+    if not accepted:
+        applied_id = _applied_edit_changeset(service, task_id, task.active_artifact_id)
+        if applied_id is not None:
+            return service.apply(applied_id)
+        raise ConflictError("没有已接受的修改提案", code="no_accepted_edits")
+    changeset = service.create_edit_draft(task_id, title="批量应用修改提案")
+    return service.apply(
+        changeset.id,
+        allow_local_bypass=_local_mode(request),
+        approval_code="changeset_review_required",
     )
 
 

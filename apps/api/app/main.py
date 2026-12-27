@@ -24,6 +24,7 @@ from app.api.analysis import router as analysis_router
 from app.api.artifacts import router as artifacts_router
 from app.api.audit_export import router as audit_export_router
 from app.api.catalog import router as catalog_router
+from app.api.changesets import router as changesets_router
 from app.api.conversations import router as conversations_router
 from app.api.edits import router as edits_router
 from app.api.exports import router as exports_router
@@ -78,6 +79,10 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             },
         )
         response.headers["x-request-id"] = request_id
+        route = request.scope.get("route")
+        if getattr(route, "deprecated", False):
+            response.headers["Deprecation"] = "true"
+            response.headers["Sunset"] = "M2-B"
         return response
 
 
@@ -157,7 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "idempotency-key",
             "last-event-id",
         ],
-        expose_headers=["x-request-id"],
+        expose_headers=["x-request-id", "Deprecation"],
     )
     app.add_middleware(RequestContextMiddleware)
     install_error_handlers(app)
@@ -178,6 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(edits_router)
     app.include_router(analysis_router)
     app.include_router(issues_router)
+    app.include_router(changesets_router)
 
     @app.get("/", include_in_schema=False)
     def index() -> dict[str, str]:

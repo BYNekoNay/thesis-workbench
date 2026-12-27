@@ -28,6 +28,8 @@ class ConfirmationKind(StrEnum):
     patch_plan = "patch_plan"
     # 批量接受/自动应用对话式修改提案。
     edit_batch = "edit_batch"
+    # 统一变更集（ChangeSet）审批：payload.changeset_id 精确绑定、一次性消费。
+    changeset_review = "changeset_review"
 
 
 class ConfirmationStatus(StrEnum):

@@ -45,8 +45,21 @@ def _upload_and_parse(client: TestClient, path: Path) -> str:
     assert approved.status_code == 200, approved.text
     # 这些用例测的是"应用建议"的业务逻辑，前置授权按人已批准处理。
     grant_approval(client, task_id, "rewrite_scope")
-    grant_approval(client, task_id, "suggestion_review")
     return task_id
+
+
+def _authorize_apply(client: TestClient, task_id: str) -> None:
+    """按新契约：先生成绑定 ChangeSet 的 changeset_review 并由用户批准。"""
+    requested = client.post(f"/api/v1/tasks/{task_id}/suggestions/request-apply-approval")
+    assert requested.status_code == 200, requested.text
+    confirmation = requested.json()
+    assert confirmation["kind"] == "changeset_review"
+    assert confirmation["payload"]["changeset_id"]
+    approved = client.post(
+        f"/api/v1/tasks/{task_id}/confirmations/{confirmation['id']}",
+        json={"decision": "approved"},
+    )
+    assert approved.status_code == 200, approved.text
 
 
 def _slices(client: TestClient, task_id: str) -> list[ParagraphSlice]:
@@ -127,6 +140,7 @@ def test_apply_accepted_suggestion_writes_derived_copy(
     _use_mock(agent_client, [(target, suggested)])
     suggestion = _generate(agent_client, task_id)[0]
     _decide(agent_client, suggestion["id"], "accepted")
+    _authorize_apply(agent_client, task_id)
 
     thesis_sha = _thesis_sha(agent_client, task_id)
     artifacts_before = _artifact_count(agent_client, task_id)
@@ -181,6 +195,7 @@ def test_only_accepted_suggestions_are_applied(agent_client: TestClient, tmp_pat
     by_paragraph = {item["paragraph_node_id"]: item for item in suggestions}
     _decide(agent_client, by_paragraph[first.id]["id"], "accepted")
     _decide(agent_client, by_paragraph[second.id]["id"], "rejected")
+    _authorize_apply(agent_client, task_id)
 
     response = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
     assert response.status_code == 200, response.text
@@ -202,6 +217,7 @@ def test_apply_without_accepted_suggestions_is_409(
     target = _slices(agent_client, task_id)[0]
     _use_mock(agent_client, [(target, target.text + "（已校对）")])
     _generate(agent_client, task_id)
+    _authorize_apply(agent_client, task_id)
     before = _artifact_count(agent_client, task_id)
 
     response = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
@@ -217,6 +233,7 @@ def test_apply_rechecks_protected_tokens(agent_client: TestClient, tmp_path: Pat
     _use_mock(agent_client, [(target, target.text + "（已校对）")])
     suggestion = _generate(agent_client, task_id)[0]
     _decide(agent_client, suggestion["id"], "accepted")
+    _authorize_apply(agent_client, task_id)
 
     # 模拟"接受之后建议被篡改"：绕过状态机直接把库里的文本改成丢保护项的内容。
     with _state(agent_client).session_factory() as session:

@@ -1,11 +1,6 @@
-"""润色应用计划：draft → confirmed → applied。
+"""润色应用计划 API（Deprecated 过渡适配层）。
 
-与修复计划同样的门禁：
-
-- 创建计划时把"已接受建议 → 段落重写操作"固化成快照，之后建议再变也不影响计划；
-- ``draft`` 状态不能 apply（409 ``plan_not_confirmed``）；
-- apply 前校验原稿哈希，重复 apply 返回同一份派生 Artifact；
-- 计划状态与派生产物 id 落库，审计导出可追溯。
+旧路径与 DTO 不变；内部委托 ``ChangeSetService``，同步投影 ``suggestion_plans``。
 """
 
 from __future__ import annotations
@@ -16,19 +11,13 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from app.agent.guards import WRITE_COPY_APPROVAL, require_approval_or_local
-from app.agent.layout_fix import latest_base_artifact
-from app.agent.rewrite_apply import apply_rewrite_operations, prepare_rewrite_operations
 from app.api.tasks import ArtifactOut, SessionDep, artifact_out
-from app.domain.errors import ConflictError, NotFoundError
-from app.models.agent import ArtifactRow, SuggestionPlanRow
-from app.persistence.artifacts import load_active_ir
-from app.persistence.store import TaskStore
-from docx_engine.patches import PatchOperation
+from app.domain.errors import ConflictError
+from app.models.agent import SuggestionPlanRow
+from app.persistence.store import TaskStore, new_id
+from app.services.changesets import LOCAL_ENVS, ChangeSetService
 
 router = APIRouter(prefix="/api/v1", tags=["suggestion-plans"])
-
-ACCEPTED = "accepted"
 
 
 class SuggestionPlanOut(BaseModel):
@@ -77,50 +66,51 @@ def _plan_out(row: SuggestionPlanRow) -> SuggestionPlanOut:
     )
 
 
+def _service(request: Request, session: Any) -> ChangeSetService:
+    return ChangeSetService(
+        session,
+        storage=request.app.state.artifact_store,
+        settings=request.app.state.settings,
+    )
+
+
+def _changeset_id(service: ChangeSetService, plan_id: str) -> str:
+    changeset_id = service.legacy_id("suggestion_plan", plan_id)
+    if service.get_optional(changeset_id) is None:
+        raise ConflictError(
+            "润色计划尚未同步到统一 ChangeSet，请先执行 ChangeSet 回填",
+            code="changeset_not_synced",
+        )
+    return changeset_id
+
+
 @router.post(
     "/tasks/{task_id}/suggestion-plans",
     response_model=SuggestionPlanOut,
     status_code=201,
     summary="从已接受建议生成润色应用计划（draft，快照操作）",
+    deprecated=True,
 )
 def create_suggestion_plan(
     task_id: str, request: Request, session: SessionDep
 ) -> SuggestionPlanOut:
-    store = TaskStore(session)
-    store.require_task(task_id)
-    base = latest_base_artifact(store, task_id)
-    if base is None or base.storage_path is None:
-        raise ConflictError("没有可应用的论文原稿", code="no_thesis_artifact")
-    ir = load_active_ir(session, task_id, request.app.state.artifact_store)
-
-    rows = store.suggestions(task_id)
-    if not any(row.status == ACCEPTED for row in rows):
-        raise ConflictError("没有已接受的润色建议", code="no_accepted_suggestions")
-
-    operations, skipped, applied_ids = prepare_rewrite_operations(ir, rows)
-    if not operations:
-        raise ConflictError(
-            "没有可应用的已接受建议",
-            code="no_applicable_suggestions",
-            details={"skipped": skipped},
-        )
-
-    row = store.create_suggestion_plan(
-        task_id=task_id,
-        base_artifact_id=base.id,
-        base_sha256=base.sha256,
-        suggestion_ids=applied_ids,
-        operations=[operation.to_dict() for operation in operations],
-        skipped=skipped,
+    service = _service(request, session)
+    plan_id = new_id("splan")
+    service.create_rewrite_draft(
+        task_id,
+        legacy_plan_id=plan_id,
+        title="润色应用计划",
+        summary="从已接受润色建议固化的段落重写快照",
     )
     session.commit()
-    return _plan_out(row)
+    return _plan_out(TaskStore(session).get_suggestion_plan(plan_id))
 
 
 @router.get(
     "/suggestion-plans/{plan_id}",
     response_model=SuggestionPlanOut,
     summary="查看润色应用计划",
+    deprecated=True,
 )
 def get_suggestion_plan(plan_id: str, session: SessionDep) -> SuggestionPlanOut:
     return _plan_out(TaskStore(session).get_suggestion_plan(plan_id))
@@ -130,13 +120,17 @@ def get_suggestion_plan(plan_id: str, session: SessionDep) -> SuggestionPlanOut:
     "/suggestion-plans/{plan_id}/confirm",
     response_model=SuggestionPlanOut,
     summary="确认润色应用计划（唯一能解锁 apply 的动作）",
+    deprecated=True,
 )
 def confirm_suggestion_plan(
     plan_id: str, request: Request, session: SessionDep
 ) -> SuggestionPlanOut:
     store = TaskStore(session)
-    existing = store.get_suggestion_plan(plan_id)
-    require_approval_or_local(store, request, existing.task_id, WRITE_COPY_APPROVAL)
+    store.get_suggestion_plan(plan_id)
+    service = _service(request, session)
+    changeset_id = _changeset_id(service, plan_id)
+    local_mode = request.app.state.settings.app_env.value in LOCAL_ENVS
+    service.approve_for_legacy(changeset_id, local_mode=local_mode)
     row = store.confirm_suggestion_plan(plan_id)
     session.commit()
     return _plan_out(row)
@@ -146,56 +140,36 @@ def confirm_suggestion_plan(
     "/suggestion-plans/{plan_id}/apply",
     response_model=ApplySuggestionPlanOut,
     summary="应用已确认的润色计划（写入派生 DOCX，幂等）",
+    deprecated=True,
 )
 def apply_suggestion_plan(
     plan_id: str, request: Request, session: SessionDep
 ) -> ApplySuggestionPlanOut:
     store = TaskStore(session)
     plan = store.get_suggestion_plan(plan_id)
-
     if plan.status == "draft":
         raise ConflictError("润色计划尚未确认，不能应用", code="plan_not_confirmed")
-
-    if plan.applied_artifact_id:
-        artifact = session.get(ArtifactRow, plan.applied_artifact_id)
-        if artifact is None:
-            raise NotFoundError("派生 Artifact", plan.applied_artifact_id)
-        result = plan.result or {}
-        return ApplySuggestionPlanOut(
-            plan=_plan_out(plan),
-            artifact=artifact_out(artifact),
-            changes=list(result.get("changes") or []),
-            reused=True,
+    service = _service(request, session)
+    changeset_id = _changeset_id(service, plan_id)
+    try:
+        result = service.apply(
+            changeset_id,
+            allow_local_bypass=True,
+            approval_code="changeset_review_required",
         )
-
-    thesis = session.get(ArtifactRow, plan.base_artifact_id)
-    if thesis is None or thesis.storage_path is None:
-        raise NotFoundError("原稿 Artifact", plan.base_artifact_id)
-    if thesis.sha256 != plan.base_sha256:
-        raise ConflictError("原稿哈希与计划基线不一致", code="artifact_integrity_error")
-
-    operations = [PatchOperation.from_dict(item) for item in plan.operations]
-    applied = apply_rewrite_operations(
-        store=store,
-        storage=request.app.state.artifact_store,
-        task_id=plan.task_id,
-        thesis=thesis,
-        operations=operations,
-        suggestion_ids=list(plan.suggestion_ids),
-        skipped=list(plan.skipped),
-        max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
-    )
-    store.mark_suggestion_plan_applied(
-        plan.id,
-        artifact_id=applied.artifact.id,
-        result={"changes": list(applied.changes), "sha256": applied.artifact.sha256},
-    )
+    except ConflictError as exc:
+        if exc.code == "changeset_base_stale":
+            raise ConflictError(
+                "原稿哈希与计划基线不一致", code="artifact_integrity_error"
+            ) from exc
+        raise
     session.commit()
+    plan = store.get_suggestion_plan(plan_id)
     return ApplySuggestionPlanOut(
         plan=_plan_out(plan),
-        artifact=artifact_out(applied.artifact),
-        changes=list(applied.changes),
-        reused=applied.reused,
+        artifact=artifact_out(result.artifact),
+        changes=list(result.changes),
+        reused=result.reused,
     )
 
 

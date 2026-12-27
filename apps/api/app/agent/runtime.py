@@ -193,7 +193,10 @@ class TaskRuntime:
             ConfirmationKind.suggestion_review.value,
             ConfirmationKind.edit_batch.value,
         }
-        if confirmation.kind == ConfirmationKind.agent_external_call.value or (
+        if confirmation.kind in {
+            ConfirmationKind.agent_external_call.value,
+            ConfirmationKind.changeset_review.value,
+        } or (
             confirmation.kind in auxiliary_kinds
             and (
                 confirmation.step_id in {"suggestions", "edits"}
@@ -220,6 +223,10 @@ class TaskRuntime:
                     },
                     actor=Actor.user,
                 )
+            if confirmation.kind == ConfirmationKind.changeset_review.value:
+                from app.services.changesets import ChangeSetService
+
+                ChangeSetService(self.store.session).sync_confirmation_resolution(confirmation)
             return self.view(task)
 
         if status is not TaskStatus.awaiting_confirmation:

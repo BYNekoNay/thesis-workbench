@@ -338,6 +338,80 @@ class IssueDecisionRow(Base):
     )
 
 
+class ChangeSetRow(Base):
+    """统一变更集聚合根：所有写副本动作的唯一审批与应用单元。"""
+
+    __tablename__ = "changesets"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    base_artifact_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    base_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    approval_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    applied_artifact_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    source_refs: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("ix_changesets_task_status", "task_id", "status"),)
+
+
+class ChangeSetItemRow(Base):
+    """ChangeSet 内的单条变更：before/after 创建即冻结，仅 status 可变。"""
+
+    __tablename__ = "changeset_items"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    changeset_id: Mapped[str] = mapped_column(
+        String(40),
+        ForeignKey("changesets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    locator: Mapped[str] = mapped_column(String(200), nullable=False)
+    node_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    operation: Mapped[str] = mapped_column(String(40), nullable=False)
+    target: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    before: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    after: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(24), nullable=False)
+    source_ref: Mapped[str] = mapped_column(String(160), nullable=False)
+    severity: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    risk: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    diff: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    order_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "changeset_id",
+            "source",
+            "source_ref",
+            "locator",
+            "operation",
+            name="uq_changeset_items_identity",
+        ),
+    )
+
+
+Index("ix_changeset_items_changeset_status", ChangeSetItemRow.changeset_id, ChangeSetItemRow.status)
+
+
 class ConversationRow(Base):
     """一个任务一条对话。
 
@@ -388,6 +462,8 @@ class MessageRow(Base):
 __all__ = [
     "ArtifactRow",
     "Base",
+    "ChangeSetItemRow",
+    "ChangeSetRow",
     "ConfirmationRow",
     "ConversationRow",
     "EditRow",

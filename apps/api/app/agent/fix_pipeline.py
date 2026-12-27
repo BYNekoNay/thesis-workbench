@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -211,6 +211,7 @@ def _apply_new_edits(
     categories: set[str],
     max_bytes: int,
     apply: bool,
+    edit_apply_callback: Callable[[list[str]], Any] | None = None,
 ) -> dict[str, Any]:
     """跑结构/编号修复并应用“本轮新增”提案；也应用用户已经接受的编辑。"""
     before = {row.id for row in store.edits(task_id)}
@@ -256,22 +257,27 @@ def _apply_new_edits(
             store.decide_edit(row.id, decision="accepted")
     session.flush()
 
-    # 补丁基稿是 active 派生稿时，原文核对必须用它自己的 IR，
-    # 否则 locator 指向的段落文本仍是原稿，会把已改过的段落判成“原文已变”。
-    base = latest_base_artifact(store, task_id)
-    ir = (
-        _artifact_ir(session, storage, task_id, base)
-        if base is not None
-        else load_task_ir(session, task_id)
-    )
-    result = apply_accepted_edits(
-        store=store,
-        storage=storage,
-        task_id=task_id,
-        ir=ir,
-        max_bytes=max_bytes,
-    )
-    store.mark_edits_applied(list(result.applied_edit_ids), artifact_id=result.artifact.id)
+    if edit_apply_callback is not None:
+        result = edit_apply_callback(
+            [row.id for row in store.edits(task_id) if row.status == "accepted"]
+        )
+    else:
+        # 补丁基稿是 active 派生稿时，原文核对必须用它自己的 IR，
+        # 否则 locator 指向的段落文本仍是原稿，会把已改过的段落判成“原文已变”。
+        base = latest_base_artifact(store, task_id)
+        ir = (
+            _artifact_ir(session, storage, task_id, base)
+            if base is not None
+            else load_task_ir(session, task_id)
+        )
+        result = apply_accepted_edits(
+            store=store,
+            storage=storage,
+            task_id=task_id,
+            ir=ir,
+            max_bytes=max_bytes,
+        )
+        store.mark_edits_applied(list(result.applied_edit_ids), artifact_id=result.artifact.id)
     session.flush()
     return {
         "structure": structure,
@@ -427,6 +433,8 @@ def run_fix_pipeline(
     categories: Iterable[str] = ALL_CATEGORIES,
     max_passes: int = 2,
     apply: bool = True,
+    edit_apply_callback: Callable[[list[str]], Any] | None = None,
+    typography_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> FixRunReport:
     """执行统一修复管线。返回报告；调用方负责 commit。"""
     selected = {category for category in categories if category in ALL_CATEGORIES}
@@ -469,6 +477,7 @@ def run_fix_pipeline(
                     categories=selected,
                     max_bytes=max_bytes,
                     apply=apply,
+                    edit_apply_callback=edit_apply_callback,
                 )
             except ConflictError as exc:
                 if exc.code == "no_accepted_edits":
@@ -485,7 +494,8 @@ def run_fix_pipeline(
             cumulative_changes["edits"] += int(fix_result.get("applied") or 0)
 
         if "typography" in selected:
-            layout = fix_typography(
+            typo_runner = typography_fn or fix_typography
+            layout = typo_runner(
                 store=store,
                 session=session,
                 task_id=task_id,
