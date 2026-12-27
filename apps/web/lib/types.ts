@@ -234,6 +234,21 @@ export type ApplyEditsResult = {
   applied_locators: string[];
 };
 
+export type RedlineDiffInfo = {
+  included: boolean;
+  reason?: string | null;
+  path?: string | null;
+  text_changes?: number;
+  format_changes?: number;
+  skipped_complex?: number;
+  paragraphs_inserted?: number;
+  paragraphs_deleted?: number;
+  summary_count?: number;
+  error?: string | null;
+  source_type?: string;
+  result_type?: string;
+};
+
 export type ExportPreview = {
   task_id: string;
   audit_checksum: string;
@@ -245,6 +260,7 @@ export type ExportPreview = {
   pending_suggestions: number;
   requires_acknowledgement: boolean;
   warnings: string[];
+  redline_diff?: RedlineDiffInfo | null;
 };
 
 export type ExportBundle = {

@@ -280,12 +280,17 @@ def build_layout_operations(
             if not isinstance(expected, str) or not expected.strip():
                 skip(path, locator, finding, "页码格式期望值非法，已降级为人工处理")
                 continue
-            ops[("set_page_number_format", locator)] = {
+            key = ("set_page_number_format", locator)
+            existing = ops.get(key)
+            ops[key] = {
                 "op": "set_page_number_format",
                 "target_locator": locator,
-                "old_value": finding.get("current"),
-                "new_value": {"format": expected},
-                "rule_id": path,
+                "old_value": existing["old_value"] if existing else finding.get("current"),
+                "new_value": {
+                    **(existing["new_value"] if existing else {}),
+                    "format": expected,
+                },
+                "rule_id": existing["rule_id"] if existing else path,
                 "confidence": 1.0,
             }
             continue
@@ -295,12 +300,17 @@ def build_layout_operations(
             if start is None:
                 skip(path, locator, finding, "起始页码期望值非法，已降级为人工处理")
                 continue
-            ops[("set_page_number_format", locator)] = {
+            key = ("set_page_number_format", locator)
+            existing = ops.get(key)
+            ops[key] = {
                 "op": "set_page_number_format",
                 "target_locator": locator,
-                "old_value": finding.get("current"),
-                "new_value": {"start": start},
-                "rule_id": path,
+                "old_value": existing["old_value"] if existing else finding.get("current"),
+                "new_value": {
+                    **(existing["new_value"] if existing else {}),
+                    "start": start,
+                },
+                "rule_id": existing["rule_id"] if existing else path,
                 "confidence": 1.0,
             }
             continue

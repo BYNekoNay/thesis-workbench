@@ -114,10 +114,32 @@ def test_deterministic_text_extraction_covers_common_clauses() -> None:
         assert 0.0 < evidence.confidence <= 1.0
         assert evidence.line is not None and evidence.line >= 1
 
-    # 摘要字数要求当前没有检查器路径：不造空壳规则，进入未识别条款提示
+    # 摘要字数条款已升级为真实规则（300 字左右 → 270–330 字）
+    assert rules["abstract.zh.min_chars"].value == 270
+    assert rules["abstract.zh.max_chars"].value == 330
+    assert (rules["abstract.zh.min_chars"].source.quote or "").endswith("300字左右")
     assert "styles.body.size_pt" not in result.unresolved_clauses
-    assert any("摘要字数" in item for item in result.unresolved_clauses)
-    assert any("300字" in item for item in result.unresolved_clauses)
+    assert not any("摘要字数" in item for item in result.unresolved_clauses)
+
+
+def test_abstract_char_limits_cover_range_min_max_and_fallback() -> None:
+    ranged = extract_rules_from_text("中文摘要：小四号宋体，300-500字。")
+    assert ranged.pack.rules["abstract.zh.min_chars"].value == 300
+    assert ranged.pack.rules["abstract.zh.max_chars"].value == 500
+    assert not any("摘要字数" in item for item in ranged.unresolved_clauses)
+
+    minimum = extract_rules_from_text("中文摘要不少于300字。")
+    assert minimum.pack.rules["abstract.zh.min_chars"].value == 300
+    assert "abstract.zh.max_chars" not in minimum.pack.rules
+
+    maximum = extract_rules_from_text("中文摘要不超过500字。")
+    assert maximum.pack.rules["abstract.zh.max_chars"].value == 500
+    assert "abstract.zh.min_chars" not in maximum.pack.rules
+
+    # 无法识别的摘要字数写法不能造空壳规则，必须进入人工核对提示
+    fallback = extract_rules_from_text("中文摘要字数须与正文字数匹配，约三百字为宜。")
+    assert "abstract.zh.min_chars" not in fallback.pack.rules
+    assert any("摘要字数" in item for item in fallback.unresolved_clauses)
 
 
 def test_extraction_is_deterministic_for_same_input() -> None:

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RedlineSummary } from "@/components/common/RedlineSummary";
 import type { ExportPreview } from "@/lib/types";
 
 export function ExportModal({
@@ -42,6 +43,7 @@ export function ExportModal({
                 待决定润色建议：{preview.pending_suggestions} 条（可在右侧「润色建议」面板审阅）
               </li>
             </ul>
+            <RedlineSummary redline={preview.redline_diff} testId="export-modal-redline" />
           </div>
 
           {preview.warnings.length > 0 ? (

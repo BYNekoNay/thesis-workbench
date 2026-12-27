@@ -99,6 +99,7 @@ def test_export_preview_reports_scope_and_risks(agent_client: TestClient, tmp_pa
     assert body["pending_confirmation"]["kind"] == "audit_review"
     assert body["requires_acknowledgement"] is True
     assert any("原稿相同" in warning for warning in body["warnings"])
+    assert body["redline_diff"] == {"included": False, "reason": "no_derived"}
 
 
 def test_export_requires_acknowledgement_then_bundles_audit(
@@ -283,6 +284,15 @@ def test_export_includes_redline_diff_docx(agent_client: TestClient, tmp_path: P
 
     task_id = _prepare_rules_task(agent_client, tmp_path)
     derived = _apply_patch_plan(agent_client, task_id)
+    preview = agent_client.get(f"/api/v1/tasks/{task_id}/export-preview")
+    assert preview.status_code == 200, preview.text
+    preview_redline = preview.json()["redline_diff"]
+    assert preview_redline["included"] is True
+    assert preview_redline["path"] == "documents/redline-diff.docx"
+    assert isinstance(preview_redline["text_changes"], int)
+    assert isinstance(preview_redline["format_changes"], int)
+    assert isinstance(preview_redline["skipped_complex"], int)
+    assert preview_redline["text_changes"] + preview_redline["format_changes"] > 0
     created = agent_client.post(
         f"/api/v1/tasks/{task_id}/exports", json={"acknowledged_risks": True}
     )

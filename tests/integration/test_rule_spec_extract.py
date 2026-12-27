@@ -94,10 +94,19 @@ def test_from_spec_text_creates_draft_and_version_chain(agent_client: TestClient
     assert first_evidence["evidence"]
     assert 0 < first_evidence["confidence"] <= 1
     assert first_evidence["line"] is not None
-    assert any("摘要字数" in item for item in body["unresolved_clauses"])
     paths = {rule["path"] for rule in pack["rules"]}
     assert "styles.body.size_pt" in paths
     assert "page.margins.left_mm" in paths
+    # 摘要字数已从“未识别条款”升级为真实规则（300 字左右 → 270-330 字）
+    assert "abstract.zh.min_chars" in paths
+    assert "abstract.zh.max_chars" in paths
+    assert not any("摘要字数" in item for item in body["unresolved_clauses"])
+    abstract_rules = {
+        item["path"]: item for item in pack["rules"] if item["path"].startswith("abstract.zh.")
+    }
+    assert abstract_rules["abstract.zh.min_chars"]["value"] == 270
+    assert abstract_rules["abstract.zh.max_chars"]["value"] == 330
+    assert any(item["path"] == "abstract.zh.min_chars" for item in body["evidence"])
 
     current = agent_client.get(f"/api/v1/tasks/{task_id}/rules")
     assert current.status_code == 200, current.text

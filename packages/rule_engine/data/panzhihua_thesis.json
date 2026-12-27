@@ -36,6 +36,16 @@
       "quote": "小四号宋体，20磅行距, 要求300字左右"
     },
     {
+      "path": "abstract.zh.min_chars",
+      "value": 270,
+      "quote": "小四号宋体，20磅行距, 要求300字左右"
+    },
+    {
+      "path": "abstract.zh.max_chars",
+      "value": 330,
+      "quote": "小四号宋体，20磅行距, 要求300字左右"
+    },
+    {
       "path": "keywords.zh.size_pt",
       "value": 12.0,
       "quote": "关键词  ＸＸＸＸ，ＸＸＸＸ，ＸＸＸＸＸ，ＸＸＸＸＸ（3-5个,逗号分隔,小四号宋体）"

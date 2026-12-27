@@ -2,6 +2,7 @@
 
 import { LocatorChip } from "@/components/common/LocatorChip";
 import { Pill } from "@/components/common/Pill";
+import { RedlineSummary } from "@/components/common/RedlineSummary";
 import { DocumentPreview } from "@/components/preview/DocumentPreview";
 import { TaskSidebar } from "@/components/task/TaskSidebar";
 import type { AuditController } from "@/hooks/useAudit";
@@ -11,6 +12,7 @@ import type { ProposalsController } from "@/hooks/useProposals";
 import type { RulesController } from "@/hooks/useRules";
 import type { TaskLoaderController } from "@/hooks/useTaskLoader";
 import { openArtifactDownload } from "@/lib/access";
+import { redlineDiffFromManifest } from "@/lib/workspace/exportHelpers";
 import {
   auditCountsOf,
   latestEditedOf,
@@ -70,6 +72,8 @@ export function StepCompareExport({
     .find((item) => item.kind === "export_review" && item.status === "pending");
   const exportBundle = state.exported;
   const exportArtifact = exportBundle?.artifact;
+  const exportedRedline = redlineDiffFromManifest(exportBundle?.manifest);
+  const previewRedline = state.exportPreviewData?.redline_diff;
   const busy = state.busy !== null || state.changesetBusy;
   const renderPdfAvailable = state.health?.capabilities?.render_pdf;
   const appliedResult = changeset?.status === "applied" ? changeset.result : null;
@@ -233,6 +237,7 @@ export function StepCompareExport({
                 审计计数：P0 {counts.P0} / P1 {counts.P1} / P2 {counts.P2} / P3 {counts.P3}；
                 导出前建议先在第二步复核残余问题。
               </p>
+              <RedlineSummary redline={previewRedline} testId="export-preview-redline" />
               {pendingExport ? (
                 <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
                   <p>待批准导出确认单（{pendingExport.id}），批准后生成导出包。</p>
@@ -261,6 +266,7 @@ export function StepCompareExport({
                   <p>
                     导出包已就绪：{exportArtifact.name}（{exportArtifact.size_bytes} B）
                   </p>
+                  <RedlineSummary redline={exportedRedline} testId="export-result-redline" />
                   {exportArtifact.download_path ? (
                     <button
                       type="button"

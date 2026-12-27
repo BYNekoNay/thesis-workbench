@@ -34,6 +34,7 @@ services:
       dockerfile: apps/api/Dockerfile
     environment:
       TSW_APP_ENV: prod
+      TSW_API_TOKEN: ${TSW_API_TOKEN:-}
       TSW_DATABASE_URL: postgresql+psycopg://tsw:tsw@postgres:5432/tsw
       TSW_REDIS_URL: redis://redis:6379/0
       TSW_MODEL_PROVIDER: mock

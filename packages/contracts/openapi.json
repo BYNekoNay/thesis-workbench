@@ -1931,6 +1931,11 @@
             "title": "Pending Suggestions",
             "type": "integer"
           },
+          "redline_diff": {
+            "additionalProperties": true,
+            "title": "Redline Diff",
+            "type": "object"
+          },
           "requires_acknowledgement": {
             "title": "Requires Acknowledgement",
             "type": "boolean"

@@ -471,6 +471,58 @@ def _extract_keyword_separator(clause: str, *, english: bool) -> str | None:
     return None
 
 
+def _extract_abstract_zh_char_limits(clause: str) -> list[tuple[str, int, float]]:
+    """抽取中文摘要字数要求；返回 (rule_path, limit, confidence) 列表。
+
+    支持「300-500 字」「300 字左右」「不少于/至少 300 字」「不超过/最多 500 字」
+    等常见写法；「左右」按 ±10% 折算上下限，保证取值确定、可复核。
+    """
+    if "英文摘要" in clause and "中文摘要" not in clause:
+        return []
+    if not re.search(r"\d{2,4}\s*字", clause):
+        return []
+    range_match = re.search(r"(\d{2,4})\s*[-~～—–至到]\s*(\d{2,4})\s*字", clause)
+    if range_match is not None:
+        low, high = int(range_match.group(1)), int(range_match.group(2))
+        if 30 <= low <= high <= 5000:
+            return [
+                ("abstract.zh.min_chars", low, 0.92),
+                ("abstract.zh.max_chars", high, 0.92),
+            ]
+    min_match = re.search(
+        r"(?:不少于|不低于|至少|最低)\s*(\d{2,4})\s*字|(\d{2,4})\s*字\s*(?:及以上|以上)",
+        clause,
+    )
+    if min_match is not None:
+        raw = min_match.group(1) or min_match.group(2)
+        value = int(raw)
+        if 30 <= value <= 5000:
+            return [("abstract.zh.min_chars", value, 0.9)]
+    max_match = re.search(
+        r"(?:不超过|不多于|最多|至多|最高)\s*(\d{2,4})\s*字|(\d{2,4})\s*字\s*(?:及以内|以内|以下)",
+        clause,
+    )
+    if max_match is not None:
+        raw = max_match.group(1) or max_match.group(2)
+        value = int(raw)
+        if 30 <= value <= 5000:
+            return [("abstract.zh.max_chars", value, 0.9)]
+    around_match = re.search(
+        r"(?:约|大约|大概)?\s*(\d{2,4})\s*字\s*(?:左右|上下)|(?:约|大约|大概)\s*(\d{2,4})\s*字",
+        clause,
+    )
+    if around_match is not None:
+        raw = around_match.group(1) or around_match.group(2)
+        center = int(raw)
+        if 30 <= center <= 5000:
+            tolerance = max(1, round(center * 0.1))
+            return [
+                ("abstract.zh.min_chars", center - tolerance, 0.82),
+                ("abstract.zh.max_chars", center + tolerance, 0.82),
+            ]
+    return []
+
+
 def _extract_caption_position(clause: str) -> str | None:
     if re.search(r"上方|上面|表上|图上|置于[^，,。；;]{0,4}上", clause):
         return "above"
@@ -952,6 +1004,10 @@ def _extract_style_clauses(
             allow_en=False,
             allow_bold=False,
         )
+        for path, limit, confidence in _extract_abstract_zh_char_limits(clause):
+            added += builder.add(
+                path, limit, clause, segment, filename=filename, confidence=confidence
+            )
     if is_abstract_en and not is_keywords_en:
         added += _add_common_format(
             builder,
@@ -1093,13 +1149,6 @@ def _extract_from_segments(
     clauses = _split_clauses(segments)
     unresolved: list[str] = []
 
-    # 先在独立遍历里记录摘要字数要求（规则引擎暂无对应路径，绝不建空壳规则）
-    for clause, _segment in clauses:
-        if ("摘要" in clause or "abstract" in clause.lower()) and re.search(
-            r"\d{2,4}\s*字(?:左右|以内|以上)?", clause
-        ):
-            unresolved.append(f"摘要字数要求未纳入自动规则（请人工核对）：{clause[:160]}")
-
     for clause, segment in clauses:
         before = len(builder.rules)
         added = 0
@@ -1107,6 +1156,14 @@ def _extract_from_segments(
         added += _extract_structure_clause(builder, clause, segment, filename=filename)
         added += _extract_table_figure_clause(builder, clause, segment, filename=filename)
         added += _extract_style_clauses(builder, clause, segment, filename=filename)
+        # 摘要字数条款写法超出确定性解析覆盖范围时，明确进入人工核对提示；
+        # 常见写法已在 _extract_style_clauses 中抽成真实规则。
+        if (
+            ("摘要" in clause or "abstract" in clause.lower())
+            and re.search(r"\d{2,4}\s*字", clause)
+            and not _extract_abstract_zh_char_limits(clause)
+        ):
+            unresolved.append(f"摘要字数要求无法自动识别（请人工核对）：{clause[:160]}")
         # 明显是格式条款但当前确定性解析器未覆盖，明确提示
         if (
             added == 0
@@ -1275,6 +1332,8 @@ def _sanitize_llm_value(path: str, value: Any) -> tuple[bool, Any]:
             "keywords.zh.count_max",
             "keywords.en.count_min",
             "keywords.en.count_max",
+            "abstract.zh.min_chars",
+            "abstract.zh.max_chars",
             "headings.max_level",
             "page.sections.page_number_start",
             "page.sections.body_page_number_start",

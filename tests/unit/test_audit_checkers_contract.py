@@ -36,7 +36,7 @@ def test_checker_registry_declares_disjoint_supported_rules() -> None:
             owners[rule_path] = module.__name__
     assert frozenset(owners) == SUPPORTED_RULES
     assert SUPPORTED_RULE_PATHS == SUPPORTED_RULES
-    assert len(SUPPORTED_RULES) == 121
+    assert len(SUPPORTED_RULES) == 123
 
 
 def test_audit_module_is_thin_and_keeps_public_symbols() -> None:

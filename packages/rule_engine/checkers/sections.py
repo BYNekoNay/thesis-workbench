@@ -38,6 +38,8 @@ SUPPORTED_RULES: frozenset[str] = frozenset(
         "abstract.zh.size_pt",
         "abstract.zh.font_cn",
         "abstract.zh.line_spacing_pt",
+        "abstract.zh.min_chars",
+        "abstract.zh.max_chars",
         "keywords.zh.size_pt",
         "keywords.zh.font_cn",
         "keywords.zh.line_spacing_pt",
@@ -154,6 +156,39 @@ def run(ctx: AuditContext) -> None:
         "abstract.zh.line_spacing_pt",
         category="abstract",
     )
+    abstract_zh = sections.get("abstract_zh")
+    if abstract_zh is not None:
+        abstract_text = "".join(
+            node.text or "" for node in abstract_zh.nodes if node.kind is NodeKind.paragraph
+        )
+        # 字数按“去掉空白后的可见字符数”统计，结果确定且不依赖分词/模型。
+        char_count = len(re.sub(r"\s+", "", abstract_text))
+        if char_count > 0:
+            for rule_path, is_lower, label in (
+                ("abstract.zh.min_chars", True, "不足"),
+                ("abstract.zh.max_chars", False, "超限"),
+            ):
+                limit_rule = rules.get(rule_path)
+                if limit_rule is None:
+                    continue
+                limit_value = _number(limit_rule.value)
+                if limit_value is None or limit_value <= 0:
+                    continue
+                limit = int(limit_value)
+                violated = char_count < limit if is_lower else char_count > limit
+                if not violated:
+                    continue
+                add(
+                    severity=Severity.P2,
+                    category="abstract",
+                    rule=limit_rule,
+                    message=f"中文摘要字数{label}：当前 {char_count} 字，"
+                    f"{'少于下限' if is_lower else '超过上限'} {limit} 字",
+                    locator=abstract_zh.marker_locator,
+                    current=char_count,
+                    expected=limit,
+                    node_id=abstract_zh.marker.id,
+                )
     check_section_typography(
         ctx,
         "keywords_zh",
@@ -216,8 +251,13 @@ def run(ctx: AuditContext) -> None:
         separator_rule = rules.get("keywords.zh.separator")
         if separator_rule is not None:
             expected_sep = str(separator_rule.value)
+            # 英文分隔符规则常写作 "; "（分号 + 空格），Word 文本里实际匹配的是单个分号；
+            # 比较时忽略期望值首尾空白，避免把规范写法误报为错误。
+            expected_separator_char = expected_sep.strip()[:1] or expected_sep
             found_separators = re.findall(r"[，,；;]", body_text)
-            wrong_separators = sorted({item for item in found_separators if item != expected_sep})
+            wrong_separators = sorted(
+                {item for item in found_separators if item != expected_separator_char}
+            )
             if wrong_separators:
                 add(
                     severity=Severity.P3,
@@ -266,8 +306,13 @@ def run(ctx: AuditContext) -> None:
         separator_rule = rules.get("keywords.en.separator")
         if separator_rule is not None:
             expected_sep = str(separator_rule.value)
+            # 英文分隔符规则常写作 "; "（分号 + 空格），Word 文本里实际匹配的是单个分号；
+            # 比较时忽略期望值首尾空白，避免把规范写法误报为错误。
+            expected_separator_char = expected_sep.strip()[:1] or expected_sep
             found_separators = re.findall(r"[，,；;]", body_text)
-            wrong_separators = sorted({item for item in found_separators if item != expected_sep})
+            wrong_separators = sorted(
+                {item for item in found_separators if item != expected_separator_char}
+            )
             if wrong_separators:
                 add(
                     severity=Severity.P3,

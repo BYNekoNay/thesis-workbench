@@ -5,43 +5,75 @@
 
 - 产品与技术判断：[产品调研与技术方案.md](产品调研与技术方案.md)
 - 落地计划（0.1–0.5）：[论文规范工作台-Agent-0.1-0.5-实施计划.md](docs/plans/论文规范工作台-Agent-0.1-0.5-实施计划.md)
+- 版本演进记录：[CHANGELOG.md](CHANGELOG.md)
 
-> 当前进度：**U-001 … U-006 的核心链路已完成**（骨架、Agent 运行期、模型网关、文档解析、
-> 规则审计、确定性修复）。已经能离线跑通："上传模板与论文 → 确认规则 → 审计定位问题 →
-> 生成修复计划 → 确认 → 只改副本 → 重新复核"。
-> U-007 已落地**图/表/公式/引用关系检查**、**按类别的 precision/recall 评测**、
-> **段落润色建议三接口**（切片、保护项校验、逐条决策）、**已接受建议的派生副本**、
-> **完整审计记录导出**与**导出打包（ZIP Artifact）**。关系检查已并入任务步骤流；
-> 润色步骤通过创建任务时的 `content_review=true` 显式开启，且必须先确认发送范围才会调用模型。
-> 应用建议与导出都只读原稿、只写新的 Artifact；应用还支持 draft → confirm → apply 计划门禁。
-> 核心链路只依赖 Python 包；LibreOffice / OCR 都是可选增强，跨页与页码先用纯 Python 版式估算。
-> Web 端已有**单页工作台闭环**：任务历史切换 → 上传 → 确认 → 审计/关系 → 规则包编辑与学校预设 →
-> 润色建议/修复计划 → 导出 ZIP；SSE 具名事件自动重连、版本缓存清理与慢请求防覆盖已落地。
-> 页面渲染在没装 LibreOffice 的机器上会明确报不可用。
->
-> 2026-12 已完成一轮 68 个 GitHub Issue 的系统性加固（数据库/SQLite 并发、路径与日志脱敏、Bearer 鉴权、
-> 文档引擎保真、版本链统一、确认/导出/审计事务、解析与规则覆盖、前端交互与部署）。
-> 详细追踪见 [docs/issue-tracking.md](docs/issue-tracking.md)。
+> 当前版本：**v1.0.0**。已打通「上传论文与规范 → 选择/抽取规则包 → 审计定位 → 确认 ChangeSet →
+> 只改副本并复核 → 对比预览与导出（含 Word 原生修订对比稿）」的完整闭环。
+> 核心链路默认使用本地 SQLite + mock 模型，**无外部依赖、零配置可跑**；LibreOffice 仅用于可选的
+> PDF/截图渲染，缺失时自动降级为 DOCX 预览与 `redline-diff.docx` 交付。
+> 历史细节见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/issue-tracking.md](docs/issue-tracking.md)。
 
-## 快速开始（Windows）
+## 5 分钟快速开始
+
+### 路径 A：本地单机零配置体验（推荐先跑这条）
+
+不需要 `.env`、Redis、Postgres、LibreOffice 或任何 API Key：默认使用 SQLite（`var/dev.db`）、
+本地制品目录（`var/artifacts`）与 `mock` 模型网关，论文内容不出本机。
 
 ```powershell
-# 一次性准备：Python 3.12 venv、后端依赖、前端依赖、初始迁移
+# 1) 一次性准备：Python 3.12 venv、后端依赖（含 dev）、pnpm 前端依赖、初始迁移
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
 
-# 启动：先迁移，再起 API(8000) 与 Web(3000)
+# 2) 启动：先 alembic upgrade head，再启动 Web(3000) 与 API(8000，默认 --reload)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1
 
-# 质量门禁：pytest + ruff + pyright + 前端 typecheck/lint
+# 可选：只起 API（批量脚本/API 调试）；或跳过迁移、关闭热重载
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1 -NoWeb
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1 -SkipMigrate -NoReload
+
+# 质量门禁：pytest + ruff + pyright + 前端 typecheck/lint/test
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 
-# 离线冒烟：迁移 + 健康检查 + 完整 Agent 闭环（创建任务 → 两次确认 → 完成）
+# 离线冒烟：临时 SQLite + alembic + worker 探测 + 健康检查 + 闭环演示
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke.ps1
 ```
 
-- 装了 PowerShell 7 可以把 `powershell -NoProfile -ExecutionPolicy Bypass` 换成 `pwsh`。
-- 装了 `make` 的机器可以用 `make bootstrap` / `make dev` / `make test` / `make smoke`，等价转发。
-- 打开 <http://127.0.0.1:8000/docs> 直接在 Swagger 里点完整流程；<http://127.0.0.1:3000> 是最小工作台。
+- 打开 <http://127.0.0.1:3000> 进入三步工作台；<http://127.0.0.1:8000/docs> 是 Swagger API 文档。
+- 装了 PowerShell 7 可把 `powershell -NoProfile -ExecutionPolicy Bypass` 换成 `pwsh`；
+  装了 `make` 也可用 `make bootstrap` / `make dev` / `make test` / `make smoke`。
+- 未安装 LibreOffice 时，`GET /api/v1/health` 会返回 `capabilities.render_pdf = false`，页面会直接提示
+  使用 DOCX 预览与 Word 修订对比稿（`documents/redline-diff.docx`），不会等到导出时才报 409。
+
+### 路径 B：Docker 鉴权部署（Postgres + Redis + API + Web）
+
+`docker-compose.yml` 编排 postgres:16-alpine、redis:7-alpine、api、web，所有端口只绑定
+`127.0.0.1`（5432 / 6379 / 8000 / 3000）。API 容器使用 `TSW_APP_ENV=prod`，因此所有
+`/api/v1/*` 受保护接口都要求 `Authorization: Bearer <TSW_API_TOKEN>`（`/api/v1/health` 始终放行）。
+
+```powershell
+# 在启动前为 API 与 Web 注入同一个 Bearer Token（请替换为足够长的随机值）
+$env:TSW_API_TOKEN = "replace-with-a-long-random-token"
+$env:NEXT_PUBLIC_TSW_API_TOKEN = $env:TSW_API_TOKEN
+
+# 构建并后台启动；api 容器启动时自动执行 alembic upgrade head
+docker compose up --build -d
+
+# 查看状态 / 验证健康检查（健康检查无需 Token）
+docker compose ps
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
+
+# 停止并保留数据卷（pgdata / artifacts）；加 -v 才会清空数据
+docker compose down
+```
+
+- `TSW_API_TOKEN` 通过 `docker-compose.yml` 注入 API 容器的 `TSW_API_TOKEN`；
+  `NEXT_PUBLIC_TSW_API_TOKEN` 是 Web 的**构建参数**，修改 Token 后需要重新
+  `docker compose up --build -d` 才会生效。两者保持一致，否则工作台会收到 401。
+- Web 浏览器端访问 `http://127.0.0.1:3000`，默认通过构建参数
+  `NEXT_PUBLIC_TSW_API_BASE_URL=http://127.0.0.1:8000` 调用 API；容器内 SSR 使用
+  `TSW_API_BASE_URL=http://api:8000`。可用环境变量 `TSW_MAX_UPLOAD_MB` 覆盖上传上限（默认 50）。
+- 容器镜像不含 LibreOffice，健康检查会如实返回 `libreoffice: unavailable`，并启用 DOCX + 修订对比稿交付。
+- 未配置 `TSW_API_TOKEN` 时 API 仍可启动且 `/api/v1/health` 正常，但受保护接口会统一返回 401。
 
 ## 批量处理论文库
 
@@ -740,17 +772,23 @@ manifest.json         每个文件的 sha256/大小、规则包版本、审计 c
 
 ## Docker
 
-`docker-compose.yml` 提供 postgres 16 + redis 7 + api + web：
+`docker-compose.yml` 提供 postgres 16 + redis 7 + api + web；完整鉴权部署命令见上方
+「路径 B：Docker 鉴权部署」。核心要点：
 
-```bash
-docker compose up --build
+```powershell
+$env:TSW_API_TOKEN = "replace-with-a-long-random-token"
+$env:NEXT_PUBLIC_TSW_API_TOKEN = $env:TSW_API_TOKEN
+docker compose up --build -d
 ```
 
 - 所有端口只绑定 `127.0.0.1`（5432/6379/8000/3000）；API 容器以非 root 用户 `appuser` 运行，Web 以 `node` 运行。
 - API 制品目录 `/app/var/artifacts` 挂载命名卷 `artifacts`，容器重建后原稿/派生稿不丢失；`TSW_MAX_UPLOAD_MB` 可覆盖上传上限。
-- Web 构建注入 `NEXT_PUBLIC_TSW_API_BASE_URL`（默认 `http://127.0.0.1:8000`）与可选 `NEXT_PUBLIC_TSW_API_TOKEN`。
-- 本机 Docker 守护进程未运行，上述配置仅通过配置/静态测试校验，**没有实际起过容器**；容器镜像不含 LibreOffice，
-  因此容器里的健康报告同样是 `libreoffice: unavailable`。在没有 Docker 的机器上，`.ps1` 脚本 + SQLite + mock provider 是完全离线可用的路径。
+- API 容器固定 `TSW_APP_ENV=prod`，通过 `TSW_API_TOKEN` 校验 Bearer Token；Web 构建注入
+  `NEXT_PUBLIC_TSW_API_BASE_URL`（默认 `http://127.0.0.1:8000`）与 `NEXT_PUBLIC_TSW_API_TOKEN`，
+  修改 Token 后需重新构建 Web。未配置令牌时受保护接口统一返回 401。
+- 本机没有可用的 Docker 守护进程，上述配置仅通过配置/静态测试校验，**未实际起过容器**；容器镜像不含 LibreOffice，
+  因此容器里的健康报告同样是 `libreoffice: unavailable`，并自动启用 DOCX 预览与 Word 修订对比稿交付。
+  在没有 Docker 的机器上，`.ps1` 脚本 + SQLite + mock provider 是完全离线可用的路径。
 
 ## 已知限制
 

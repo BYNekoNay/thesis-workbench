@@ -141,6 +141,16 @@
       "quote": "中文摘要采用小四号宋体，300 字左右"
     },
     {
+      "path": "abstract.zh.min_chars",
+      "value": 270,
+      "quote": "中文摘要采用小四号宋体，300 字左右"
+    },
+    {
+      "path": "abstract.zh.max_chars",
+      "value": 330,
+      "quote": "中文摘要采用小四号宋体，300 字左右"
+    },
+    {
       "path": "keywords.zh.count_min",
       "value": 3,
       "quote": "中文关键词 3-5 个，以分号分隔"

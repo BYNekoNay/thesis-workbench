@@ -106,6 +106,21 @@ def run(ctx: AuditContext) -> None:
                 actual_first = _number(typography.get("first_line_indent_pt"))
                 if actual_first is None:
                     actual_first = _number(style_detail.get("first_line_indent_pt"))
+                # “取消首行缩进 + 悬挂缩进 N 磅”在 OOXML 中表现为 firstLine 为负值，
+                # 此时不能按 0 再报一次首行缩进不符；悬挂缩进本身由上面的规则负责校验。
+                hanging_expected = _number(
+                    rules["references.entry.hanging_indent_pt"].value
+                    if hanging_rule is not None
+                    else None
+                )
+                hanging_matches = (
+                    hanging_expected is not None
+                    and actual_first is not None
+                    and actual_first < 0
+                    and abs((-actual_first) - hanging_expected) <= 0.5
+                )
+                if expected_first is not None and abs(expected_first) <= 0.5 and hanging_matches:
+                    continue
                 if expected_first is not None and actual_first is None:
                     add(
                         severity=Severity.P3,

@@ -3,11 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Artifact, ExtractRulesFromSpecResult } from "@/lib/types";
 import { ApiError, workbench } from "@/lib/workbench";
-
-function isSpecDocument(artifact: Artifact): boolean {
-  const name = (artifact.filename ?? artifact.name ?? "").toLowerCase();
-  return name.endsWith(".docx") || name.endsWith(".pdf");
-}
+import { countHiddenThesisSpecs, pickSpecArtifacts } from "@/lib/workspace/specArtifacts";
 
 function valueText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
@@ -56,11 +52,17 @@ export function SpecExtractPanel({
     };
   }, [artifacts, taskId]);
 
-  const specArtifacts = useMemo(() => localArtifacts.filter(isSpecDocument), [localArtifacts]);
+  const specArtifacts = useMemo(() => pickSpecArtifacts(localArtifacts), [localArtifacts]);
+  const hiddenThesisCount = useMemo(() => countHiddenThesisSpecs(localArtifacts), [localArtifacts]);
 
   useEffect(() => {
-    if (!artifactId && specArtifacts.length > 0) {
-      setArtifactId(specArtifacts[specArtifacts.length - 1]?.id ?? "");
+    if (specArtifacts.length === 0) {
+      if (artifactId) setArtifactId("");
+      return;
+    }
+    if (!specArtifacts.some((item) => item.id === artifactId)) {
+      // 优先选中 guideline 规范文档，避免把论文源稿误当格式规范。
+      setArtifactId(specArtifacts[0]?.id ?? "");
     }
   }, [artifactId, specArtifacts]);
 
@@ -181,7 +183,11 @@ export function SpecExtractPanel({
             </label>
           </div>
           <p className="text-[11px] text-slate-500">
-            支持 .docx / .pdf；上传后会登记到当前任务的 guideline 产物中。
+            支持 .docx / .pdf；优先展示 guideline 规范文档
+            {hiddenThesisCount > 0
+              ? `，已自动隐藏 ${hiddenThesisCount} 份 thesis 论文源稿以避免误选`
+              : ""}
+            ；上传后会登记到当前任务的 guideline 产物中。
           </p>
         </div>
       )}

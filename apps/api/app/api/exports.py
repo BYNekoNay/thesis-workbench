@@ -56,6 +56,7 @@ class ExportPreviewOut(BaseModel):
     pending_suggestions: int
     requires_acknowledgement: bool
     warnings: list[str]
+    redline_diff: dict[str, Any] = Field(default_factory=dict)
 
 
 class CreateExportIn(BaseModel):
@@ -162,7 +163,13 @@ def _warnings_for(source: ArtifactRow | None, derived: ArtifactRow | None) -> li
     return warnings
 
 
-def _preview(store: TaskStore, task: TaskRow, audit: AuditExportOut) -> ExportPreviewOut:
+def _preview(
+    store: TaskStore,
+    task: TaskRow,
+    audit: AuditExportOut,
+    *,
+    storage: LocalArtifactStore | None = None,
+) -> ExportPreviewOut:
     artifacts = store.artifacts(task.id)
     source = _source_artifact(artifacts)
     derived = _latest_derived(store, task)
@@ -183,7 +190,42 @@ def _preview(store: TaskStore, task: TaskRow, audit: AuditExportOut) -> ExportPr
         pending_suggestions=_pending_suggestions(store, task.id),
         requires_acknowledgement=pending is not None or _high_risk(audit) > 0,
         warnings=warnings,
+        redline_diff=_preview_redline_diff(
+            source=source,
+            derived=derived,
+            audit=audit.model_dump(mode="json"),
+            storage=storage,
+        ),
     )
+
+
+def _preview_redline_diff(
+    *,
+    source: ArtifactRow | None,
+    derived: ArtifactRow | None,
+    audit: dict[str, Any],
+    storage: LocalArtifactStore | None,
+) -> dict[str, Any]:
+    """导出预览里提前透出修订对比稿生成口径与统计；失败只降级不阻断预览。"""
+    if source is None:
+        return {"included": False, "reason": "no_source"}
+    if derived is None:
+        return {"included": False, "reason": "no_derived"}
+    if storage is None:
+        return {"included": False, "reason": "storage_unavailable"}
+    try:
+        source_bytes = _read_artifact_bytes(storage, source)
+        result_bytes = _read_artifact_bytes(storage, derived)
+    except ConflictError:
+        return {"included": False, "reason": "artifact_file_missing"}
+    _, info, _ = _build_redline_artifact(
+        source_bytes=source_bytes,
+        result_bytes=result_bytes,
+        source_row=source,
+        result_row=derived,
+        audit=audit,
+    )
+    return info
 
 
 def _build_change_log(
@@ -440,11 +482,11 @@ def _zip_bytes(entries: dict[str, bytes]) -> bytes:
     response_model=ExportPreviewOut,
     summary="导出预览：将包含哪些文件、是否有未确认/高风险项",
 )
-def preview_export(task_id: str, session: SessionDep) -> ExportPreviewOut:
+def preview_export(task_id: str, request: Request, session: SessionDep) -> ExportPreviewOut:
     store = TaskStore(session)
     task = store.require_task(task_id)
     audit = build_audit_export(session, task_id)
-    return _preview(store, task, audit)
+    return _preview(store, task, audit, storage=request.app.state.artifact_store)
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -642,7 +684,7 @@ def create_export(
     )
 
     audit = build_audit_export(session, task_id)
-    preview = _preview(store, task, audit)
+    preview = _preview(store, task, audit, storage=request.app.state.artifact_store)
     if preview.requires_acknowledgement and not payload.acknowledged_risks:
         raise ConflictError(
             "导出包包含未确认节点或 P0/P1 风险，请显式确认 acknowledged_risks=true",
@@ -719,12 +761,12 @@ def _export_request_out(row: ConfirmationRow) -> ExportRequestOut:
     summary="发起导出确认（正式确认节点，不改任务状态）",
 )
 def create_export_request(
-    task_id: str, payload: ExportRequestIn, session: SessionDep
+    task_id: str, payload: ExportRequestIn, request: Request, session: SessionDep
 ) -> ExportRequestOut:
     store = TaskStore(session)
     task = store.require_task(task_id)
     audit = build_audit_export(session, task_id)
-    preview = _preview(store, task, audit)
+    preview = _preview(store, task, audit, storage=request.app.state.artifact_store)
 
     source_label = (preview.source or {}).get("name") or "无原稿"
     derived_label = (preview.derived or {}).get("name") or "无派生稿"
