@@ -25,7 +25,6 @@ from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
-from app.agent.layout_fix import fix_typography
 from app.agent.suggestion_flow import DEFAULT_MAX_PARAGRAPHS, generate_suggestions
 from app.persistence.artifacts import (
     ir_artifact_name,
@@ -86,6 +85,8 @@ class AgentToolContext:
     # 排版修复需要读写文件：由对话/接口装配上下文时注入。
     storage: Any = None
     max_bytes: int | None = None
+    # 应用配置：写工具经 ChangeSetService 应用时据此判定 local/test 直通或审批门禁（M4-B）。
+    settings: Any = None
 
     def ir(self) -> DocumentIR:
         storage = self.artifact_store or self.storage
@@ -1682,41 +1683,80 @@ def run_numbering_fixes(context: AgentToolContext) -> dict[str, Any]:
 
 
 def _fix_typography_issues(context: AgentToolContext, _args: dict[str, Any]) -> dict[str, Any]:
-    """按已确认规则包修排版：页边距、字号/字体、固定行距、各级标题。"""
+    """按已确认规则包修排版：页边距、字号/字体、固定行距、各级标题。
+
+    M4-B 收口：不再直接 ``fix_typography(apply=True)`` 写文件，而是统一走
+    ``ChangeSetService``（生成 layout 草稿 → 勾选 → 确认 → 应用）。local/test 按规则
+    直通应用并落 changesets 记录；非 local/test 触发 changeset_review 门禁，返回待确认信息。
+    """
     if context.storage is None:
         return _error("storage_unavailable", "当前上下文没有文件存储，无法修排版")
+    from app.domain.errors import ConflictError
+    from app.services.changesets import ChangeSetService
+
+    service = ChangeSetService(
+        context.session,
+        storage=context.storage,
+        settings=context.settings,
+        store=context.store,
+    )
     try:
-        result = fix_typography(
-            store=context.store,
-            session=context.session,
-            task_id=context.task_id,
-            storage=context.storage,
-            max_bytes=context.max_bytes or 50 * 1024 * 1024,
-            apply=True,
+        row = service.create_layout_draft(
+            context.task_id, source="agent_typography", title="排版修复（对话）"
         )
+    except ConflictError as exc:
+        if exc.code == "nothing_to_fix":
+            return {
+                "created": 0,
+                "applied": 0,
+                "edits": [],
+                "skipped": [],
+                "note": "没有可自动修复的排版问题（或当前规则包未覆盖这些项）。",
+            }
+        return _error(exc.code, exc.message)
     except Exception as exc:  # 规则包/原稿状态问题都转成可读错误，不让循环崩掉
         return _error("typography_failed", f"{type(exc).__name__}: {exc}")
-    if result.get("error"):
-        return _error(str(result["error"]), "排版修复写入失败，原稿未受影响")
-    if not result["created"]:
-        return {
-            "created": 0,
-            "applied": 0,
-            "edits": [],
-            "skipped": result["skipped"][:MAX_LISTED],
-            "note": "没有可自动修复的排版问题（或当前规则包未覆盖这些项）。",
-        }
-    artifact = result.get("artifact")
-    ops = dict(result.get("op_counts") or {})
+
+    items = service.items(row.id)
+    item_ids = [item.id for item in items]
+    service.decide_items(row.id, selected_item_ids=item_ids)
+    skipped = list((row.source_refs or {}).get("skipped") or [])[:MAX_LISTED]
+    try:
+        result = service.apply(row.id)
+    except ConflictError as exc:
+        if exc.code == "changeset_review_required":
+            # 非 local/test：生成审批确认单，返回待确认信息（不直通应用）。
+            confirmation = service.confirm(row.id)
+            return {
+                "created": len(item_ids),
+                "applied": 0,
+                "ops": {},
+                "edits": [],
+                "skipped": skipped,
+                "artifact": None,
+                "changeset_id": row.id,
+                "confirmation_id": confirmation.id,
+                "note": (
+                    f"已生成排版修复变更集（{len(item_ids)} 项），需在审批卡确认后应用；原稿未变。"
+                ),
+            }
+        return _error(exc.code, exc.message)
+
+    ops: dict[str, int] = {}
+    for change in result.changes:
+        name = str(change.get("op") or change.get("kind") or "change")
+        ops[name] = ops.get(name, 0) + 1
     detail = "，".join(f"{name} {count} 项" for name, count in ops.items()) or "无"
+    applied = len(result.applied_item_ids)
     return {
-        "created": result["created"],
-        "applied": result["applied"],
+        "created": len(item_ids),
+        "applied": applied,
         "ops": ops,
-        "edits": result["changes"][:MAX_LISTED],
-        "skipped": result["skipped"][:MAX_LISTED],
-        "artifact": {"id": artifact.id, "name": artifact.name} if artifact is not None else None,
-        "note": f"已按规则包修排版 {result['applied']} 项（{detail}），写入派生副本；原稿未变。",
+        "edits": result.changes[:MAX_LISTED],
+        "skipped": skipped,
+        "artifact": {"id": result.artifact.id, "name": result.artifact.name},
+        "changeset_id": row.id,
+        "note": f"已按规则包修排版 {applied} 项（{detail}），写入派生副本；原稿未变。",
     }
 
 

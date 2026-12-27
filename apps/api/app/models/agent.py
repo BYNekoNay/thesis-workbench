@@ -51,6 +51,9 @@ class TaskRow(Base):
     # 对话式修改是否自动应用：默认关闭，先生成提案等逐条/批量确认；
     # 开启后授权批准写入类工具时会把新提案直接写入派生副本。
     auto_apply_edits: Mapped[bool] = mapped_column(default=False, nullable=False)
+    # 单任务 LLM 预算上限；为空时回落到全局默认配置（M4-B）。
+    max_llm_calls: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_llm_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -459,8 +462,43 @@ class MessageRow(Base):
     __table_args__ = (UniqueConstraint("conversation_id", "seq", name="uq_messages_conv_seq"),)
 
 
+class BackgroundJobRow(Base):
+    """持久化异步作业（M4-B）。
+
+    状态机：queued → running → (awaiting_review | succeeded | failed | cancelled)。
+    进度与终态同步写入 ``events`` 表（job.progress / job.completed / job.failed /
+    job.cancelled），复用任务 SSE 通道。``awaiting_review`` 表示非 local/test 触发
+    changeset_review_required，等待人工审批；``succeeded`` 表示已自动完成。
+    """
+
+    __tablename__ = "background_jobs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="queued", nullable=False)
+    progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    stage: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    cancel_requested: Mapped[bool] = mapped_column(default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_background_jobs_status", "status"),
+        Index("ix_background_jobs_task_status", "task_id", "status"),
+    )
+
+
 __all__ = [
     "ArtifactRow",
+    "BackgroundJobRow",
     "Base",
     "ChangeSetItemRow",
     "ChangeSetRow",

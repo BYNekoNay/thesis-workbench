@@ -250,7 +250,7 @@ def test_0019_changeset_migration_and_idempotent_backfill_roundtrip(tmp_path: Pa
             assert conn.execute(text("SELECT count(*) FROM changesets")).scalar_one() == 3
             assert conn.execute(text("SELECT count(*) FROM changeset_items")).scalar_one() == 4
 
-        command.downgrade(config, "-1")
+        command.downgrade(config, "0018_wave1_hardening")
         with engine.connect() as conn:
             tables = set(inspect(conn).get_table_names())
             assert "changesets" not in tables and "changeset_items" not in tables
@@ -265,6 +265,67 @@ def test_0019_changeset_migration_and_idempotent_backfill_roundtrip(tmp_path: Pa
             fks = conn.execute(text("PRAGMA foreign_key_list('changeset_items')")).all()
             assert any(row[2] == "changesets" and row[3] == "changeset_id" for row in fks)
             assert any(row[2] == "tasks" and row[3] == "task_id" for row in fks)
+    finally:
+        engine.dispose()
+
+
+def test_0020_jobs_migration_roundtrip(tmp_path: Path) -> None:
+    """M4-B：0019 -> seed 任务 -> 0020（jobs 表 + 预算列）-> downgrade -1 -> upgrade head。"""
+    url = f"sqlite:///{(tmp_path / 'm4b-roundtrip.db').as_posix()}"
+    config = _config(url)
+
+    command.upgrade(config, "0019_unified_changeset")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO tasks (id, status, goal, content_review, auto_apply_edits, "
+                    "created_at, updated_at) VALUES "
+                    "('t1', 'created', 'm4b migration', 0, 0, "
+                    "'2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+                )
+            )
+        assert "background_jobs" not in inspect(engine).get_table_names()
+
+        command.upgrade(config, "head")
+        with engine.begin() as conn:
+            tables = set(inspect(conn).get_table_names())
+            assert "background_jobs" in tables
+            task_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info('tasks')")).all()
+            }
+            assert {"max_llm_calls", "max_llm_tokens"} <= task_columns
+            conn.execute(
+                text(
+                    "INSERT INTO background_jobs (id, task_id, kind, status, progress, stage, "
+                    "message, payload, cancel_requested, created_at) VALUES "
+                    "('job_1', 't1', 'audit', 'queued', 0, 'queued', '', '{}', 0, "
+                    "'2026-01-01 00:00:00')"
+                )
+            )
+            conn.execute(
+                text("UPDATE tasks SET max_llm_calls=5, max_llm_tokens=1000 WHERE id='t1'")
+            )
+        with engine.connect() as conn:
+            fks = conn.execute(text("PRAGMA foreign_key_list('background_jobs')")).all()
+            assert any(row[2] == "tasks" and row[3] == "task_id" for row in fks)
+
+        command.downgrade(config, "-1")
+        with engine.connect() as conn:
+            assert "background_jobs" not in inspect(conn).get_table_names()
+            task_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info('tasks')")).all()
+            }
+            assert "max_llm_calls" not in task_columns
+            assert "max_llm_tokens" not in task_columns
+            assert conn.execute(text("SELECT count(*) FROM tasks")).scalar_one() == 1
+
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            assert "background_jobs" in inspect(conn).get_table_names()
+            assert conn.execute(text("SELECT count(*) FROM tasks")).scalar_one() == 1
+            assert conn.execute(text("SELECT count(*) FROM background_jobs")).scalar_one() == 0
     finally:
         engine.dispose()
 

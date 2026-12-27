@@ -217,6 +217,11 @@ export type CreateExportIn = {
   include_pdf?: boolean;
 };
 
+export type CreateJobIn = {
+  kind: "audit" | "changeset_apply" | "changeset_render" | "export_build" | "suggestions_generate";
+  payload?: Record<string, unknown>;
+};
+
 export type CreateSuggestionsIn = {
   max_paragraphs?: number;
   min_chars?: number;
@@ -229,6 +234,8 @@ export type CreateSuggestionsIn = {
 export type CreateTaskIn = {
   content_review?: boolean;
   goal: string;
+  max_llm_calls?: number | null;
+  max_llm_tokens?: number | null;
 };
 
 export type DecideEditIn = {
@@ -383,6 +390,23 @@ export type IssueOut = {
   suggested_action?: string | null;
   task_id: string;
   updated_at: string;
+};
+
+export type JobOut = {
+  cancel_requested: boolean;
+  created_at: string;
+  error?: Record<string, unknown> | null;
+  finished_at?: string | null;
+  id: string;
+  kind: string;
+  message: string;
+  payload: Record<string, unknown>;
+  progress: number;
+  result?: Record<string, unknown> | null;
+  stage: string;
+  started_at?: string | null;
+  status: "awaiting_review" | "cancelled" | "failed" | "queued" | "running" | "succeeded";
+  task_id: string;
 };
 
 export type LivenessOut = {
@@ -660,6 +684,8 @@ export type TaskOut = {
   failure_reason?: string | null;
   goal: string;
   id: string;
+  max_llm_calls?: number | null;
+  max_llm_tokens?: number | null;
   pause_reason?: string | null;
   source_artifact_ids?: Array<string>;
   status: string;

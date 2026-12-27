@@ -232,3 +232,55 @@ def test_typography_fixes_table_layout(
         "tables.header_repeat",
         "tables.style.three_line",
     }
+
+
+def test_agent_fix_typography_goes_through_changeset(
+    agent_client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    """M4-B 收口：对话 fix_typography_issues 不再直写，统一落 layout ChangeSet。"""
+    from docx import Document
+
+    from app.models.agent import ChangeSetRow
+    from model_gateway.types import ToolCall
+    from tests.integration.test_agent_edits import _script, _send_and_authorize
+    from tests.support import grant_approval
+
+    path = tmp_path / "typo.docx"
+    document = Document()
+    document.add_heading("1 绪论", level=1)
+    document.add_paragraph("本文研究论文格式规范的自动化检查方法。")
+    document.save(str(path))
+
+    _stub_pack(
+        tmp_path,
+        monkeypatch,
+        rules=[{"path": "page.margins.top_mm", "value": 30.0, "quote": "上边距 3.0 厘米"}],
+    )
+    task_id = agent_client.post("/api/v1/tasks", json={"goal": "修排版"}).json()["task"]["id"]
+    thesis = _upload(agent_client, task_id, path)
+    seeded = agent_client.post(f"/api/v1/tasks/{task_id}/rules/school", json={"preset": "stub"})
+    assert seeded.status_code == 200, seeded.text
+    grant_approval(agent_client, task_id, "rule_batch")
+    confirmed = agent_client.post(f"/api/v1/tasks/{task_id}/rules/confirm")
+    assert confirmed.status_code == 200, confirmed.text
+
+    _script(agent_client, [[ToolCall(id="c1", name="fix_typography_issues", arguments={})]])
+    resumed = _send_and_authorize(agent_client, task_id, "把排版修好")
+    trace = resumed["reply"]["tool_traces"][0]
+    assert trace["name"] == "fix_typography_issues"
+    assert trace["status"] == "ok", trace
+
+    # 写入经 ChangeSet：存在一条已应用的 layout 变更集，并产出派生副本。
+    with _state(agent_client).session_factory() as session:
+        rows = (
+            session.query(ChangeSetRow)
+            .filter(ChangeSetRow.task_id == task_id, ChangeSetRow.kind == "layout")
+            .all()
+        )
+        assert rows, "fix_typography 应生成 layout ChangeSet"
+        assert any(row.status == "applied" for row in rows)
+
+    artifacts = agent_client.get(f"/api/v1/tasks/{task_id}").json()["artifacts"]
+    assert any(item["kind"] == "patched_docx" for item in artifacts)
+    source = next(item for item in artifacts if item["id"] == thesis["id"])
+    assert source["sha256"] == thesis["sha256"], "原稿不能变"

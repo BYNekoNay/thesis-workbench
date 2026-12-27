@@ -1366,6 +1366,11 @@ def merge_llm_enhancement(
 ) -> SpecExtractionResult:
     """可选 LLM 增强：必须经 ModelGateway，受 allow_external 门禁控制；失败自动降级。"""
     from model_gateway import Message, ModelGatewayError, ModelRequest, PrivacyBlocked
+    from model_gateway.errors import BudgetExceeded
+    from model_gateway.prompt_guard import (
+        UNTRUSTED_DATA_SYSTEM_NOTICE,
+        wrap_untrusted_thesis_text,
+    )
 
     warnings = list(result.warnings)
     allowed_paths = ", ".join(sorted(SUPPORTED_RULES))
@@ -1376,10 +1381,13 @@ def merge_llm_enhancement(
                 content=(
                     '你是高校论文格式规范抽取助手。只输出 JSON 对象 {"rules": [...]}。'
                     "每条规则包含 path、value、evidence（必须逐字出现在原文）与 confidence(0-1)。"
-                    "只允许使用以下规则路径，不得编造路径或原文中不存在的条款：\n" + allowed_paths
+                    "只允许使用以下规则路径，不得编造路径或原文中不存在的条款：\n"
+                    + allowed_paths
+                    + "\n"
+                    + UNTRUSTED_DATA_SYSTEM_NOTICE
                 ),
             ),
-            Message(role="user", content=source_text[:24000]),
+            Message(role="user", content=wrap_untrusted_thesis_text(source_text[:24000])),
         ),
         response_schema=_LLM_RESPONSE_SCHEMA,
         purpose="rules_from_spec",
@@ -1389,6 +1397,9 @@ def merge_llm_enhancement(
     )
     try:
         response = gateway.complete(request, task_id=task_id)
+    except BudgetExceeded:
+        # 预算熔断必须如实上抛 409，不能静默降级掩盖超限（M4-B）。
+        raise
     except PrivacyBlocked as exc:
         warnings.append(
             f"外部模型增强未授权（allow_external=false），已使用本地确定性解析：{exc.message}"

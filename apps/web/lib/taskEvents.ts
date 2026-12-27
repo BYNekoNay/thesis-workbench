@@ -24,6 +24,10 @@ export const TASK_EVENT_TYPES = [
   "artifact.role_updated",
   "tool.called",
   "audit.updated",
+  "job.progress",
+  "job.completed",
+  "job.failed",
+  "job.cancelled",
 ] as const;
 
 export type TaskEventType = (typeof TASK_EVENT_TYPES)[number];

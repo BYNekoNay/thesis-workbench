@@ -4,6 +4,7 @@
 """
 
 from model_gateway.errors import (
+    BudgetExceeded,
     ModelGatewayError,
     ModelInvalidOutput,
     ModelRequestRejected,
@@ -12,6 +13,10 @@ from model_gateway.errors import (
     PrivacyBlocked,
 )
 from model_gateway.gateway import ModelGateway
+from model_gateway.prompt_guard import (
+    UNTRUSTED_DATA_SYSTEM_NOTICE,
+    wrap_untrusted_thesis_text,
+)
 from model_gateway.providers.mock import MockProvider, build_placeholder
 from model_gateway.providers.openai_compatible import OpenAICompatibleProvider
 from model_gateway.types import (
@@ -26,6 +31,8 @@ from model_gateway.types import (
 )
 
 __all__ = [
+    "UNTRUSTED_DATA_SYSTEM_NOTICE",
+    "BudgetExceeded",
     "Message",
     "MockProvider",
     "ModelCallRecord",
@@ -44,4 +51,5 @@ __all__ = [
     "SendScope",
     "Usage",
     "build_placeholder",
+    "wrap_untrusted_thesis_text",
 ]

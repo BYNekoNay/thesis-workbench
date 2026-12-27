@@ -32,7 +32,11 @@
         "artifact.activated",
         "artifact.role_updated",
         "tool.called",
-        "audit.updated"
+        "audit.updated",
+        "job.progress",
+        "job.completed",
+        "job.failed",
+        "job.cancelled"
       ]
     },
     "occurred_at": {

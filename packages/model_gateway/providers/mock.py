@@ -33,7 +33,9 @@ def _rewrite_payload(request: ModelRequest) -> dict[str, Any] | None:
         if start < 0:
             continue
         try:
-            parsed = json.loads(message.content[start:])
+            # prompt_guard 会用 <THESIS_DATA_BEGIN>/<THESIS_DATA_END> 包裹正文，
+            # raw_decode 只取首个 JSON 值，忽略其后的边界标签等尾随文本。
+            parsed, _ = json.JSONDecoder().raw_decode(message.content[start:])
         except json.JSONDecodeError:
             continue
         if not isinstance(parsed, list):

@@ -1,8 +1,9 @@
-"""队列探测入口（不是异步 worker 消费者）。
+"""队列探测入口（不是独立的异步 worker 消费者进程）。
 
-当前版本的任务全部在 API 请求内同步执行，没有 Celery/RQ job 调度。
-这里只做一件**诚实**的事——探测 Redis 配置是否可用，并把结论作为退出码，
-让 CI 和脚本不会误以为“worker 已经在跑”。
+M4-B 起异步作业由 API 进程内的 ``LocalThreadJobRunner``（线程池）执行，作业状态
+持久化在 ``background_jobs`` 表，**零 Redis 开箱即用**。``TSW_REDIS_URL`` 是预留的
+可插拔扩展点（尚未落地独立队列消费者）。这里只做一件**诚实**的事——如实报告默认
+执行器与 Redis 扩展状态，并把结论作为退出码，让 CI 和脚本不会误判执行器形态。
 """
 
 from __future__ import annotations
@@ -19,18 +20,27 @@ from app.core.config import get_settings
 def probe() -> tuple[int, dict[str, Any]]:
     settings = get_settings()
     redis_check = check_redis(settings.redis_url, timeout_s=settings.short_timeout_s)
+    redis_configured = settings.redis_url is not None
     payload: dict[str, Any] = {
-        "stage": "sync-inline",
-        "queue_driver": "synchronous-inline",
-        "async_worker_enabled": False,
-        "note": "任务在 API 请求内同步执行，未启用异步 worker；本入口仅探测 Redis 配置状态",
+        "stage": "local-thread",
+        "queue_driver": "local-thread",
+        "async_worker_enabled": True,
+        "executor": "LocalThreadJobRunner",
+        "job_max_workers": settings.job_max_workers,
+        "note": (
+            "异步作业由 API 进程内线程池执行，状态持久化于 background_jobs 表，零 Redis 开箱即用；"
+            "TSW_REDIS_URL 为可插拔扩展点（独立队列消费者尚未落地）"
+        ),
         "redis": {
             "status": redis_check.status,
             "detail": redis_check.detail,
+            "configured": redis_configured,
+            "extension": "pluggable-not-active",
         },
-        "ok": redis_check.status in {"ok", "disabled"},
+        # 默认 local-thread 执行器不依赖 Redis：无论 Redis 是否可用都应判 ok。
+        "ok": True,
     }
-    return (0 if payload["ok"] else 1), payload
+    return 0, payload
 
 
 def main(argv: list[str] | None = None) -> int:

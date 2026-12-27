@@ -234,15 +234,27 @@ def select_paragraphs(
 
 
 def build_rewrite_messages(slices: list[ParagraphSlice]) -> list[dict[str, str]]:
-    """构造发给模型的 messages；只包含被选中的段落，避免全文外发。"""
+    """构造发给模型的 messages；只包含被选中的段落，避免全文外发。
+
+    论文正文是不可信用户数据：用显式数据边界包裹（M4-B prompt_guard），
+    并在系统提示词里声明边界内只是数据，防止正文夹带指令劫持模型。
+    """
     import json
+
+    from model_gateway.prompt_guard import (
+        UNTRUSTED_DATA_SYSTEM_NOTICE,
+        wrap_untrusted_thesis_text,
+    )
 
     payload = json.dumps(
         [{"id": item.id, "text": item.text} for item in slices], ensure_ascii=False
     )
     return [
-        {"role": "system", "content": REWRITE_SYSTEM_PROMPT},
-        {"role": "user", "content": f"请润色以下段落，逐段返回建议：{payload}"},
+        {"role": "system", "content": f"{REWRITE_SYSTEM_PROMPT}\n{UNTRUSTED_DATA_SYSTEM_NOTICE}"},
+        {
+            "role": "user",
+            "content": f"请润色以下段落，逐段返回建议：\n{wrap_untrusted_thesis_text(payload)}",
+        },
     ]
 
 

@@ -122,6 +122,8 @@ class TaskOut(BaseModel):
     active_artifact_id: str | None = None
     content_review: bool = False
     auto_apply_edits: bool = False
+    max_llm_calls: int | None = None
+    max_llm_tokens: int | None = None
     created_at: UtcDateTime
     updated_at: UtcDateTime
 
@@ -167,6 +169,12 @@ class CreateTaskIn(BaseModel):
     content_review: bool = Field(
         default=False,
         description="是否把段落润色纳入步骤流；开启后会先确认发送范围，再调用模型",
+    )
+    max_llm_calls: int | None = Field(
+        default=None, ge=1, description="单任务 LLM 调用次数上限；为空回落全局默认（M4-B）"
+    )
+    max_llm_tokens: int | None = Field(
+        default=None, ge=1, description="单任务 LLM Token 上限；为空回落全局默认（M4-B）"
     )
 
 
@@ -329,6 +337,18 @@ def create_task(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> TaskDetailOut:
     runtime = _runtime(request, session)
+
+    def _produce() -> TaskDetailOut:
+        view = runtime.create(payload.goal, content_review=payload.content_review)
+        # 单任务 LLM 预算（M4-B）：创建时可选指定，为空回落全局默认。
+        if payload.max_llm_calls is not None or payload.max_llm_tokens is not None:
+            row = session.get(TaskRow, view.task.id)
+            if row is not None:
+                row.max_llm_calls = payload.max_llm_calls
+                row.max_llm_tokens = payload.max_llm_tokens
+                session.flush()
+        return _to_detail(view)
+
     return execute_idempotent(
         session,
         scope="create_task",
@@ -336,10 +356,10 @@ def create_task(
         request_payload={
             "goal": payload.goal,
             "content_review": payload.content_review,
+            "max_llm_calls": payload.max_llm_calls,
+            "max_llm_tokens": payload.max_llm_tokens,
         },
-        produce=lambda: _to_detail(
-            runtime.create(payload.goal, content_review=payload.content_review)
-        ),
+        produce=_produce,
         success_status_code=201,
     )
 

@@ -14,6 +14,7 @@ import { useTaskEvents } from "@/hooks/useTaskEvents";
 import { useTaskLoader } from "@/hooks/useTaskLoader";
 import { pendingConfirmationsOf } from "@/lib/workspace/selectors";
 import { useWorkspace, type WorkspaceStep } from "@/lib/workspace/workspaceStore";
+import { JobProgressBar } from "./JobProgressBar";
 import { ProposalInbox } from "./ProposalInbox";
 import { StepAuditFix } from "./StepAuditFix";
 import { StepCompareExport } from "./StepCompareExport";
@@ -126,9 +127,19 @@ export function WorkspaceShell() {
                           ? "没有已采纳的可修项（409 changeset_no_accepted_items）"
                           : guide.kind === "nothing_to_fix"
                             ? "没有可自动修复的违规项（409 nothing_to_fix）"
-                            : "当前变更集无可应用的变更项（409 changeset_not_applicable）"}
+                            : guide.kind === "not_applicable"
+                              ? "当前变更集无可应用的变更项（409 changeset_not_applicable）"
+                              : "本任务模型用量已达上限（409 llm_budget_exceeded）"}
               </p>
               <p className="text-[11px] opacity-90">{state.notice ?? guide.message}</p>
+              {guide.kind === "budget_exceeded" ? (
+                <p className="mt-1 text-[11px] font-medium opacity-95">
+                  调用次数 {String(guide.details.used_calls ?? "—")}/
+                  {String(guide.details.max_calls ?? "—")} 次 · Token{" "}
+                  {String(guide.details.used_tokens ?? "—")}/
+                  {String(guide.details.max_tokens ?? "—")}
+                </p>
+              ) : null}
             </div>
             <div className="flex flex-wrap gap-2">
               {guide.kind === "review_required" ? (
@@ -254,10 +265,21 @@ export function WorkspaceShell() {
                   </button>
                 </>
               ) : null}
+              {guide.kind === "budget_exceeded" ? (
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: "setStep", step: "rules" })}
+                  className="rounded bg-amber-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
+                >
+                  新建任务或调高预算
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
       ) : null}
+
+      <JobProgressBar />
 
       {showApprovedBanner ? (
         <div

@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     model_timeout_s: float = Field(default=30.0, gt=0, le=300)
     model_max_attempts: int = Field(default=2, ge=1, le=5)
     model_backoff_s: float = Field(default=0.2, ge=0, le=10)
+    # 单任务 LLM 预算的全局默认上限；任务级 max_llm_calls/max_llm_tokens 为空时回落到这里（M4-B）。
+    default_max_llm_calls: int = Field(default=30, ge=1)
+    default_max_llm_tokens: int = Field(default=120000, ge=1)
+    # 进程内异步作业线程池大小（零 Redis 默认执行器）；配置 TSW_REDIS_URL 时可插拔扩展。
+    job_max_workers: int = Field(default=4, ge=1, le=32)
     log_level: LogLevel = "info"
     short_timeout_s: float = Field(default=2.0, gt=0, le=30)
     # 文件型 Artifact：原稿只读存放在这里，默认在仓库 var/ 下，不进 git。

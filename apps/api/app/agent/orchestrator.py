@@ -20,7 +20,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.agent.agent_tools import AgentToolContext, AgentToolSpec
-from model_gateway.errors import ModelGatewayError
+from model_gateway.errors import BudgetExceeded, ModelGatewayError
+from model_gateway.prompt_guard import (
+    UNTRUSTED_DATA_SYSTEM_NOTICE,
+    wrap_untrusted_thesis_text,
+)
 from model_gateway.types import Message, ModelRequest, ModelResponse, ToolCall
 
 DEFAULT_MAX_ROUNDS = 10
@@ -99,13 +103,14 @@ class AgentTurn:
 
 def _clip_payload(payload: dict[str, Any]) -> str:
     text = json.dumps(payload, ensure_ascii=False)
-    if len(text) <= MAX_TOOL_RESULT_CHARS:
-        return text
-    head = text[:MAX_TOOL_RESULT_CHARS]
-    return json.dumps(
-        {"truncated": True, "note": "工具结果过长已截断，请缩小查询范围", "preview": head},
-        ensure_ascii=False,
-    )
+    if len(text) > MAX_TOOL_RESULT_CHARS:
+        head = text[:MAX_TOOL_RESULT_CHARS]
+        text = json.dumps(
+            {"truncated": True, "note": "工具结果过长已截断，请缩小查询范围", "preview": head},
+            ensure_ascii=False,
+        )
+    # 工具结果里夹带论文正文（不可信用户数据）：用显式数据边界包裹，防止注入（M4-B）。
+    return wrap_untrusted_thesis_text(text)
 
 
 def _commit_before_model(context: Any) -> None:
@@ -171,7 +176,9 @@ class AgentLoop:
         messages: list[Message] = [
             Message(
                 role="system",
-                content=SYSTEM_PROMPT + (f"\n\n{system_suffix}" if system_suffix else ""),
+                content=SYSTEM_PROMPT
+                + (f"\n\n{system_suffix}" if system_suffix else "")
+                + f"\n\n{UNTRUSTED_DATA_SYSTEM_NOTICE}",
             ),
             *history,
             Message(role="user", content=user_message),
@@ -223,6 +230,9 @@ class AgentLoop:
                     ),
                     task_id=task_id,
                 )
+            except BudgetExceeded:
+                # 预算熔断如实上抛 409，由 HTTP 层引导用户，不伪装成"模型不可用"（M4-B）。
+                raise
             except ModelGatewayError as exc:
                 return AgentTurn(
                     reply=f"模型暂时不可用：{exc.message}",

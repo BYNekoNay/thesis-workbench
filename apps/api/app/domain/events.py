@@ -33,6 +33,10 @@ class EventType(StrEnum):
     artifact_role_updated = "artifact.role_updated"
     tool_called = "tool.called"
     audit_updated = "audit.updated"
+    job_progress = "job.progress"
+    job_completed = "job.completed"
+    job_failed = "job.failed"
+    job_cancelled = "job.cancelled"
 
 
 class Actor(StrEnum):

@@ -26,6 +26,7 @@ import type {
   ExtractRulesFromSpecResult,
   GenerateSuggestions,
   HealthReport,
+  JobOut,
   ManualItem,
   ManualItemList,
   PatchChangeSetItemsInput,
@@ -79,6 +80,7 @@ export type {
   HealthCapabilities,
   HealthCheck,
   HealthReport,
+  JobOut,
   ManualItem,
   ManualItemList,
   PatchChangeSetItemsInput,
@@ -131,7 +133,8 @@ export type ChangeSetConflictKind =
   | "rule_pack_not_confirmed"
   | "no_accepted_items"
   | "nothing_to_fix"
-  | "not_applicable";
+  | "not_applicable"
+  | "budget_exceeded";
 
 export type ChangeSetConflict = {
   kind: ChangeSetConflictKind;
@@ -154,7 +157,8 @@ function stringDetail(details: Record<string, unknown>, key: string): string | n
  * - changeset_base_stale：论文基线已变更，草稿过期，需要基于最新基线重建；
  * - render_unavailable：当前环境未启用 LibreOffice，降级为 DOCX 块级预览与下载；
  * - rule_pack_not_confirmed / changeset_no_accepted_items / nothing_to_fix /
- *   changeset_not_applicable：M4-A 新增的可操作引导（前往确认规则包 / 去勾选可修项等）。
+ *   changeset_not_applicable：M4-A 新增的可操作引导（前往确认规则包 / 去勾选可修项等）；
+ * - llm_budget_exceeded：M4-B 任务级 LLM 预算熔断，展示已用/上限调用次数与 Token。
  */
 const CONFLICT_KIND_BY_CODE: Record<string, ChangeSetConflictKind> = {
   changeset_review_required: "review_required",
@@ -164,6 +168,7 @@ const CONFLICT_KIND_BY_CODE: Record<string, ChangeSetConflictKind> = {
   changeset_no_accepted_items: "no_accepted_items",
   nothing_to_fix: "nothing_to_fix",
   changeset_not_applicable: "not_applicable",
+  llm_budget_exceeded: "budget_exceeded",
 };
 
 export function parseChangeSetConflict(error: unknown): ChangeSetConflict | null {
@@ -486,6 +491,19 @@ export const workbench = {
 
   timeline: (taskId: string) =>
     request<{ events: TimelineEvent[] }>(`/api/v1/tasks/${taskId}/timeline`),
+
+  /** M4-B 异步作业：提交返回 202 + JobOut；进度经任务 SSE（job.* 事件）实时流出。 */
+  createJob: (taskId: string, kind: string, payload: Record<string, unknown> = {}) =>
+    request<JobOut>(`/api/v1/tasks/${taskId}/jobs`, {
+      method: "POST",
+      body: JSON.stringify({ kind, payload }),
+    }),
+
+  listJobs: (taskId: string) => request<JobOut[]>(`/api/v1/tasks/${taskId}/jobs`),
+
+  job: (jobId: string) => request<JobOut>(`/api/v1/jobs/${jobId}`),
+
+  cancelJob: (jobId: string) => request<JobOut>(`/api/v1/jobs/${jobId}/cancel`, { method: "POST" }),
 
   preview: (taskId: string, artifactId: string) =>
     request<PreviewDocument>(`/api/v1/tasks/${taskId}/artifacts/${artifactId}/preview`),

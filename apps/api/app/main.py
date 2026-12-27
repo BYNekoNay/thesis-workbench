@@ -30,6 +30,7 @@ from app.api.edits import router as edits_router
 from app.api.exports import router as exports_router
 from app.api.health import router as health_router
 from app.api.issues import router as issues_router
+from app.api.jobs import router as jobs_router
 from app.api.preview import router as preview_router
 from app.api.relations import router as relations_router
 from app.api.rules import router as rules_router
@@ -41,6 +42,8 @@ from app.core.logging import configure_logging
 from app.core.tickets import authorize_ticket
 from app.persistence.db import create_engine_from_settings, make_session_factory
 from app.persistence.model_calls import SqlModelCallRecorder
+from app.services.jobs import JobDeps, build_job_runner
+from app.services.llm_budget import make_budget_guard
 from app.storage.local import LocalArtifactStore
 from app.wiring import build_model_gateway, build_tool_registry
 
@@ -97,6 +100,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            runner = getattr(app.state, "job_runner", None)
+            if runner is not None:
+                runner.shutdown()
             app.state.engine.dispose()
             logger.info("app.shutdown", extra={"status": resolved.app_env.value})
 
@@ -113,6 +119,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.artifact_store = LocalArtifactStore(resolved.artifact_root)
     app.state.model_gateway = build_model_gateway(
         resolved, SqlModelCallRecorder(app.state.session_factory)
+    ).with_budget_guard(make_budget_guard(app.state.session_factory, resolved))
+
+    # 异步作业：零 Redis 默认进程内线程执行器 + 持久化状态（M4-B）。
+    app.state.job_runner = build_job_runner(resolved)
+    app.state.job_deps = JobDeps(
+        session_factory=app.state.session_factory,
+        settings=resolved,
+        storage=app.state.artifact_store,
+        tool_registry=app.state.tool_registry,
+        model_gateway=app.state.model_gateway,
     )
 
     @app.middleware("http")
@@ -180,6 +196,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(analysis_router)
     app.include_router(issues_router)
     app.include_router(changesets_router)
+    app.include_router(jobs_router)
 
     @app.get("/", include_in_schema=False)
     def index() -> dict[str, str]:

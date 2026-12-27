@@ -20,13 +20,11 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
 from app.agent.agent_tools import AgentToolContext, build_agent_tool_map
-from app.agent.edit_apply import apply_accepted_edits
 from app.agent.orchestrator import AgentLoop, AgentTurn
 from app.api.tasks import SessionDep, _iso_utc
 from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.domain.errors import ConflictError, NotFoundError
 from app.models.agent import MessageRow, TaskRow
-from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore, utcnow
 from model_gateway.types import Message, ToolCall
 from rule_engine import get_preset_rule_pack
@@ -166,6 +164,7 @@ def _context(request: Request, session: Any, store: TaskStore, task_id: str) -> 
         artifact_store=request.app.state.artifact_store,
         storage=request.app.state.artifact_store,
         max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+        settings=request.app.state.settings,
     )
 
 
@@ -218,20 +217,35 @@ def _auto_apply_note(
     ]
     if not pending:
         return ""
+    from app.services.changesets import ChangeSetService
+
     newly_accepted_ids: list[str] = []
     try:
         for row in pending:
             store.decide_edit(row.id, decision="accepted")
             newly_accepted_ids.append(row.id)
         session.flush()
-        result = apply_accepted_edits(
-            store=store,
+        # M4-B 收口：自动应用也统一走 ChangeSetService，不再直接 apply_accepted_edits 写文件。
+        service = ChangeSetService(
+            session,
             storage=request.app.state.artifact_store,
-            task_id=task.id,
-            ir=load_active_ir(session, task.id, request.app.state.artifact_store),
-            max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
+            settings=request.app.state.settings,
+            store=store,
         )
-        store.mark_edits_applied(list(result.applied_edit_ids), artifact_id=result.artifact.id)
+        changeset = service.create_edit_draft(
+            task.id, edit_ids=newly_accepted_ids, title="对话修改自动应用"
+        )
+        item_ids = [item.id for item in service.items(changeset.id)]
+        service.decide_items(changeset.id, selected_item_ids=item_ids)
+        try:
+            result = service.apply(changeset.id)
+        except ConflictError as exc:
+            if exc.code == "changeset_review_required":
+                # 非 local/test：落 changeset_review 审批单，等待人工确认后再应用。
+                service.confirm(changeset.id)
+                session.flush()
+                return f"\n\n已生成变更集（{len(item_ids)} 项），需在审批卡确认后应用；原稿未变。"
+            raise
         return (
             f"\n\n已自动应用 {len(result.applied_edit_ids)} 条修改："
             "预览里绿色段落就是改后的副本，原稿未变。"

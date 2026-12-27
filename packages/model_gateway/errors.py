@@ -52,6 +52,18 @@ class PrivacyBlocked(ModelGatewayError):
     retryable = False
 
 
+class BudgetExceeded(ModelGatewayError):
+    """任务级 LLM 预算熔断：累计调用次数或 Token 用量超过上限，拒绝外发（M4-B）。
+
+    ``details`` 携带 ``used_calls`` / ``max_calls`` / ``used_tokens`` / ``max_tokens``，
+    供前端清晰展示已用/上限。不可重试——重试只会继续超限。
+    """
+
+    code = "llm_budget_exceeded"
+    status_code = 409
+    retryable = False
+
+
 def as_gateway_error(exc: Exception) -> ModelGatewayError:
     if isinstance(exc, ModelGatewayError):
         return exc
@@ -59,6 +71,7 @@ def as_gateway_error(exc: Exception) -> ModelGatewayError:
 
 
 __all__ = [
+    "BudgetExceeded",
     "ModelGatewayError",
     "ModelInvalidOutput",
     "ModelRequestRejected",

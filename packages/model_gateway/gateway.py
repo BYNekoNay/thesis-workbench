@@ -57,6 +57,7 @@ class ModelGateway:
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         backoff_s: float = 0.0,
         sleep: Callable[[float], None] = time.sleep,
+        budget_guard: Callable[[str], None] | None = None,
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts 至少为 1")
@@ -67,6 +68,8 @@ class ModelGateway:
         self.max_attempts = max_attempts
         self.backoff_s = max(0.0, backoff_s)
         self._sleep = sleep
+        # 任务级预算熔断钩子：complete 在授权/外发前调用，超限抛 BudgetExceeded（M4-B）。
+        self.budget_guard = budget_guard
 
     def with_recorder(self, recorder: ModelCallRecorder) -> ModelGateway:
         """返回一个使用指定 recorder 的网关副本（共享同一 provider 配置）。"""
@@ -78,6 +81,20 @@ class ModelGateway:
             max_attempts=self.max_attempts,
             backoff_s=self.backoff_s,
             sleep=self._sleep,
+            budget_guard=self.budget_guard,
+        )
+
+    def with_budget_guard(self, budget_guard: Callable[[str], None] | None) -> ModelGateway:
+        """返回一个绑定预算熔断钩子的网关副本（共享 provider/recorder 配置）。"""
+        return ModelGateway(
+            self.provider,
+            allow_external=self.allow_external,
+            fallback=self.fallback,
+            recorder=self.recorder,
+            max_attempts=self.max_attempts,
+            backoff_s=self.backoff_s,
+            sleep=self._sleep,
+            budget_guard=budget_guard,
         )
 
     # ---------------------------------------------------------------- 元信息
@@ -115,9 +132,12 @@ class ModelGateway:
     ) -> ModelResponse:
         scope = self.scope(request)
         try:
+            # 预算熔断先于授权与外发：超限直接拒绝，不发起任何请求（M4-B）。
+            if task_id is not None and self.budget_guard is not None:
+                self.budget_guard(task_id)
             self._authorize()
         except ModelGatewayError as exc:
-            # 被授权策略拦下的调用也要留痕：谁试图把什么发到哪里。
+            # 被授权/预算策略拦下的调用也要留痕：谁试图把什么发到哪里。
             self._record(
                 request,
                 response=None,
