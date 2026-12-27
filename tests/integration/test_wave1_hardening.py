@@ -16,7 +16,8 @@ from app.persistence.db import create_engine_from_settings, make_session_factory
 from app.persistence.store import TaskStore
 from app.storage.local import LocalArtifactStore
 from rule_engine.school_packs import SchoolPackError, load_school_pack
-from tests.support import build_app
+from tests.fixtures.docx_files import build_bad_thesis
+from tests.support import build_app, grant_approval
 
 
 def test_sqlite_pragmas_and_cascade(tmp_path: Path, settings_factory) -> None:
@@ -144,10 +145,38 @@ def test_prod_requires_token_and_confirmation_gates(tmp_path: Path, settings_fac
             json={"preset": "panzhihua_thesis"},
         )
         assert blocked.status_code == 409, blocked.text
-        blocked_pending = client.post(
-            f"/api/v1/tasks/{task_id}/edits/apply-pending", headers=headers
+        # 写副本同样受确认闸门保护：未批准 changeset_review 不能应用变更集。
+        thesis_path = build_bad_thesis(tmp_path / "thesis.docx")
+        with thesis_path.open("rb") as handle:
+            uploaded = client.post(
+                f"/api/v1/tasks/{task_id}/artifacts",
+                files={
+                    "file": (
+                        thesis_path.name,
+                        handle,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    )
+                },
+                data={"role": "thesis"},
+                headers=headers,
+            )
+        assert uploaded.status_code == 201, uploaded.text
+        grant_approval(client, task_id, "rule_batch")
+        seeded = client.post(
+            f"/api/v1/tasks/{task_id}/rules/school",
+            json={"preset": "panzhihua_thesis"},
+            headers=headers,
         )
-        assert blocked_pending.status_code == 409, blocked_pending.text
+        assert seeded.status_code == 200, seeded.text
+        changeset = client.post(
+            f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"}, headers=headers
+        )
+        assert changeset.status_code == 201, changeset.text
+        blocked_apply = client.post(
+            f"/api/v1/changesets/{changeset.json()['id']}/apply", headers=headers
+        )
+        assert blocked_apply.status_code == 409, blocked_apply.text
+        assert blocked_apply.json()["error"]["code"] == "changeset_review_required"
 
 
 def test_cors_preflight_allows_idempotency_key(agent_client: TestClient) -> None:

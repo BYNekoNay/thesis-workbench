@@ -158,11 +158,10 @@ def test_export_includes_derived_document_and_changes(
     agent_client: TestClient, tmp_path: Path
 ) -> None:
     task_id = _prepare_rules_task(agent_client, tmp_path)
-    plan = agent_client.post(f"/api/v1/tasks/{task_id}/patch-plans", json={})
+    plan = agent_client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
     assert plan.status_code == 201, plan.text
     plan_id = plan.json()["id"]
-    grant_approval(agent_client, task_id, "patch_plan", payload={"plan_id": plan_id})
-    applied = agent_client.post(f"/api/v1/patch-plans/{plan_id}/apply")
+    applied = agent_client.post(f"/api/v1/changesets/{plan_id}/apply")
     assert applied.status_code == 200, applied.text
     derived = applied.json()["artifact"]
 
@@ -269,11 +268,10 @@ def test_export_packaging_includes_pdf_and_page_images(
 
 
 def _apply_patch_plan(client: TestClient, task_id: str) -> dict[str, Any]:
-    plan = client.post(f"/api/v1/tasks/{task_id}/patch-plans", json={})
+    plan = client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
     assert plan.status_code == 201, plan.text
     plan_id = plan.json()["id"]
-    grant_approval(client, task_id, "patch_plan", payload={"plan_id": plan_id})
-    applied = client.post(f"/api/v1/patch-plans/{plan_id}/apply")
+    applied = client.post(f"/api/v1/changesets/{plan_id}/apply")
     assert applied.status_code == 200, applied.text
     return applied.json()["artifact"]
 

@@ -114,9 +114,11 @@ def test_active_artifact_controls_preview_and_export(
 ) -> None:
     task_id, thesis = _setup(agent_client, tmp_path, monkeypatch)
 
-    fixed = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/run", json={})
+    created = agent_client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
+    assert created.status_code == 201, created.text
+    fixed = agent_client.post(f"/api/v1/changesets/{created.json()['id']}/apply")
     assert fixed.status_code == 200, fixed.text
-    derived_id = fixed.json()["report"]["derived_artifact"]["id"]
+    derived_id = fixed.json()["artifact"]["id"]
 
     detail = agent_client.get(f"/api/v1/tasks/{task_id}").json()
     assert detail["task"]["active_artifact_id"] == derived_id
@@ -176,7 +178,9 @@ def test_rollback_reverts_edits_outside_lineage(
 
     edit = agent_client.get(f"/api/v1/tasks/{task_id}/edits").json()["edits"][0]
     agent_client.post(f"/api/v1/edits/{edit['id']}/decision", json={"decision": "accepted"})
-    applied = agent_client.post(f"/api/v1/tasks/{task_id}/edits/apply")
+    changeset = agent_client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "edit"})
+    assert changeset.status_code == 201, changeset.text
+    applied = agent_client.post(f"/api/v1/changesets/{changeset.json()['id']}/apply")
     assert applied.status_code == 200, applied.text
     edited = applied.json()["artifact"]
     assert edited["kind"] == "edited_docx"

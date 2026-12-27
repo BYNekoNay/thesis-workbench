@@ -4,7 +4,7 @@
   "title": "HealthReport",
   "description": "GET /api/v1/health 的响应契约。字段新增必须同步 Pydantic 模型与前端类型。",
   "type": "object",
-  "required": ["status", "version", "app_env", "checked_at", "checks"],
+  "required": ["status", "version", "app_env", "checked_at", "checks", "capabilities"],
   "additionalProperties": false,
   "properties": {
     "status": {

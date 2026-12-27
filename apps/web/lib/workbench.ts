@@ -6,8 +6,6 @@
  */
 
 import type {
-  ApplyEditsResult,
-  ApplyResult,
   Artifact,
   AuditReport,
   AutoApplyResult,
@@ -126,7 +124,14 @@ export class ApiError extends Error {
   }
 }
 
-export type ChangeSetConflictKind = "review_required" | "base_stale" | "render_unavailable";
+export type ChangeSetConflictKind =
+  | "review_required"
+  | "base_stale"
+  | "render_unavailable"
+  | "rule_pack_not_confirmed"
+  | "no_accepted_items"
+  | "nothing_to_fix"
+  | "not_applicable";
 
 export type ChangeSetConflict = {
   kind: ChangeSetConflictKind;
@@ -144,50 +149,37 @@ function stringDetail(details: Record<string, unknown>, key: string): string | n
 }
 
 /**
- * 解析 M2-C 三类必须显式引导的 ChangeSet 409：
+ * 解析必须显式引导的 ChangeSet 409：
  * - changeset_review_required：需要批准绑定 changeset_id 的确认单；
  * - changeset_base_stale：论文基线已变更，草稿过期，需要基于最新基线重建；
- * - render_unavailable：当前环境未启用 LibreOffice，降级为 DOCX 块级预览与下载。
+ * - render_unavailable：当前环境未启用 LibreOffice，降级为 DOCX 块级预览与下载；
+ * - rule_pack_not_confirmed / changeset_no_accepted_items / nothing_to_fix /
+ *   changeset_not_applicable：M4-A 新增的可操作引导（前往确认规则包 / 去勾选可修项等）。
  */
+const CONFLICT_KIND_BY_CODE: Record<string, ChangeSetConflictKind> = {
+  changeset_review_required: "review_required",
+  changeset_base_stale: "base_stale",
+  render_unavailable: "render_unavailable",
+  rule_pack_not_confirmed: "rule_pack_not_confirmed",
+  changeset_no_accepted_items: "no_accepted_items",
+  nothing_to_fix: "nothing_to_fix",
+  changeset_not_applicable: "not_applicable",
+};
+
 export function parseChangeSetConflict(error: unknown): ChangeSetConflict | null {
   if (!(error instanceof ApiError) || error.status !== 409 || !error.code) return null;
+  const kind = CONFLICT_KIND_BY_CODE[error.code];
+  if (!kind) return null;
   const details = error.details ?? {};
-  const changesetId = stringDetail(details, "changeset_id");
-  const confirmationId = stringDetail(details, "confirmation_id");
-  if (error.code === "changeset_review_required") {
-    return {
-      kind: "review_required",
-      code: error.code,
-      status: error.status,
-      message: error.message,
-      changesetId,
-      confirmationId,
-      details,
-    };
-  }
-  if (error.code === "changeset_base_stale") {
-    return {
-      kind: "base_stale",
-      code: error.code,
-      status: error.status,
-      message: error.message,
-      changesetId,
-      confirmationId,
-      details,
-    };
-  }
-  if (error.code === "render_unavailable") {
-    return {
-      kind: "render_unavailable",
-      code: error.code,
-      status: error.status,
-      message: error.message,
-      changesetId,
-      confirmationId,
-      details,
-    };
-  }
-  return null;
+  return {
+    kind,
+    code: error.code,
+    status: error.status,
+    message: error.message,
+    changesetId: stringDetail(details, "changeset_id"),
+    confirmationId: stringDetail(details, "confirmation_id"),
+    details,
+  };
 }
 
 export function apiBaseUrl(): string {
@@ -376,11 +368,6 @@ export const workbench = {
       body: "{}",
     }),
 
-  requestApplyApproval: (taskId: string) =>
-    request<Confirmation>(`/api/v1/tasks/${taskId}/suggestions/request-apply-approval`, {
-      method: "POST",
-    }),
-
   suggestions: (taskId: string) => request<SuggestionList>(`/api/v1/tasks/${taskId}/suggestions`),
 
   decide: (suggestionId: string, decision: "accepted" | "rejected") =>
@@ -388,9 +375,6 @@ export const workbench = {
       method: "POST",
       body: JSON.stringify({ decision }),
     }),
-
-  apply: (taskId: string) =>
-    request<ApplyResult>(`/api/v1/tasks/${taskId}/suggestions/apply`, { method: "POST" }),
 
   edits: (taskId: string) => request<EditList>(`/api/v1/tasks/${taskId}/edits`),
 
@@ -465,19 +449,6 @@ export const workbench = {
     request<EditProposal>(`/api/v1/edits/${editId}/decision`, {
       method: "POST",
       body: JSON.stringify({ decision }),
-    }),
-
-  applyEdits: (taskId: string) =>
-    request<ApplyEditsResult>(`/api/v1/tasks/${taskId}/edits/apply`, { method: "POST" }),
-
-  applyPendingEdits: (taskId: string) =>
-    request<ApplyEditsResult>(`/api/v1/tasks/${taskId}/edits/apply-pending`, {
-      method: "POST",
-    }),
-
-  requestEditBatchApproval: (taskId: string) =>
-    request<Confirmation>(`/api/v1/tasks/${taskId}/edits/request-confirmation`, {
-      method: "POST",
     }),
 
   setAutoApply: (taskId: string, enabled: boolean) =>

@@ -65,6 +65,7 @@ def test_schema_rejects_unknown_field(schema: dict[str, Any]) -> None:
                 "latency_ms": 0.0,
             }
         },
+        "capabilities": {"render_pdf": False},
     }
     validator.validate(minimal)
 
@@ -73,3 +74,17 @@ def test_schema_rejects_unknown_field(schema: dict[str, Any]) -> None:
 
     with pytest.raises(ValidationError):
         validator.validate({**minimal, "status": "fine"})
+
+
+def test_schema_requires_capabilities(schema: dict[str, Any]) -> None:
+    assert "capabilities" in schema["required"]
+    validator = Draft202012Validator(schema)
+    without_capabilities = {
+        "status": "ok",
+        "version": "0.1.0",
+        "app_env": "test",
+        "checked_at": "2026-10-25T00:00:00Z",
+        "checks": {"api": {"status": "ok", "detail": "alive", "required": True, "latency_ms": 0.0}},
+    }
+    with pytest.raises(ValidationError):
+        validator.validate(without_capabilities)

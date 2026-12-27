@@ -26,6 +26,8 @@ jobs:
         run: pyright
       - name: OpenAPI contract drift
         run: python scripts/export_openapi.py --check
+      - name: TypeScript contract drift
+        run: python scripts/gen_ts_types.py --check
       - name: Golden thesis benchmark gate
         run: python scripts/eval_golden_benchmark.py --strict
       - name: Pytest

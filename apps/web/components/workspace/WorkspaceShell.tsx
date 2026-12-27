@@ -118,7 +118,15 @@ export function WorkspaceShell() {
                   ? "需要批准确认单才能继续（409 changeset_review_required）"
                   : guide.kind === "base_stale"
                     ? "论文基线已变更，当前草稿已过期（409 changeset_base_stale）"
-                    : "当前环境未启用 LibreOffice 渲染（409 render_unavailable）"}
+                    : guide.kind === "render_unavailable"
+                      ? "当前环境未启用 LibreOffice 渲染（409 render_unavailable）"
+                      : guide.kind === "rule_pack_not_confirmed"
+                        ? "规则包尚未确认（409 rule_pack_not_confirmed）"
+                        : guide.kind === "no_accepted_items"
+                          ? "没有已采纳的可修项（409 changeset_no_accepted_items）"
+                          : guide.kind === "nothing_to_fix"
+                            ? "没有可自动修复的违规项（409 nothing_to_fix）"
+                            : "当前变更集无可应用的变更项（409 changeset_not_applicable）"}
               </p>
               <p className="text-[11px] opacity-90">{state.notice ?? guide.message}</p>
             </div>
@@ -199,6 +207,52 @@ export function WorkspaceShell() {
                 >
                   去第三步下载 DOCX
                 </button>
+              ) : null}
+              {guide.kind === "rule_pack_not_confirmed" ? (
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: "setStep", step: "rules" })}
+                  className="rounded bg-amber-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
+                >
+                  前往第 1 步确认规则包
+                </button>
+              ) : null}
+              {guide.kind === "no_accepted_items" ? (
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: "setStep", step: "audit" })}
+                  className="rounded bg-amber-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
+                >
+                  去勾选可修项
+                </button>
+              ) : null}
+              {guide.kind === "nothing_to_fix" ? (
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: "setStep", step: "audit" })}
+                  className="rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-amber-900 hover:bg-amber-100"
+                >
+                  查看体检报告
+                </button>
+              ) : null}
+              {guide.kind === "not_applicable" ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={state.changesetBusy}
+                    onClick={() => void proposals.rebuildStaleChangeset()}
+                    className="rounded bg-amber-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    重建草稿
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: "setStep", step: "audit" })}
+                    className="rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-amber-900 hover:bg-amber-100"
+                  >
+                    返回体检重新勾选
+                  </button>
+                </>
               ) : null}
             </div>
           </div>

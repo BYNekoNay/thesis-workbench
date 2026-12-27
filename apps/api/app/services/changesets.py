@@ -3,10 +3,12 @@
 所有写论文副本的路径共用这一个应用出口：
 
 - 基线绑定：``apply`` 前同时校验数据库记录与磁盘文件 sha256；
-- 审批票据：新 ChangeSet 只认 ``changeset_review`` 且必须精确绑定 ``changeset_id``、
-  一次性消费；旧 ``suggestion_review`` / ``edit_batch`` 仅对回填的 legacy ChangeSet 生效；
+- 审批票据：只认 ``changeset_review`` 且必须精确绑定 ``changeset_id``、一次性消费；
 - 幂等：重复 ``apply`` 直接返回同一个 ``applied_artifact_id``，不重复消费授权；
-- 投影：过渡期同步旧表 ``patch_plans / suggestion_plans / edits``，旧端点 DTO 不变。
+- 投影：应用后回写 ``edits`` 表状态（修改提案列表据此展示已应用）。
+
+M4-A 起旧 ``patch_plans / suggestion_plans`` 双写投影与 legacy 审批适配已下线，
+旧表结构保留（删除留待后续单独迁移），审计导出改从 ChangeSet 读取变更历史。
 """
 
 from __future__ import annotations
@@ -35,8 +37,6 @@ from app.models.agent import (
     ChangeSetRow,
     ConfirmationRow,
     EditRow,
-    PatchPlanRow,
-    SuggestionPlanRow,
 )
 from app.persistence.artifacts import load_active_ir, load_task_ir
 from app.persistence.store import TaskStore, canonical_json, new_id, utcnow
@@ -143,14 +143,6 @@ class ChangeSetService:
             .order_by(ChangeSetRow.created_at, ChangeSetRow.id)
         )
         return list(self.session.execute(statement).scalars())
-
-    def legacy_id(self, kind: str, legacy_id: str) -> str:
-        if kind == "patch_plan":
-            return f"cs_patch_{legacy_id}"
-        if kind == "suggestion_plan":
-            return f"cs_splan_{legacy_id}"
-        digest = hashlib.sha256(f"{kind}:{legacy_id}".encode()).hexdigest()[:16]
-        return f"cs_{kind}_{digest}"
 
     # ------------------------------------------------------------------ 创建草稿
 
@@ -283,7 +275,6 @@ class ChangeSetService:
         source: str = "layout_fix",
         title: str = "排版修复草稿",
         summary: str | None = None,
-        legacy_plan_id: str | None = None,
         source_refs: dict[str, Any] | None = None,
     ) -> ChangeSetRow:
         self.store.require_task(task_id)
@@ -319,16 +310,7 @@ class ChangeSetService:
             )
         refs = dict(source_refs or {})
         refs.update({"source": source, "skipped": skipped, "rule_paths": list(rule_paths or [])})
-        changeset_id = self.legacy_id("patch_plan", legacy_plan_id) if legacy_plan_id else None
-        if legacy_plan_id:
-            refs.update(
-                {
-                    "legacy_kind": "patch_plan",
-                    "legacy_id": legacy_plan_id,
-                    "plan_id": legacy_plan_id,
-                }
-            )
-        row = self.create_draft(
+        return self.create_draft(
             task_id,
             kind="layout",
             title=title,
@@ -337,22 +319,7 @@ class ChangeSetService:
             base_sha256=base.sha256,
             items=items,
             source_refs=refs,
-            changeset_id=changeset_id,
         )
-        if legacy_plan_id:
-            plan = PatchPlanRow(
-                id=legacy_plan_id,
-                task_id=task_id,
-                status="draft",
-                base_artifact_id=base.id,
-                base_sha256=base.sha256,
-                operations=operations,
-                skipped=skipped,
-                created_at=row.created_at,
-            )
-            self.session.add(plan)
-            self.session.flush()
-        return row
 
     def create_rewrite_draft(
         self,
@@ -361,7 +328,6 @@ class ChangeSetService:
         suggestion_ids: list[str] | None = None,
         title: str = "润色应用计划",
         summary: str | None = None,
-        legacy_plan_id: str | None = None,
         source_refs: dict[str, Any] | None = None,
     ) -> ChangeSetRow:
         self.store.require_task(task_id)
@@ -403,16 +369,7 @@ class ChangeSetService:
             )
         refs = dict(source_refs or {})
         refs.update({"source": "suggestion", "suggestion_ids": applied_ids, "skipped": skipped})
-        changeset_id = self.legacy_id("suggestion_plan", legacy_plan_id) if legacy_plan_id else None
-        if legacy_plan_id:
-            refs.update(
-                {
-                    "legacy_kind": "suggestion_plan",
-                    "legacy_id": legacy_plan_id,
-                    "suggestion_plan_id": legacy_plan_id,
-                }
-            )
-        row = self.create_draft(
+        return self.create_draft(
             task_id,
             kind="rewrite",
             title=title,
@@ -421,23 +378,7 @@ class ChangeSetService:
             base_sha256=base.sha256,
             items=items,
             source_refs=refs,
-            changeset_id=changeset_id,
         )
-        if legacy_plan_id:
-            plan = SuggestionPlanRow(
-                id=legacy_plan_id,
-                task_id=task_id,
-                status="draft",
-                base_artifact_id=base.id,
-                base_sha256=base.sha256,
-                suggestion_ids=applied_ids,
-                operations=[op.to_dict() for op in operations],
-                skipped=skipped,
-                created_at=row.created_at,
-            )
-            self.session.add(plan)
-            self.session.flush()
-        return row
 
     def create_edit_draft(
         self,
@@ -448,7 +389,6 @@ class ChangeSetService:
         include_pending: bool = False,
         title: str = "批量应用修改提案",
         summary: str | None = None,
-        legacy: bool = False,
         source_refs: dict[str, Any] | None = None,
     ) -> ChangeSetRow:
         self.store.require_task(task_id)
@@ -523,8 +463,6 @@ class ChangeSetService:
             )
         refs = dict(source_refs or {})
         refs.update({"source": "edit", "edit_ids": applied_ids, "skipped": skipped})
-        if legacy:
-            refs["legacy_kind"] = "edit_batch"
         return self.create_draft(
             task_id,
             kind="edit",
@@ -671,82 +609,6 @@ class ChangeSetService:
         self.session.flush()
         return confirmation
 
-    def approve_for_legacy(self, changeset_id: str, *, local_mode: bool) -> ChangeSetRow:
-        """旧 ``suggestion-plans/{id}/confirm`` 适配：只推进到 approved，不消费授权。"""
-        row = self.get(changeset_id)
-        if row.status == "applied":
-            return row
-        if row.status in {"rejected", "stale", "superseded"}:
-            raise ConflictError(
-                f"变更集状态为 {row.status}，不能确认", code="changeset_not_applicable"
-            )
-        now = utcnow()
-        if local_mode:
-            if row.status in {"draft", "pending_review"}:
-                row.status = "approved"
-                row.approved_at = now
-                row.updated_at = now
-            return row
-        confirmation = self._approved_changeset_confirmation(row)
-        if confirmation is None:
-            raise ConflictError(
-                "确认该计划需要已有用户批准的 changeset_review 确认单（绑定当前 changeset_id）",
-                code="changeset_review_required",
-                details={"changeset_id": row.id},
-            )
-        row.status = "approved"
-        row.approval_id = confirmation.id
-        row.approved_at = row.approved_at or now
-        row.updated_at = now
-        self.session.flush()
-        return row
-
-    def authorized_changeset(self, task_id: str, *, kind: str | None = None) -> ChangeSetRow | None:
-        """找到当前任务里已有 approved 且未消费 changeset_review 的待应用 ChangeSet。"""
-        for row in reversed(self.changesets(task_id)):
-            if kind is not None and row.kind != kind:
-                continue
-            if row.applied_artifact_id or row.status in {
-                "applied",
-                "stale",
-                "rejected",
-                "superseded",
-            }:
-                continue
-            if self._approved_changeset_confirmation(row) is not None:
-                return row
-        return None
-
-    def applied_for_suggestions(
-        self, task_id: str, suggestion_ids: set[str]
-    ) -> ChangeSetRow | None:
-        """已应用的润色 ChangeSet 若覆盖当前 accepted 集合，则用于旧端点幂等重放。"""
-        for row in reversed(self.changesets(task_id)):
-            if row.kind != "rewrite" or row.status != "applied" or not row.applied_artifact_id:
-                continue
-            refs = row.source_refs or {}
-            result = row.result or {}
-            covered = set(refs.get("suggestion_ids") or []) | set(
-                result.get("suggestion_ids") or []
-            )
-            if suggestion_ids and suggestion_ids <= covered:
-                return row
-        return None
-
-    def consume_authorization(self, changeset_id: str) -> ChangeSetRow:
-        """消费已绑定的 changeset_review 授权（用于无变更项的开关类操作审计）。"""
-        row = self.get(changeset_id)
-        confirmation = self._approved_changeset_confirmation(row)
-        if confirmation is None:
-            raise ConflictError(
-                "需要用户批准的 changeset_review 确认单（绑定当前 changeset_id）",
-                code="changeset_review_required",
-                details={"changeset_id": row.id},
-            )
-        self._consume(row, confirmation)
-        self.session.flush()
-        return row
-
     def sync_confirmation_resolution(self, confirmation: ConfirmationRow) -> None:
         if confirmation.kind != ConfirmationKind.changeset_review.value:
             return
@@ -779,19 +641,6 @@ class ChangeSetService:
         ]
         return candidates[-1] if candidates else None
 
-    def _approved_confirmation_of(
-        self, row: ChangeSetRow, kind: ConfirmationKind, predicate: Any
-    ) -> ConfirmationRow | None:
-        candidates = [
-            item
-            for item in self.store.confirmations(row.task_id)
-            if item.kind == kind.value
-            and item.status == ConfirmationStatus.approved.value
-            and item.consumed_at is None
-            and predicate(item)
-        ]
-        return candidates[-1] if candidates else None
-
     def _consume(self, row: ChangeSetRow, confirmation: ConfirmationRow) -> None:
         consumed = self.store.consume_confirmation(
             confirmation.id,
@@ -811,7 +660,6 @@ class ChangeSetService:
         *,
         local_mode: bool,
         allow_local_bypass: bool,
-        allow_legacy_patch_plan: bool,
         approval_code: str,
     ) -> None:
         # 已批准且已绑定的 changeset_review 优先消费。
@@ -833,28 +681,6 @@ class ChangeSetService:
                     "变更集审批授权已被使用，请重新发起确认",
                     code="confirmation_already_consumed",
                 )
-        refs = row.source_refs or {}
-        legacy_kind = str(refs.get("legacy_kind") or "")
-        backfilled = bool(refs.get("backfilled"))
-        legacy_id = str(refs.get("legacy_id") or refs.get("plan_id") or "")
-        legacy_confirmation: ConfirmationRow | None = None
-        if legacy_kind == "patch_plan" and (backfilled or allow_legacy_patch_plan):
-            legacy_confirmation = self._approved_confirmation_of(
-                row,
-                ConfirmationKind.patch_plan,
-                lambda item: str((item.payload or {}).get("plan_id") or "") == legacy_id,
-            )
-        elif backfilled and row.kind == "rewrite":
-            legacy_confirmation = self._approved_confirmation_of(
-                row, ConfirmationKind.suggestion_review, lambda _item: True
-            )
-        elif backfilled and row.kind == "edit":
-            legacy_confirmation = self._approved_confirmation_of(
-                row, ConfirmationKind.edit_batch, lambda _item: True
-            )
-        if legacy_confirmation is not None:
-            self._consume(row, legacy_confirmation)
-            return
         if local_mode and allow_local_bypass:
             row.status = "approved"
             row.approved_at = row.approved_at or utcnow()
@@ -904,10 +730,6 @@ class ChangeSetService:
                 canonical_json({"base_sha256": base.sha256, "operations": op_dicts}).encode()
             ).hexdigest()[:12]
             return "edited_docx", f"edited-{key}.docx", f"edited-{key}.docx"
-        legacy_kind = refs.get("legacy_kind")
-        legacy_id = str(refs.get("legacy_id") or "")
-        if legacy_kind == "patch_plan" and legacy_id:
-            return "patched_docx", f"{legacy_id}:patched.docx", f"{legacy_id}.patched.docx"
         if refs.get("source") == "layout_fix":
             key = hashlib.sha256(
                 canonical_json({"base": base.sha256, "operations": op_dicts}).encode()
@@ -921,29 +743,8 @@ class ChangeSetService:
     def _projection_sync(
         self, row: ChangeSetRow, artifact: ArtifactRow, result: dict[str, Any]
     ) -> None:
-        refs = row.source_refs or {}
         now = utcnow()
-        legacy_kind = refs.get("legacy_kind")
-        legacy_id = str(refs.get("legacy_id") or "")
-        if legacy_kind == "patch_plan" and legacy_id:
-            plan = self.session.get(PatchPlanRow, legacy_id)
-            if plan is not None:
-                if plan.status == "draft":
-                    plan.confirmed_at = plan.confirmed_at or now
-                plan.status = "applied"
-                plan.applied_artifact_id = artifact.id
-                plan.result = result
-                plan.applied_at = now
-        elif legacy_kind == "suggestion_plan" and legacy_id:
-            plan = self.session.get(SuggestionPlanRow, legacy_id)
-            if plan is not None:
-                if plan.status == "draft":
-                    plan.confirmed_at = plan.confirmed_at or now
-                plan.status = "applied"
-                plan.applied_artifact_id = artifact.id
-                plan.result = result
-                plan.applied_at = now
-        if row.kind == "edit" or legacy_kind == "edit_batch":
+        if row.kind == "edit":
             edit_ids = list(result.get("edit_ids") or [])
             if edit_ids:
                 for edit_id in edit_ids:
@@ -961,7 +762,6 @@ class ChangeSetService:
         *,
         local_mode: bool | None = None,
         allow_local_bypass: bool = True,
-        allow_legacy_patch_plan: bool = False,
         approval_code: str = "changeset_review_required",
     ) -> ChangeSetApplyResult:
         row = self.get(changeset_id)
@@ -999,7 +799,6 @@ class ChangeSetService:
             row,
             local_mode=local_mode,
             allow_local_bypass=allow_local_bypass,
-            allow_legacy_patch_plan=allow_legacy_patch_plan,
             approval_code=approval_code,
         )
 
@@ -1074,7 +873,7 @@ class ChangeSetService:
                 content["suggestion_ids"] = applied_suggestion_ids
             if row.kind == "edit":
                 content["edit_ids"] = applied_edit_ids
-            if row.kind == "layout" or (row.source_refs or {}).get("legacy_kind") == "patch_plan":
+            if row.kind == "layout":
                 content["op_counts"] = _op_counts(changes)
             artifact = ArtifactRow(
                 id=new_id("art"),
@@ -1210,13 +1009,13 @@ class ChangeSetService:
         if self.storage is None or self.settings is None:
             raise ConflictError("缺少渲染能力", code="render_unavailable")
         max_bytes = int(self.settings.max_upload_mb) * 1024 * 1024
-        legacy_id = str((row.source_refs or {}).get("legacy_id") or row.id)
+        render_id = row.id
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 result = render_docx(self.storage.resolve(artifact.storage_path), Path(tmp))
                 with result.pdf_path.open("rb") as handle:
                     stored = self.storage.save(
-                        row.task_id, f"{legacy_id}.pdf", handle, max_bytes=max_bytes
+                        row.task_id, f"{render_id}.pdf", handle, max_bytes=max_bytes
                     )
         except RenderUnavailable as exc:
             raise ConflictError(str(exc), code="render_unavailable") from exc
@@ -1225,13 +1024,13 @@ class ChangeSetService:
             task_id=row.task_id,
             step_id=None,
             kind="rendered_pdf",
-            name=f"{legacy_id}:rendered.pdf",
+            name=f"{render_id}:rendered.pdf",
             sha256=stored.sha256,
             size_bytes=stored.size_bytes,
             content={"base_artifact_id": artifact.id, "pages": result.page_count},
             confirmed=False,
             role=None,
-            filename=f"{legacy_id}.pdf",
+            filename=f"{render_id}.pdf",
             media_type=stored.media_type,
             storage_path=stored.relative_path,
             origin="rendered",

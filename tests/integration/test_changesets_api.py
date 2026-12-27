@@ -1,4 +1,4 @@
-"""M2-B 统一 ChangeSet 集成测试：全链路、子集勾选、基线漂移、幂等、风控与旧端点兼容。"""
+"""M4-A 统一 ChangeSet 集成测试：全链路、子集勾选、基线漂移、幂等、风控与旧端点下线。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ from tests.support import build_app, grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
-DEPRECATED_OPERATIONS = [
+# M4-A 已彻底下线的 19 个旧写端点（路由不再注册，请求应返回 404/405）。
+RETIRED_OPERATIONS = [
     ("post", "/api/v1/tasks/{task_id}/patch-plans"),
     ("get", "/api/v1/patch-plans/{plan_id}"),
     ("post", "/api/v1/patch-plans/{plan_id}/confirm"),
@@ -312,7 +313,7 @@ def test_old_unbound_confirmations_and_mismatched_binding_do_not_unlock_changese
 # ------------------------------------------------------------------ 非 local/test 风控
 
 
-def test_prod_fixes_require_changeset_review_and_apply_via_changeset(
+def test_prod_edit_changeset_requires_review_and_applies_via_changeset(
     settings_factory: Any, tmp_path: Path
 ) -> None:
     settings = settings_factory(app_env="prod", api_token="secret-token")
@@ -320,45 +321,47 @@ def test_prod_fixes_require_changeset_review_and_apply_via_changeset(
     headers = {"Authorization": "Bearer secret-token"}
     with client:
         task_id = _create_task(client, headers)
-        source = tmp_path / "structure.docx"
-        from docx import Document
+        _upload_thesis(client, task_id, build_complex_thesis(tmp_path / "thesis.docx"), headers)
+        slices = _paragraphs(client, task_id)
+        with _state(client).session_factory() as session:
+            store = TaskStore(session)
+            edit = store.save_edit(
+                task_id=task_id,
+                paragraph_node_id=slices[0].id,
+                locator=slices[0].locator,
+                original=slices[0].text,
+                suggested=slices[0].text + "（风控修改）",
+                reason="prod edit test",
+            )
+            store.decide_edit(edit.id, decision="accepted")
+            session.commit()
 
-        document = Document()
-        document.add_heading("第一章 绪论", level=1)
-        document.add_paragraph("正文第一段。")
-        document.add_heading("1.1研究背景", level=2)
-        document.add_heading("", level=1)
-        document.save(str(source))
-        _upload_thesis(client, task_id, source, headers)
-
-        blocked = client.post(
-            f"/api/v1/tasks/{task_id}/fixes/structure",
-            json={"apply": True},
+        created = client.post(
+            f"/api/v1/tasks/{task_id}/changesets",
+            json={"kind": "edit", "title": "批量应用修改提案"},
             headers=headers,
         )
+        assert created.status_code == 201, created.text
+        changeset_id = created.json()["id"]
+        assert created.json()["kind"] == "edit"
+        assert created.json()["items"], "必须完整落库 changeset_items"
+
+        blocked = client.post(f"/api/v1/changesets/{changeset_id}/apply", headers=headers)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "changeset_review_required"
-        details = blocked.json()["error"]["details"]
-        changeset_id = details["changeset_id"]
-        confirmation_id = details["confirmation_id"]
 
-        changeset = client.get(f"/api/v1/changesets/{changeset_id}", headers=headers).json()
-        assert changeset["status"] == "pending_review"
-        assert changeset["kind"] == "edit"
-        assert changeset["items"], "必须完整落库 changeset_items"
-        assert blocked.headers.get("Deprecation") == "true"
-
-        confirmation = client.get(f"/api/v1/tasks/{task_id}", headers=headers).json()
-        pending = next(
-            item for item in confirmation["confirmations"] if item["id"] == confirmation_id
-        )
+        confirmed = client.post(f"/api/v1/changesets/{changeset_id}/confirm", headers=headers)
+        assert confirmed.status_code == 200, confirmed.text
+        confirmation_id = confirmed.json()["confirmation_id"]
+        assert confirmed.json()["changeset"]["status"] == "pending_review"
+        detail = client.get(f"/api/v1/tasks/{task_id}", headers=headers).json()
+        pending = next(item for item in detail["confirmations"] if item["id"] == confirmation_id)
         assert pending["kind"] == "changeset_review"
         assert pending["payload"]["changeset_id"] == changeset_id
 
         with app.state.session_factory() as session:
             rows = session.query(ChangeSetRow).filter_by(task_id=task_id).all()
-            assert len(rows) == 1
-            assert rows[0].id == changeset_id
+            assert len(rows) == 1 and rows[0].id == changeset_id
 
         _approve_confirmation(client, task_id, confirmation_id, headers=headers)
         applied = client.post(f"/api/v1/changesets/{changeset_id}/apply", headers=headers)
@@ -367,13 +370,14 @@ def test_prod_fixes_require_changeset_review_and_apply_via_changeset(
         assert result["changeset"]["status"] == "applied"
         assert result["artifact"]["kind"] == "edited_docx"
         assert result["changeset"]["approval_id"] == confirmation_id
-
         with app.state.session_factory() as session:
             edits = session.query(EditRow).filter_by(task_id=task_id).all()
             assert edits and all(edit.status == "applied" for edit in edits)
 
 
-def test_prod_typography_requires_changeset_review(settings_factory: Any, tmp_path: Path) -> None:
+def test_prod_layout_changeset_requires_changeset_review(
+    settings_factory: Any, tmp_path: Path
+) -> None:
     settings = settings_factory(app_env="prod", api_token="secret-token")
     _, client = build_app(settings)
     headers = {"Authorization": "Bearer secret-token"}
@@ -388,29 +392,32 @@ def test_prod_typography_requires_changeset_review(settings_factory: Any, tmp_pa
         )
         assert seeded.status_code == 200, seeded.text
         grant_approval(client, task_id, "rule_batch")
-        confirmed = client.post(f"/api/v1/tasks/{task_id}/rules/confirm", headers=headers)
-        assert confirmed.status_code == 200, confirmed.text
+        confirmed_rules = client.post(f"/api/v1/tasks/{task_id}/rules/confirm", headers=headers)
+        assert confirmed_rules.status_code == 200, confirmed_rules.text
 
-        blocked = client.post(
-            f"/api/v1/tasks/{task_id}/fixes/typography",
-            json={"apply": True},
+        created = client.post(
+            f"/api/v1/tasks/{task_id}/changesets",
+            json={"kind": "layout", "title": "排版修复草稿"},
             headers=headers,
         )
+        assert created.status_code == 201, created.text
+        changeset_id = created.json()["id"]
+        assert created.json()["kind"] == "layout"
+        assert created.json()["items"]
+
+        blocked = client.post(f"/api/v1/changesets/{changeset_id}/apply", headers=headers)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "changeset_review_required"
-        details = blocked.json()["error"]["details"]
-        changeset = client.get(
-            f"/api/v1/changesets/{details['changeset_id']}", headers=headers
-        ).json()
+
+        confirmed = client.post(f"/api/v1/changesets/{changeset_id}/confirm", headers=headers)
+        assert confirmed.status_code == 200, confirmed.text
+        changeset = client.get(f"/api/v1/changesets/{changeset_id}", headers=headers).json()
         assert changeset["kind"] == "layout"
         assert changeset["status"] == "pending_review"
-        assert changeset["items"]
         assert any(item["locator"] for item in changeset["items"])
 
 
-def test_prod_auto_apply_consumes_bound_changeset_review(
-    settings_factory: Any, tmp_path: Path
-) -> None:
+def test_prod_auto_apply_is_preference_toggle_only(settings_factory: Any, tmp_path: Path) -> None:
     settings = settings_factory(app_env="prod", api_token="secret-token")
     _, client = build_app(settings)
     headers = {"Authorization": "Bearer secret-token"}
@@ -429,27 +436,7 @@ def test_prod_auto_apply_consumes_bound_changeset_review(
             )
             session.commit()
 
-        blocked = client.post(
-            f"/api/v1/tasks/{task_id}/auto-apply",
-            json={"enabled": True},
-            headers=headers,
-        )
-        assert blocked.status_code == 409, blocked.text
-        assert blocked.json()["error"]["code"] == "changeset_review_required"
-        detail = client.get(f"/api/v1/tasks/{task_id}", headers=headers).json()
-        assert detail["task"]["auto_apply_edits"] is False
-        details = blocked.json()["error"]["details"]
-        changeset_id = details["changeset_id"]
-        confirmation_id = details["confirmation_id"]
-
-        requested = client.post(
-            f"/api/v1/tasks/{task_id}/edits/request-confirmation", headers=headers
-        )
-        assert requested.status_code == 200, requested.text
-        assert requested.json()["id"] == confirmation_id
-        assert requested.headers.get("Deprecation") == "true"
-
-        _approve_confirmation(client, task_id, confirmation_id, headers=headers)
+        # M4-A：auto-apply 仅是偏好开关，不再直接写文档，也不需要审批。
         enabled = client.post(
             f"/api/v1/tasks/{task_id}/auto-apply",
             json={"enabled": True},
@@ -458,304 +445,57 @@ def test_prod_auto_apply_consumes_bound_changeset_review(
         assert enabled.status_code == 200, enabled.text
         assert enabled.json()["auto_apply_edits"] is True
         assert enabled.json()["actions"]
-        applied = client.get(f"/api/v1/changesets/{changeset_id}", headers=headers).json()
-        assert applied["status"] == "applied"
-        assert applied["applied_artifact_id"]
-
-
-# ------------------------------------------------------------------ 19 个旧写端点兼容
-
-
-def test_19_deprecated_endpoints_return_header_and_keep_dto(
-    agent_client: TestClient, tmp_path: Path
-) -> None:
-    # ---- patch 6 端点 ----
-    patch_task = _create_task(agent_client)
-    _upload_thesis(agent_client, patch_task, build_bad_thesis(tmp_path / "bad-thesis.docx"))
-    _confirm_rules(agent_client, patch_task)
-    created_plan = agent_client.post(f"/api/v1/tasks/{patch_task}/patch-plans", json={})
-    assert created_plan.status_code == 201, created_plan.text
-    assert created_plan.headers.get("Deprecation") == "true"
-    plan = created_plan.json()
-    assert {
-        "id",
-        "task_id",
-        "status",
-        "base_artifact_id",
-        "base_sha256",
-        "operations",
-        "skipped",
-        "applied_artifact_id",
-        "created_at",
-        "confirmed_at",
-    } <= set(plan)
-    plan_id = plan["id"]
-
-    fetched_plan = agent_client.get(f"/api/v1/patch-plans/{plan_id}")
-    assert fetched_plan.status_code == 200 and fetched_plan.headers.get("Deprecation") == "true"
-    assert set(fetched_plan.json()) == set(plan)
-
-    confirmed_plan = agent_client.post(f"/api/v1/patch-plans/{plan_id}/confirm")
-    assert confirmed_plan.status_code == 200, confirmed_plan.text
-    assert confirmed_plan.headers.get("Deprecation") == "true"
-    approval = confirmed_plan.json()
-    assert set(approval) == {"plan", "confirmation_id", "confirmation_status"}
-    assert approval["confirmation_status"] == "pending"
-    _approve_confirmation(agent_client, patch_task, approval["confirmation_id"])
-
-    applied_plan = agent_client.post(f"/api/v1/patch-plans/{plan_id}/apply")
-    assert applied_plan.status_code == 200, applied_plan.text
-    assert applied_plan.headers.get("Deprecation") == "true"
-    applied_body = applied_plan.json()
-    assert set(applied_body) == {"plan", "artifact", "changes", "artifact_sha256"}
-    assert applied_body["plan"]["status"] == "applied"
-    assert applied_body["artifact"]["kind"] == "patched_docx"
-
-    verified_plan = agent_client.post(f"/api/v1/patch-plans/{plan_id}/verify")
-    assert verified_plan.status_code == 200, verified_plan.text
-    assert verified_plan.headers.get("Deprecation") == "true"
-    assert set(verified_plan.json()) == {
-        "plan_id",
-        "resolved",
-        "remaining",
-        "needs_review",
-        "counts",
-        "checksum",
-    }
-
-    rendered_plan = agent_client.post(f"/api/v1/patch-plans/{plan_id}/render")
-    assert rendered_plan.headers.get("Deprecation") == "true"
-    if rendered_plan.status_code == 200:
-        assert set(rendered_plan.json()) == {"artifact", "page_count"}
-    else:
-        assert rendered_plan.status_code == 409
-        assert rendered_plan.json()["error"]["code"] == "render_unavailable"
-
-    # ---- suggestion_plans 4 端点 + suggestions/apply ----
-    suggestion_task = _create_task(agent_client)
-    _upload_thesis(
-        agent_client,
-        suggestion_task,
-        build_complex_thesis(tmp_path / "suggestion-thesis.docx"),
-    )
-    slices = _paragraphs(agent_client, suggestion_task)
-    with _state(agent_client).session_factory() as session:
-        store = TaskStore(session)
-        suggestion = store.save_suggestion(
-            task_id=suggestion_task,
-            paragraph_node_id=slices[0].id,
-            locator=slices[0].locator,
-            original=slices[0].text,
-            suggested=slices[0].text + "（旧端点润色）",
-            reason="legacy endpoint test",
-            risk="low",
-            violations=[],
-            diff=[],
+        detail = client.get(f"/api/v1/tasks/{task_id}", headers=headers).json()
+        assert detail["task"]["auto_apply_edits"] is True
+        # 偏好开关不产生任何派生副本。
+        assert not any(
+            item["kind"] in {"edited_docx", "patched_docx", "rewritten_docx"}
+            for item in detail["artifacts"]
         )
-        store.decide_suggestion(suggestion.id, decision="accepted")
-        session.commit()
 
-    created_splan = agent_client.post(f"/api/v1/tasks/{suggestion_task}/suggestion-plans")
-    assert created_splan.status_code == 201, created_splan.text
-    assert created_splan.headers.get("Deprecation") == "true"
-    splan = created_splan.json()
-    assert set(splan) == {
-        "id",
-        "task_id",
-        "status",
-        "base_artifact_id",
-        "base_sha256",
-        "suggestion_ids",
-        "operations",
-        "skipped",
-        "applied_artifact_id",
-        "created_at",
-        "confirmed_at",
-        "applied_at",
-    }
-    splan_id = splan["id"]
-
-    got_splan = agent_client.get(f"/api/v1/suggestion-plans/{splan_id}")
-    assert got_splan.status_code == 200 and got_splan.headers.get("Deprecation") == "true"
-
-    confirmed_splan = agent_client.post(f"/api/v1/suggestion-plans/{splan_id}/confirm")
-    assert confirmed_splan.status_code == 200, confirmed_splan.text
-    assert confirmed_splan.headers.get("Deprecation") == "true"
-    assert confirmed_splan.json()["status"] == "confirmed"
-
-    applied_splan = agent_client.post(f"/api/v1/suggestion-plans/{splan_id}/apply")
-    assert applied_splan.status_code == 200, applied_splan.text
-    assert applied_splan.headers.get("Deprecation") == "true"
-    assert set(applied_splan.json()) == {"plan", "artifact", "changes", "reused"}
-    assert applied_splan.json()["artifact"]["kind"] == "rewritten_docx"
-
-    # suggestions/apply + request-apply-approval 在独立任务上走新绑定审批。
-    apply_task = _create_task(agent_client)
-    _upload_thesis(agent_client, apply_task, build_complex_thesis(tmp_path / "apply-thesis.docx"))
-    apply_slices = _paragraphs(agent_client, apply_task)
-    with _state(agent_client).session_factory() as session:
-        store = TaskStore(session)
-        suggestion_row = store.save_suggestion(
-            task_id=apply_task,
-            paragraph_node_id=apply_slices[0].id,
-            locator=apply_slices[0].locator,
-            original=apply_slices[0].text,
-            suggested=apply_slices[0].text + "（旧接口应用）",
-            reason="legacy apply test",
-            risk="low",
-            violations=[],
-            diff=[],
+        disabled = client.post(
+            f"/api/v1/tasks/{task_id}/auto-apply",
+            json={"enabled": False},
+            headers=headers,
         )
-        store.decide_suggestion(suggestion_row.id, decision="accepted")
-        session.commit()
+        assert disabled.status_code == 200, disabled.text
+        assert disabled.json()["auto_apply_edits"] is False
 
-    requested = agent_client.post(f"/api/v1/tasks/{apply_task}/suggestions/request-apply-approval")
-    assert requested.status_code == 200, requested.text
-    assert requested.headers.get("Deprecation") == "true"
-    apply_confirmation = requested.json()
-    assert apply_confirmation["kind"] == "changeset_review"
-    assert set(apply_confirmation) >= {
-        "id",
-        "kind",
-        "status",
-        "title",
-        "summary",
-        "items",
-        "payload",
-    }
-    _approve_confirmation(agent_client, apply_task, apply_confirmation["id"])
-    applied_suggestions = agent_client.post(f"/api/v1/tasks/{apply_task}/suggestions/apply")
-    assert applied_suggestions.status_code == 200, applied_suggestions.text
-    assert applied_suggestions.headers.get("Deprecation") == "true"
-    assert set(applied_suggestions.json()) == {
-        "task_id",
-        "artifact",
-        "changes",
-        "applied_suggestion_ids",
-        "skipped",
-        "reused",
-    }
 
-    # ---- edits 3 端点 ----
-    edit_task = _create_task(agent_client)
-    _upload_thesis(agent_client, edit_task, build_complex_thesis(tmp_path / "edit-thesis.docx"))
-    edit_slices = _paragraphs(agent_client, edit_task)
-    with _state(agent_client).session_factory() as session:
-        store = TaskStore(session)
-        accepted_edit = store.save_edit(
-            task_id=edit_task,
-            paragraph_node_id=edit_slices[0].id,
-            locator=edit_slices[0].locator,
-            original=edit_slices[0].text,
-            suggested=edit_slices[0].text + "（已接受）",
-            reason="edit accepted",
+# ------------------------------------------------------------------ 19 个旧写端点已下线
+
+
+def test_19_retired_endpoints_are_gone(agent_client: TestClient, tmp_path: Path) -> None:
+    task_id = _create_task(agent_client)
+    _upload_thesis(agent_client, task_id, build_bad_thesis(tmp_path / "bad-thesis.docx"))
+    _confirm_rules(agent_client, task_id)
+    for method, template in RETIRED_OPERATIONS:
+        url = template.format(task_id=task_id, plan_id="plan-x", changeset_id="cs-x")
+        response = agent_client.request(method.upper(), url, json={})
+        assert response.status_code in {404, 405}, (
+            f"{method} {url} 应已下线，实际 {response.status_code}"
         )
-        store.decide_edit(accepted_edit.id, decision="accepted")
-        store.save_edit(
-            task_id=edit_task,
-            paragraph_node_id=edit_slices[1].id,
-            locator=edit_slices[1].locator,
-            original=edit_slices[1].text,
-            suggested=edit_slices[1].text + "（待确认）",
-            reason="edit pending",
-        )
-        session.commit()
-
-    applied_edits = agent_client.post(f"/api/v1/tasks/{edit_task}/edits/apply")
-    assert applied_edits.status_code == 200, applied_edits.text
-    assert applied_edits.headers.get("Deprecation") == "true"
-    assert set(applied_edits.json()) == {
-        "task_id",
-        "artifact",
-        "changes",
-        "applied_edit_ids",
-        "skipped",
-        "reused",
-        "applied_locators",
-    }
-    assert applied_edits.json()["artifact"]["kind"] == "edited_docx"
-
-    requested_edit = agent_client.post(f"/api/v1/tasks/{edit_task}/edits/request-confirmation")
-    assert requested_edit.status_code == 200, requested_edit.text
-    assert requested_edit.headers.get("Deprecation") == "true"
-    assert requested_edit.json()["kind"] == "changeset_review"
-    assert requested_edit.json()["payload"]["changeset_id"]
-
-    pending_applied = agent_client.post(f"/api/v1/tasks/{edit_task}/edits/apply-pending")
-    assert pending_applied.status_code == 200, pending_applied.text
-    assert pending_applied.headers.get("Deprecation") == "true"
-    assert pending_applied.json()["applied_edit_ids"]
-
-    # ---- fixes 4 端点 ----
-    fixes_task = _create_task(agent_client)
-    _upload_thesis(agent_client, fixes_task, build_bad_thesis(tmp_path / "fixes-thesis.docx"))
-    _confirm_rules(agent_client, fixes_task)
-
-    fixes_structure = agent_client.post(
-        f"/api/v1/tasks/{fixes_task}/fixes/structure", json={"apply": True}
-    )
-    assert fixes_structure.status_code == 200, fixes_structure.text
-    assert fixes_structure.headers.get("Deprecation") == "true"
-    assert set(fixes_structure.json()) == {
-        "task_id",
-        "created",
-        "applied",
-        "edits",
-        "needs_review",
-        "duplicates",
-        "dangling",
-        "artifact",
-        "skipped",
-        "error",
-    }
-
-    fixes_numbering = agent_client.post(
-        f"/api/v1/tasks/{fixes_task}/fixes/numbering", json={"apply": True}
-    )
-    assert fixes_numbering.status_code == 200, fixes_numbering.text
-    assert fixes_numbering.headers.get("Deprecation") == "true"
-
-    fixes_typography = agent_client.post(
-        f"/api/v1/tasks/{fixes_task}/fixes/typography", json={"apply": True}
-    )
-    assert fixes_typography.status_code == 200, fixes_typography.text
-    assert fixes_typography.headers.get("Deprecation") == "true"
-    assert set(fixes_typography.json()) == {
-        "task_id",
-        "created",
-        "applied",
-        "artifact",
-        "changes",
-        "op_counts",
-        "skipped",
-        "audit_before",
-        "reused",
-        "error",
-    }
-
-    fixes_run = agent_client.post(
-        f"/api/v1/tasks/{fixes_task}/fixes/run",
-        json={"categories": ["structure", "numbering", "typography"], "apply": True},
-    )
-    assert fixes_run.status_code == 200, fixes_run.text
-    assert fixes_run.headers.get("Deprecation") == "true"
-    assert set(fixes_run.json()) == {"task_id", "report"}
-
-    # local/test 的 /fixes/* 直通必须完整落库 changesets + changeset_items 审计记录。
-    with _state(agent_client).session_factory() as session:
-        assert session.query(ChangeSetRow).filter_by(task_id=fixes_task).count() >= 1
+        assert response.headers.get("Deprecation") is None
 
 
-def test_openapi_marks_19_deprecated_and_7_changeset_operations() -> None:
+def test_openapi_has_zero_deprecated_and_7_changeset_operations() -> None:
     import json
     from pathlib import Path
 
     path = Path(__file__).resolve().parents[2] / "packages" / "contracts" / "openapi.json"
     schema = json.loads(path.read_text(encoding="utf-8"))
     paths = schema["paths"]
-    for method, template in DEPRECATED_OPERATIONS:
-        operation = paths[template][method]
-        assert operation.get("deprecated") is True, f"{method} {template} 未标 deprecated"
+    deprecated = [
+        (method, template)
+        for template, item in paths.items()
+        for method, operation in item.items()
+        if method in {"get", "post", "put", "patch", "delete"} and operation.get("deprecated")
+    ]
+    assert deprecated == [], f"仍有 deprecated 操作：{deprecated}"
+    for method, template in RETIRED_OPERATIONS:
+        assert template not in paths or method not in paths[template], (
+            f"{method} {template} 不应再出现在 OpenAPI"
+        )
     for method, template in NEW_OPERATIONS:
         operation = paths[template][method]
         assert not operation.get("deprecated", False), f"{method} {template} 不应 deprecated"

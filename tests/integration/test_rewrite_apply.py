@@ -48,18 +48,24 @@ def _upload_and_parse(client: TestClient, path: Path) -> str:
     return task_id
 
 
-def _authorize_apply(client: TestClient, task_id: str) -> None:
-    """按新契约：先生成绑定 ChangeSet 的 changeset_review 并由用户批准。"""
-    requested = client.post(f"/api/v1/tasks/{task_id}/suggestions/request-apply-approval")
-    assert requested.status_code == 200, requested.text
-    confirmation = requested.json()
-    assert confirmation["kind"] == "changeset_review"
-    assert confirmation["payload"]["changeset_id"]
+def _create_rewrite(client: TestClient, task_id: str) -> Any:
+    return client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "rewrite"})
+
+
+def _authorize_apply(client: TestClient, task_id: str) -> str:
+    """新契约：创建 rewrite ChangeSet → confirm → 批准 changeset_review，返回 changeset_id。"""
+    created = _create_rewrite(client, task_id)
+    assert created.status_code == 201, created.text
+    changeset_id = created.json()["id"]
+    confirmed = client.post(f"/api/v1/changesets/{changeset_id}/confirm")
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["confirmation_id"]
     approved = client.post(
-        f"/api/v1/tasks/{task_id}/confirmations/{confirmation['id']}",
+        f"/api/v1/tasks/{task_id}/confirmations/{confirmed.json()['confirmation_id']}",
         json={"decision": "approved"},
     )
     assert approved.status_code == 200, approved.text
+    return changeset_id
 
 
 def _slices(client: TestClient, task_id: str) -> list[ParagraphSlice]:
@@ -140,12 +146,12 @@ def test_apply_accepted_suggestion_writes_derived_copy(
     _use_mock(agent_client, [(target, suggested)])
     suggestion = _generate(agent_client, task_id)[0]
     _decide(agent_client, suggestion["id"], "accepted")
-    _authorize_apply(agent_client, task_id)
+    changeset_id = _authorize_apply(agent_client, task_id)
 
     thesis_sha = _thesis_sha(agent_client, task_id)
     artifacts_before = _artifact_count(agent_client, task_id)
 
-    response = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
+    response = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply")
     assert response.status_code == 200, response.text
     body = response.json()
 
@@ -168,7 +174,7 @@ def test_apply_accepted_suggestion_writes_derived_copy(
     assert node.style == "Normal", "只改文字，不重建段落样式"
 
     # 同一批建议再次应用：返回同一个 Artifact，不产生递增副本。
-    again = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
+    again = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply")
     assert again.status_code == 200
     assert again.json()["reused"] is True
     assert again.json()["artifact"]["id"] == artifact["id"]
@@ -195,9 +201,9 @@ def test_only_accepted_suggestions_are_applied(agent_client: TestClient, tmp_pat
     by_paragraph = {item["paragraph_node_id"]: item for item in suggestions}
     _decide(agent_client, by_paragraph[first.id]["id"], "accepted")
     _decide(agent_client, by_paragraph[second.id]["id"], "rejected")
-    _authorize_apply(agent_client, task_id)
+    changeset_id = _authorize_apply(agent_client, task_id)
 
-    response = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
+    response = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply")
     assert response.status_code == 200, response.text
     body = response.json()
 
@@ -217,10 +223,9 @@ def test_apply_without_accepted_suggestions_is_409(
     target = _slices(agent_client, task_id)[0]
     _use_mock(agent_client, [(target, target.text + "（已校对）")])
     _generate(agent_client, task_id)
-    _authorize_apply(agent_client, task_id)
     before = _artifact_count(agent_client, task_id)
 
-    response = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
+    response = _create_rewrite(agent_client, task_id)
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "no_accepted_suggestions"
@@ -233,7 +238,6 @@ def test_apply_rechecks_protected_tokens(agent_client: TestClient, tmp_path: Pat
     _use_mock(agent_client, [(target, target.text + "（已校对）")])
     suggestion = _generate(agent_client, task_id)[0]
     _decide(agent_client, suggestion["id"], "accepted")
-    _authorize_apply(agent_client, task_id)
 
     # 模拟"接受之后建议被篡改"：绕过状态机直接把库里的文本改成丢保护项的内容。
     with _state(agent_client).session_factory() as session:
@@ -242,7 +246,7 @@ def test_apply_rechecks_protected_tokens(agent_client: TestClient, tmp_path: Pat
         session.commit()
     before = _artifact_count(agent_client, task_id)
 
-    response = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
+    response = _create_rewrite(agent_client, task_id)
 
     assert response.status_code == 409
     error = response.json()["error"]

@@ -29,6 +29,8 @@ from sqlalchemy.orm import Session
 from app.api.tasks import SessionDep
 from app.models.agent import (
     ArtifactRow,
+    ChangeSetItemRow,
+    ChangeSetRow,
     EditRow,
     EventRow,
     IssueDecisionRow,
@@ -152,37 +154,41 @@ def _confirmation_summary(row: Any) -> dict[str, Any]:
     }
 
 
-def _plan_summary(row: Any) -> dict[str, Any]:
+def _changeset_operations(items: list[ChangeSetItemRow]) -> list[dict[str, Any]]:
+    return [
+        {
+            "op": item.operation,
+            "target_locator": item.locator,
+            "old_value": item.before,
+            "new_value": item.after,
+            "rule_id": item.source_ref,
+        }
+        for item in items
+    ]
+
+
+def _plan_summary(row: ChangeSetRow, items: list[ChangeSetItemRow]) -> dict[str, Any]:
+    refs = row.source_refs or {}
     return {
         "id": row.id,
         "status": row.status,
         "base_artifact_id": row.base_artifact_id,
         "base_sha256": row.base_sha256,
-        "operations": list(row.operations),
-        "skipped": list(row.skipped),
+        "operations": _changeset_operations(items),
+        "skipped": list(refs.get("skipped") or []),
         "applied_artifact_id": row.applied_artifact_id,
         "result": row.result,
         "created_at": _iso(row.created_at),
-        "confirmed_at": _iso(row.confirmed_at),
+        "confirmed_at": _iso(row.approved_at),
         "applied_at": _iso(row.applied_at),
     }
 
 
-def _suggestion_plan_summary(row: Any) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "status": row.status,
-        "base_artifact_id": row.base_artifact_id,
-        "base_sha256": row.base_sha256,
-        "suggestion_ids": list(row.suggestion_ids),
-        "operations": list(row.operations),
-        "skipped": list(row.skipped),
-        "applied_artifact_id": row.applied_artifact_id,
-        "result": row.result,
-        "created_at": _iso(row.created_at),
-        "confirmed_at": _iso(row.confirmed_at),
-        "applied_at": _iso(row.applied_at),
-    }
+def _suggestion_plan_summary(row: ChangeSetRow, items: list[ChangeSetItemRow]) -> dict[str, Any]:
+    refs = row.source_refs or {}
+    summary = _plan_summary(row, items)
+    summary["suggestion_ids"] = list(refs.get("suggestion_ids") or [])
+    return summary
 
 
 def _suggestion_summary(row: Any) -> dict[str, Any]:
@@ -299,8 +305,24 @@ def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
 
     artifacts = store.artifacts(task_id)
     confirmations = store.confirmations(task_id)
-    plans = store.patch_plans(task_id)
-    suggestion_plans = store.suggestion_plans(task_id)
+    changeset_rows = list(
+        session.execute(
+            select(ChangeSetRow)
+            .where(ChangeSetRow.task_id == task_id)
+            .order_by(ChangeSetRow.created_at, ChangeSetRow.id)
+        ).scalars()
+    )
+    items_by_changeset: dict[str, list[ChangeSetItemRow]] = {}
+    for cs in changeset_rows:
+        items_by_changeset[cs.id] = list(
+            session.execute(
+                select(ChangeSetItemRow)
+                .where(ChangeSetItemRow.changeset_id == cs.id)
+                .order_by(ChangeSetItemRow.order_no, ChangeSetItemRow.id)
+            ).scalars()
+        )
+    plans = [cs for cs in changeset_rows if cs.kind == "layout"]
+    suggestion_plans = [cs for cs in changeset_rows if cs.kind == "rewrite"]
     suggestions = store.suggestions(task_id)
     edits = store.edits(task_id)
     issue_decisions = list(
@@ -388,8 +410,10 @@ def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
         "rule_pack": _rule_pack_summary(store.current_rule_pack(task_id)),
         "audit_reports": audit_reports,
         "confirmations": [_confirmation_summary(row) for row in confirmations],
-        "patch_plans": [_plan_summary(row) for row in plans],
-        "suggestion_plans": [_suggestion_plan_summary(row) for row in suggestion_plans],
+        "patch_plans": [_plan_summary(row, items_by_changeset[row.id]) for row in plans],
+        "suggestion_plans": [
+            _suggestion_plan_summary(row, items_by_changeset[row.id]) for row in suggestion_plans
+        ],
         "rewrite_applications": rewrite_applications,
         "derived_artifacts": derived,
         "artifacts": [_artifact_summary(row) for row in artifacts],

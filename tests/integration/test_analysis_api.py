@@ -98,59 +98,10 @@ def test_school_pack_can_seed_multiple_tasks(
         assert response.json()["status"] == "confirmed"
 
 
-def test_fixes_structure_applies_and_is_idempotent(
-    agent_client: TestClient, tmp_path: Path
-) -> None:
-    def build(path: Path) -> Path:
-        document = Document()
-        document.add_heading("1 绪论", level=1)
-        document.add_heading("1.1研究背景", level=2)
-        document.add_paragraph("", style="Heading 1")
-        document.save(str(path))
-        return path
-
-    task_id = _task_with(agent_client, tmp_path, "structure", build)
-    first = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/structure", json={"apply": True})
-    assert first.status_code == 200, first.text
-    body = first.json()
-    assert body["created"] == 2 and body["applied"] == 2
-    assert body["artifact"]["kind"] == "edited_docx"
-
-    preview = agent_client.get(
-        f"/api/v1/tasks/{task_id}/artifacts/{body['artifact']['id']}/preview"
-    ).json()
-    texts = [block.get("text") for block in preview["blocks"]]
-    assert "1.1 研究背景" in texts
-
-    second = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/structure", json={"apply": True})
-    assert second.json()["created"] == 0 and second.json()["applied"] == 0
-
-
-def test_fixes_numbering_repairs_caption_chapter(agent_client: TestClient, tmp_path: Path) -> None:
-    def build(path: Path) -> Path:
-        document = Document()
-        document.add_heading("3 需求分析", level=1)
-        document.add_paragraph("表 2.5 需求表")
-        document.save(str(path))
-        return path
-
-    task_id = _task_with(agent_client, tmp_path, "numbering", build)
-    response = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/numbering", json={"apply": True})
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["applied"] == 1
-
-    preview = agent_client.get(
-        f"/api/v1/tasks/{task_id}/artifacts/{body['artifact']['id']}/preview"
-    ).json()
-    texts = [block.get("text") for block in preview["blocks"]]
-    assert "表 3.1 需求表" in texts
-
-
-def test_fixes_typography_applies_margins_and_is_idempotent(
+def test_layout_changeset_applies_margins_and_is_idempotent(
     agent_client: TestClient, tmp_path: Path, monkeypatch
 ) -> None:
-    """排版修复：按规则包把页边距等写进副本，重复调用复用同一份派生文件。"""
+    """排版修复（layout ChangeSet）：按规则包把页边距/行距写进副本，重复创建无可修项。"""
     from docx_engine import parse_docx
 
     _stub_school_pack(tmp_path, monkeypatch)
@@ -158,12 +109,16 @@ def test_fixes_typography_applies_margins_and_is_idempotent(
     seeded = agent_client.post(f"/api/v1/tasks/{task_id}/rules/school", json={"preset": "stub"})
     assert seeded.status_code == 200, seeded.text
 
-    first = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/typography", json={"apply": True})
-    assert first.status_code == 200, first.text
-    body = first.json()
-    assert body["created"] >= 1 and body["applied"] >= 1, body
+    created = agent_client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
+    assert created.status_code == 201, created.text
+    changeset_id = created.json()["id"]
+    assert created.json()["items"]
+
+    applied = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply")
+    assert applied.status_code == 200, applied.text
+    body = applied.json()
     assert body["artifact"]["kind"] == "patched_docx"
-    assert body["audit_before"]["P1"] >= 1
+    assert body["changes"]
 
     downloaded = agent_client.get(str(body["artifact"]["download_path"]))
     fixed = tmp_path / "typography.docx"
@@ -173,25 +128,24 @@ def test_fixes_typography_applies_margins_and_is_idempotent(
 
     # 样式里的 1.5 倍行距也要被识别并改成固定 20 磅（不能只看段落直接格式）。
     document = Document(str(fixed))
-    body = next(
+    body_para = next(
         p
         for p in document.paragraphs
         if p.text.strip() and p.style is not None and p.style.name == "Normal"
     )
-    spacing_pt = getattr(body.paragraph_format.line_spacing, "pt", None)
+    spacing_pt = getattr(body_para.paragraph_format.line_spacing, "pt", None)
     assert spacing_pt == pytest.approx(20.0, abs=0.2)
 
-    again = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/typography", json={"apply": True})
-    assert again.status_code == 200
-    assert again.json()["created"] == 0
-    assert again.json()["applied"] == 0
-    assert again.json()["artifact"] is None
+    # 修复后基线已合规：再建 layout 草稿应无可修项。
+    again = agent_client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "nothing_to_fix"
 
 
-def test_fixes_require_parsed_thesis(agent_client: TestClient) -> None:
+def test_layout_changeset_requires_parsed_thesis(agent_client: TestClient) -> None:
     task_id = agent_client.post("/api/v1/tasks", json={"goal": "空任务"}).json()["task"]["id"]
 
-    response = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/structure", json={"apply": True})
+    response = agent_client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "no_thesis_artifact"

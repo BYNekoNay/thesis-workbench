@@ -1,6 +1,12 @@
 /**
  * 共享类型定义：供工作台前端 API 客户端与页面组件使用。
+ *
+ * M4-A：后端 OpenAPI components.schemas 由 scripts/gen_ts_types.py 确定性生成到
+ * ./api.generated.ts（CI 以 --check 做漂移门禁）。此处统一重导出这些权威请求/响应
+ * Schema 类型（*In/*Out），作为前后端契约的唯一事实来源；下方保留前端视图模型别名
+ * （如把 ChangeSetOut 收紧为 items 必选的 ChangeSet），不再手工双写后端字段。
  */
+export type * from "./api.generated";
 
 export type HealthCheck = {
   status: "ok" | "unavailable" | "disabled" | "error";

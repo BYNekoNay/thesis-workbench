@@ -1,15 +1,28 @@
-"""统一修复管线：复核、收敛、人工项与幂等。"""
+"""统一修复管线与排版修复：复核、收敛、人工项与幂等。
+
+M4-A：旧 /fixes/run 与 /fixes/typography HTTP 端点已下线。统一管线直接调用
+``run_fix_pipeline``（仍是 agent/批量共用的核心实现）；排版修复经 /changesets（kind=layout）。
+"""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, cast
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.agent.fix_pipeline import run_fix_pipeline
+from app.persistence.issues import sync_issues
+from app.persistence.store import TaskStore
 from tests.fixtures.docx_files import build_bad_thesis
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _state(client: TestClient) -> Any:
+    return cast(FastAPI, client.app).state
 
 
 def _upload(client: TestClient, task_id: str, path: Path) -> dict:
@@ -47,6 +60,32 @@ def _stub_pack(tmp_path: Path, monkeypatch, rules: list[dict] | None = None) -> 
     monkeypatch.setattr("rule_engine.school_packs.DATA_DIR", root)
 
 
+def _run_pipeline(client: TestClient, task_id: str) -> dict[str, Any]:
+    state = _state(client)
+    with state.session_factory() as session:
+        report = run_fix_pipeline(
+            session=session,
+            store=TaskStore(session),
+            task_id=task_id,
+            storage=state.artifact_store,
+            max_bytes=int(state.settings.max_upload_mb) * 1024 * 1024,
+        )
+        sync_issues(session, task_id, report.manual_items)
+        session.commit()
+    return report.to_dict()
+
+
+def _apply_layout(client: TestClient, task_id: str) -> dict[str, Any]:
+    created = client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
+    assert created.status_code == 201, created.text
+    changeset = created.json()
+    applied = client.post(f"/api/v1/changesets/{changeset['id']}/apply")
+    assert applied.status_code == 200, applied.text
+    body = applied.json()
+    body["item_count"] = len(changeset["items"])
+    return body
+
+
 def test_fix_pipeline_reports_converged_and_is_idempotent(
     agent_client: TestClient, tmp_path: Path, monkeypatch
 ) -> None:
@@ -56,18 +95,14 @@ def test_fix_pipeline_reports_converged_and_is_idempotent(
     seeded = agent_client.post(f"/api/v1/tasks/{task_id}/rules/school", json={"preset": "stub"})
     assert seeded.status_code == 200, seeded.text
 
-    first = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/run", json={})
-    assert first.status_code == 200, first.text
-    report = first.json()["report"]
+    report = _run_pipeline(agent_client, task_id)
     assert report["remaining_auto_fixable"] == 0, report
     assert report["converged"] is True
     assert report["derived_artifact"] is not None
     assert report["coverage"]["unchecked_count"] == 0
     assert report["resolved"], "至少应解决 stub 规则命中的两个问题"
 
-    second = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/run", json={})
-    assert second.status_code == 200, second.text
-    again = second.json()["report"]
+    again = _run_pipeline(agent_client, task_id)
     assert again["changes"] == {"structure": 0, "numbering": 0, "edits": 0, "typography": 0}
     assert again["remaining_auto_fixable"] == 0
     assert again["converged"] is True
@@ -135,10 +170,8 @@ def test_typography_fixes_paragraph_alignment_and_spacing(
     seeded = agent_client.post(f"/api/v1/tasks/{task_id}/rules/school", json={"preset": "stub"})
     assert seeded.status_code == 200, seeded.text
 
-    fixed = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/typography", json={})
-    assert fixed.status_code == 200, fixed.text
-    result = fixed.json()
-    assert result["created"] >= 1
+    result = _apply_layout(agent_client, task_id)
+    assert result["item_count"] >= 1
     assert result["artifact"] is not None
     assert result["artifact"]["parent_artifact_id"] == thesis["id"]
 
@@ -188,10 +221,8 @@ def test_typography_fixes_table_layout(
     seeded = agent_client.post(f"/api/v1/tasks/{task_id}/rules/school", json={"preset": "stub"})
     assert seeded.status_code == 200, seeded.text
 
-    fixed = agent_client.post(f"/api/v1/tasks/{task_id}/fixes/typography", json={})
-    assert fixed.status_code == 200, fixed.text
-    result = fixed.json()
-    assert result["created"] == 3, result
+    result = _apply_layout(agent_client, task_id)
+    assert result["item_count"] == 3, result
     assert result["artifact"] is not None
 
     audit = agent_client.post(f"/api/v1/tasks/{task_id}/audit/run").json()

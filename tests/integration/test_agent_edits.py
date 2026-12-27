@@ -56,6 +56,13 @@ def _enable_auto_apply(client: TestClient, task_id: str) -> None:
     assert response.status_code == 200, response.text
 
 
+def _edit_changeset(client: TestClient, task_id: str) -> str:
+    """M4-A：批量应用修改提案统一经 kind=edit 的 ChangeSet。"""
+    created = client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "edit"})
+    assert created.status_code == 201, created.text
+    return created.json()["id"]
+
+
 def _approve_and_resume(client: TestClient, task_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """编辑类写工具会先停在授权卡；批准后恢复同一轮并返回新消息。"""
     assert body["stopped_reason"] == "needs_confirmation", body
@@ -146,12 +153,13 @@ def test_agent_can_propose_then_apply_edits_to_copy(
     assert decided.status_code == 200, decided.text
     assert decided.json()["status"] == "accepted"
 
-    applied = agent_client.post(f"/api/v1/tasks/{task_id}/edits/apply")
+    changeset_id = _edit_changeset(agent_client, task_id)
+    applied = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply")
     assert applied.status_code == 200, applied.text
     result = applied.json()
     assert result["artifact"]["kind"] == "edited_docx"
     assert result["artifact"]["origin"] == "derived"
-    assert result["applied_locators"] == [locator]
+    assert result["applied_edit_ids"] == [edit["id"]]
 
     # 逐条状态变成 applied；原稿哈希与上传时一致。
     listed = agent_client.get(f"/api/v1/tasks/{task_id}/edits").json()
@@ -198,8 +206,9 @@ def test_apply_is_idempotent(agent_client: TestClient, tmp_path: Path) -> None:
     edit = agent_client.get(f"/api/v1/tasks/{task_id}/edits").json()["edits"][0]
     agent_client.post(f"/api/v1/edits/{edit['id']}/decision", json={"decision": "accepted"})
 
-    first = agent_client.post(f"/api/v1/tasks/{task_id}/edits/apply").json()
-    second = agent_client.post(f"/api/v1/tasks/{task_id}/edits/apply")
+    changeset_id = _edit_changeset(agent_client, task_id)
+    first = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply").json()
+    second = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply")
     assert second.status_code == 200, second.text
     assert second.json()["artifact"]["id"] == first["artifact"]["id"]
     assert second.json()["reused"] is True
@@ -665,7 +674,10 @@ def test_manual_mode_keeps_proposals_and_bulk_apply_works(
     assert listed["counts"]["pending"] == 1
     assert listed["counts"]["applied"] == 0
 
-    applied = agent_client.post(f"/api/v1/tasks/{task_id}/edits/apply-pending")
+    pending_edit = listed["edits"][0]
+    agent_client.post(f"/api/v1/edits/{pending_edit['id']}/decision", json={"decision": "accepted"})
+    changeset_id = _edit_changeset(agent_client, task_id)
+    applied = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply")
     assert applied.status_code == 200, applied.text
     assert applied.json()["applied_edit_ids"]
     assert agent_client.get(f"/api/v1/tasks/{task_id}/edits").json()["counts"]["applied"] == 1
@@ -708,7 +720,8 @@ def test_agent_can_delete_a_paragraph(agent_client: TestClient, tmp_path: Path) 
     assert edit["operation"] == "delete"
     agent_client.post(f"/api/v1/edits/{edit['id']}/decision", json={"decision": "accepted"})
 
-    applied = agent_client.post(f"/api/v1/tasks/{task_id}/edits/apply").json()
+    changeset_id = _edit_changeset(agent_client, task_id)
+    applied = agent_client.post(f"/api/v1/changesets/{changeset_id}/apply").json()
     derived = agent_client.get(
         f"/api/v1/tasks/{task_id}/artifacts/{applied['artifact']['id']}/preview"
     ).json()

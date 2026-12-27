@@ -18,7 +18,7 @@ from tests.fixtures.docx_files import (
     build_complex_thesis,
     build_template_docx,
 )
-from tests.support import grant_approval
+from tests.support import build_app, grant_approval
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -89,14 +89,30 @@ def test_confirming_rules_requires_rule_batch(agent_client: TestClient, tmp_path
     assert pack["status"] != "confirmed"
 
 
-def test_applying_copy_requires_suggestion_review(agent_client: TestClient, tmp_path: Path) -> None:
-    """承重：没有审阅授权时，不能写出派生副本。"""
-    task_id = _prepare(agent_client, tmp_path)
+def test_applying_copy_requires_changeset_review_in_prod(
+    settings_factory: Any, tmp_path: Path
+) -> None:
+    """承重：生产环境没有 changeset_review 授权时，不能写出派生副本。"""
+    settings = settings_factory(app_env="prod", api_token="secret-token")
+    _, client = build_app(settings)
+    headers = {"Authorization": "Bearer secret-token"}
+    client.headers.update(headers)
+    with client:
+        task_id = _prepare(client, tmp_path, build_bad_thesis)
+        grant_approval(client, task_id, "rule_batch")
+        confirmed = client.post(f"/api/v1/tasks/{task_id}/rules/confirm")
+        assert confirmed.status_code == 200, confirmed.text
 
-    response = agent_client.post(f"/api/v1/tasks/{task_id}/suggestions/apply")
+        created = client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
+        assert created.status_code == 201, created.text
+        changeset_id = created.json()["id"]
 
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "suggestion_review_required"
+        response = client.post(f"/api/v1/changesets/{changeset_id}/apply")
+
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["code"] == "changeset_review_required"
+        detail = client.get(f"/api/v1/tasks/{task_id}").json()
+        assert not [item for item in detail["artifacts"] if item["origin"] == "derived"]
 
 
 def test_scope_authorization_is_single_use(agent_client: TestClient, tmp_path: Path) -> None:
@@ -137,24 +153,30 @@ def test_export_cannot_be_forced_by_a_boolean(agent_client: TestClient, tmp_path
     assert response.json()["error"]["code"] == "export_review_required"
 
 
-def test_patch_plan_needs_its_own_approval(agent_client: TestClient, tmp_path: Path) -> None:
-    """承重：修复计划没有授权时不能写副本，且错误码明确指出缺授权。"""
-    task_id = _prepare(agent_client, tmp_path, build_bad_thesis)
+def test_changeset_needs_its_own_bound_approval(settings_factory: Any, tmp_path: Path) -> None:
+    """承重：变更集没有绑定自身的授权时不能写副本；通用 rule_batch 授权不能顶替。"""
+    settings = settings_factory(app_env="prod", api_token="secret-token")
+    _, client = build_app(settings)
+    headers = {"Authorization": "Bearer secret-token"}
+    client.headers.update(headers)
+    with client:
+        task_id = _prepare(client, tmp_path, build_bad_thesis)
+        # 批准规则，让审计真正跑出来——否则创建变更集本身就会因缺少审计而失败。
+        pending = client.get(f"/api/v1/tasks/{task_id}").json()["pending_confirmation"]
+        assert pending["kind"] == "rule_batch", pending
+        approved = client.post(
+            f"/api/v1/tasks/{task_id}/confirmations/{pending['id']}",
+            json={"decision": "approved"},
+        )
+        assert approved.status_code == 200, approved.text
 
-    # 继续批准规则，让审计真正跑出来——否则创建修复计划本身就会因缺少审计而失败，
-    # 那样这条用例会变成"假通过"。
-    pending = agent_client.get(f"/api/v1/tasks/{task_id}").json()["pending_confirmation"]
-    assert pending["kind"] == "rule_batch", pending
-    approved = agent_client.post(
-        f"/api/v1/tasks/{task_id}/confirmations/{pending['id']}", json={"decision": "approved"}
-    )
-    assert approved.status_code == 200, approved.text
+        created = client.post(f"/api/v1/tasks/{task_id}/changesets", json={"kind": "layout"})
+        assert created.status_code == 201, created.text
+        changeset_id = created.json()["id"]
 
-    plan = agent_client.post(f"/api/v1/tasks/{task_id}/patch-plans", json={})
-    assert plan.status_code == 201, plan.text
-    plan_id = plan.json()["id"]
+        # 即便另有一张已批准的 rule_batch 授权，也不能用于应用这张变更集。
+        grant_approval(client, task_id, "rule_batch")
+        response = client.post(f"/api/v1/changesets/{changeset_id}/apply")
 
-    response = agent_client.post(f"/api/v1/patch-plans/{plan_id}/apply")
-
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "patch_plan_approval_required"
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["code"] == "changeset_review_required"

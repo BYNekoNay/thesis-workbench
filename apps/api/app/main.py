@@ -30,11 +30,9 @@ from app.api.edits import router as edits_router
 from app.api.exports import router as exports_router
 from app.api.health import router as health_router
 from app.api.issues import router as issues_router
-from app.api.patches import router as patches_router
 from app.api.preview import router as preview_router
 from app.api.relations import router as relations_router
 from app.api.rules import router as rules_router
-from app.api.suggestion_plans import router as suggestion_plans_router
 from app.api.suggestions import router as suggestions_router
 from app.api.tasks import router as tasks_router
 from app.core.config import Settings, get_settings, unknown_env_keys
@@ -162,7 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "idempotency-key",
             "last-event-id",
         ],
-        expose_headers=["x-request-id", "Deprecation"],
+        expose_headers=["x-request-id"],
     )
     app.add_middleware(RequestContextMiddleware)
     install_error_handlers(app)
@@ -171,11 +169,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tasks_router)
     app.include_router(artifacts_router)
     app.include_router(rules_router)
-    app.include_router(patches_router)
     app.include_router(relations_router)
     app.include_router(preview_router)
     app.include_router(suggestions_router)
-    app.include_router(suggestion_plans_router)
     app.include_router(audit_export_router)
     app.include_router(exports_router)
     app.include_router(catalog_router)

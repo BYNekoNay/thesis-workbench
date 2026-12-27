@@ -16,6 +16,9 @@ from app.models.agent import ArtifactRow, IdempotencyRow, TaskRow
 from app.persistence.artifacts import ir_artifact_name, load_active_ir, load_task_ir
 from app.persistence.store import TaskStore
 from app.storage import local as local_storage
+from document_ir import DocumentIR
+from model_gateway import MockProvider, ModelGateway
+from rule_engine.rewrite import select_paragraphs
 from tests.fixtures.docx_files import build_complex_thesis, build_template_docx
 from tests.support import build_app
 
@@ -165,49 +168,76 @@ def test_load_active_ir_rejects_cross_task_artifact_id(
 # ------------------------------------------------------------------ 3. edit_batch 闭环
 
 
-def test_edit_batch_confirmation_unblocks_auto_apply_in_prod(settings_factory) -> None:
+def test_edit_changeset_review_unblocks_apply_in_prod(settings_factory, tmp_path: Path) -> None:
+    """M4-A：auto-apply 仅是偏好开关；prod 写副本仍须经绑定 ChangeSet 的 changeset_review。"""
     settings = settings_factory(app_env="prod", api_token="secret-token")
     _, client = build_app(settings)
     headers = {"Authorization": "Bearer secret-token"}
     with client:
         task_id = _create_task(client, headers=headers)
-
-        blocked = client.post(
-            f"/api/v1/tasks/{task_id}/auto-apply",
-            json={"enabled": True},
+        _upload(
+            client,
+            task_id,
+            build_complex_thesis(tmp_path / "thesis.docx"),
+            "thesis",
             headers=headers,
         )
-        assert blocked.status_code == 409, blocked.text
-        assert blocked.json()["error"]["code"] == "changeset_review_required"
+        _approve(client, task_id, headers=headers, expected_kind="task_plan")
+
+        # auto-apply 是纯偏好开关：不写文档、不需要审批。
+        enabled = client.post(
+            f"/api/v1/tasks/{task_id}/auto-apply", json={"enabled": True}, headers=headers
+        )
+        assert enabled.status_code == 200, enabled.text
+        assert enabled.json()["auto_apply_edits"] is True
         detail = client.get(f"/api/v1/tasks/{task_id}", headers=headers).json()
-        assert detail["task"]["auto_apply_edits"] is False, "守卫失败不能留下被改过的属性"
+        assert not [item for item in detail["artifacts"] if item["origin"] == "derived"]
+
+        # 造一条已接受的修改提案，走 kind=edit 的 ChangeSet。
+        app = cast(FastAPI, client.app)
+        with app.state.session_factory() as session:  # type: ignore[attr-defined]
+            store = TaskStore(session)
+            ir_row = next(
+                row
+                for row in store.artifacts(task_id)
+                if row.kind == "document_ir" and row.name.endswith(".ir.json")
+            )
+            target = select_paragraphs(DocumentIR.from_dict(ir_row.content), max_paragraphs=1)[0]
+            edit = store.save_edit(
+                task_id=task_id,
+                paragraph_node_id=target.id,
+                locator=target.locator,
+                original=target.text,
+                suggested=target.text + "（已修改）",
+                reason="prod edit",
+            )
+            store.decide_edit(edit.id, decision="accepted")
+            session.commit()
 
         created = client.post(
-            f"/api/v1/tasks/{task_id}/edits/request-confirmation", headers=headers
+            f"/api/v1/tasks/{task_id}/changesets", json={"kind": "edit"}, headers=headers
         )
-        assert created.status_code == 200, created.text
-        confirmation = created.json()
-        assert confirmation["kind"] == "changeset_review"
-        assert confirmation["payload"]["changeset_id"]
-        assert confirmation["status"] == "pending"
-        again = client.post(f"/api/v1/tasks/{task_id}/edits/request-confirmation", headers=headers)
-        assert again.status_code == 200
-        assert again.json()["id"] == confirmation["id"]
+        assert created.status_code == 201, created.text
+        changeset_id = created.json()["id"]
 
+        blocked = client.post(f"/api/v1/changesets/{changeset_id}/apply", headers=headers)
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "changeset_review_required"
+
+        confirmed = client.post(f"/api/v1/changesets/{changeset_id}/confirm", headers=headers)
+        assert confirmed.status_code == 200, confirmed.text
+        confirmation_id = confirmed.json()["confirmation_id"]
         approved = client.post(
-            f"/api/v1/tasks/{task_id}/confirmations/{confirmation['id']}",
+            f"/api/v1/tasks/{task_id}/confirmations/{confirmation_id}",
             json={"decision": "approved"},
             headers=headers,
         )
         assert approved.status_code == 200, approved.text
 
-        enabled = client.post(
-            f"/api/v1/tasks/{task_id}/auto-apply",
-            json={"enabled": True},
-            headers=headers,
-        )
-        assert enabled.status_code == 200, enabled.text
-        assert enabled.json()["auto_apply_edits"] is True
+        applied = client.post(f"/api/v1/changesets/{changeset_id}/apply", headers=headers)
+        assert applied.status_code == 200, applied.text
+        assert applied.json()["changeset"]["status"] == "applied"
+        assert applied.json()["artifact"]["kind"] == "edited_docx"
 
 
 # ------------------------------------------------------------------ 4. 票据鉴权
@@ -330,30 +360,77 @@ def test_suggestion_confirmation_endpoints_unblock_scope_and_apply_in_prod(
         )
         assert scope_approved.status_code == 200, scope_approved.text
 
-        apply_blocked = client.post(f"/api/v1/tasks/{task_id}/suggestions/apply", headers=headers)
-        assert apply_blocked.status_code == 409, apply_blocked.text
-        assert apply_blocked.json()["error"]["code"] == "suggestion_review_required"
-
-        apply_conf = client.post(
-            f"/api/v1/tasks/{task_id}/suggestions/request-apply-approval", headers=headers
+        # 没有已接受建议时，创建 rewrite ChangeSet 直接被拒（应用门禁前移到创建期）。
+        no_accepted = client.post(
+            f"/api/v1/tasks/{task_id}/changesets", json={"kind": "rewrite"}, headers=headers
         )
-        assert apply_conf.status_code == 200, apply_conf.text
-        apply_body = apply_conf.json()
-        assert apply_body["kind"] == "changeset_review"
-        assert apply_body["status"] == "pending"
-        assert apply_body["payload"]["changeset_id"]
+        assert no_accepted.status_code == 409, no_accepted.text
+        assert no_accepted.json()["error"]["code"] == "no_accepted_suggestions"
+
+        # 生成并接受一条润色建议，再走 ChangeSet 应用闭环。
+        app = cast(FastAPI, client.app)
+        with app.state.session_factory() as session:  # type: ignore[attr-defined]
+            ir_row = next(
+                row
+                for row in TaskStore(session).artifacts(task_id)
+                if row.kind == "document_ir" and row.name.endswith(".ir.json")
+            )
+            target = select_paragraphs(DocumentIR.from_dict(ir_row.content), max_paragraphs=1)[0]
+        suggested = target.text + "（已润色）"
+        app.state.model_gateway = ModelGateway(  # type: ignore[attr-defined]
+            MockProvider(
+                payload={
+                    "suggestions": [
+                        {
+                            "paragraph_id": target.id,
+                            "suggested": suggested,
+                            "reason": "测试",
+                            "risk": "low",
+                        }
+                    ]
+                }
+            ),
+            allow_external=False,
+            recorder=app.state.model_gateway.recorder,  # type: ignore[attr-defined]
+            max_attempts=1,
+        )
+        generated = client.post(f"/api/v1/tasks/{task_id}/suggestions", json={}, headers=headers)
+        assert generated.status_code == 201, generated.text
+        suggestion_id = generated.json()["suggestions"][0]["id"]
+        decided = client.post(
+            f"/api/v1/suggestions/{suggestion_id}/decision",
+            json={"decision": "accepted"},
+            headers=headers,
+        )
+        assert decided.status_code == 200, decided.text
+
+        created = client.post(
+            f"/api/v1/tasks/{task_id}/changesets", json={"kind": "rewrite"}, headers=headers
+        )
+        assert created.status_code == 201, created.text
+        changeset_id = created.json()["id"]
+
+        apply_blocked = client.post(f"/api/v1/changesets/{changeset_id}/apply", headers=headers)
+        assert apply_blocked.status_code == 409, apply_blocked.text
+        assert apply_blocked.json()["error"]["code"] == "changeset_review_required"
+
+        confirmed = client.post(f"/api/v1/changesets/{changeset_id}/confirm", headers=headers)
+        assert confirmed.status_code == 200, confirmed.text
+        apply_body = confirmed.json()
+        assert apply_body["confirmation_id"]
+        assert apply_body["changeset"]["status"] == "pending_review"
 
         apply_approved = client.post(
-            f"/api/v1/tasks/{task_id}/confirmations/{apply_body['id']}",
+            f"/api/v1/tasks/{task_id}/confirmations/{apply_body['confirmation_id']}",
             json={"decision": "approved"},
             headers=headers,
         )
         assert apply_approved.status_code == 200, apply_approved.text
 
-        apply_passed = client.post(f"/api/v1/tasks/{task_id}/suggestions/apply", headers=headers)
-        # 已通过授权门禁：此处因没有已接受的建议返回 409 no_accepted_suggestions，而不是授权 409。
-        assert apply_passed.status_code == 409
-        assert apply_passed.json()["error"]["code"] != "suggestion_review_required"
+        apply_passed = client.post(f"/api/v1/changesets/{changeset_id}/apply", headers=headers)
+        assert apply_passed.status_code == 200, apply_passed.text
+        assert apply_passed.json()["artifact"]["kind"] == "rewritten_docx"
+        assert apply_passed.json()["applied_suggestion_ids"] == [suggestion_id]
 
 
 # ------------------------------------------------------------------ 11a. 幂等与业务写同事务

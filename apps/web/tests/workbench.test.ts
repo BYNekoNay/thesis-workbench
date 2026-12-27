@@ -113,7 +113,7 @@ describe("Frontend Workbench & Utilities", () => {
     }
   });
 
-  it("confirmation helper endpoints post to the expected URLs and resolve forwards edited items", async () => {
+  it("rewrite-scope helper posts to the expected URL and resolve forwards edited items", async () => {
     const calls: Array<{ url: string; body: string; method: string }> = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       calls.push({
@@ -124,26 +124,35 @@ describe("Frontend Workbench & Utilities", () => {
       return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
     });
     try {
-      await workbench.requestEditBatchApproval("task-1");
       await workbench.requestRewriteScope("task-1");
-      await workbench.requestApplyApproval("task-1");
       await workbench.resolve("task-1", "conf-1", "edited", undefined, [
         { id: "styles.body.size_pt", path: "styles.body.size_pt", value: 12 },
       ]);
       expect(calls.map((call) => call.url)).toEqual([
-        expect.stringContaining("/api/v1/tasks/task-1/edits/request-confirmation"),
         expect.stringContaining("/api/v1/tasks/task-1/suggestions/request-rewrite-scope"),
-        expect.stringContaining("/api/v1/tasks/task-1/suggestions/request-apply-approval"),
         expect.stringContaining("/api/v1/tasks/task-1/confirmations/conf-1"),
       ]);
       expect(calls.every((call) => call.method === "POST")).toBe(true);
-      const resolveBody = JSON.parse(calls[3]?.body ?? "{}");
+      const resolveBody = JSON.parse(calls[1]?.body ?? "{}");
       expect(resolveBody.decision).toBe("edited");
       expect(resolveBody.items).toEqual([
         { id: "styles.body.size_pt", path: "styles.body.size_pt", value: 12 },
       ]);
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+
+  it("retired legacy write endpoints are no longer exposed on the client", () => {
+    const retired = [
+      "requestApplyApproval",
+      "apply",
+      "applyEdits",
+      "applyPendingEdits",
+      "requestEditBatchApproval",
+    ];
+    for (const method of retired) {
+      expect(method in workbench).toBe(false);
     }
   });
 
@@ -464,9 +473,21 @@ describe("Frontend Workbench & Utilities", () => {
       changesetId: null,
     });
 
-    const other = new ApiError("其他冲突", 409, "changeset_not_applicable", {});
+    const other = new ApiError("其他冲突", 409, "no_accepted_suggestions", {});
     expect(parseChangeSetConflict(other)).toBeNull();
     expect(parseChangeSetConflict(new Error("网络错误"))).toBeNull();
+
+    for (const [code, kind] of [
+      ["rule_pack_not_confirmed", "rule_pack_not_confirmed"],
+      ["changeset_no_accepted_items", "no_accepted_items"],
+      ["nothing_to_fix", "nothing_to_fix"],
+      ["changeset_not_applicable", "not_applicable"],
+    ] as const) {
+      expect(parseChangeSetConflict(new ApiError("引导", 409, code, {}))).toMatchObject({
+        kind,
+        code,
+      });
+    }
 
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: false,

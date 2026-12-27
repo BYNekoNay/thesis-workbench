@@ -290,6 +290,54 @@ def _render_result(
         }
 
 
+def _layout_via_changeset(client: httpx.Client, task_id: str, *, apply: bool) -> dict[str, Any]:
+    """统一 ChangeSet 契约：创建排版草稿 → 确认 → 批准 → 应用 → 复核。"""
+    out: dict[str, Any] = {
+        "created": 0,
+        "applied": 0,
+        "reused": False,
+        "artifact_id": None,
+        "verify": {},
+        "error": None,
+    }
+    created = client.post(
+        f"/api/v1/tasks/{task_id}/changesets",
+        json={"kind": "layout", "title": "批量排版修复"},
+    )
+    if created.status_code >= 400:
+        out["error"] = _error_code(created)
+        return out
+    changeset = created.json()
+    changeset_id = changeset["id"]
+    out["created"] = len(changeset.get("items") or [])
+    if not apply:
+        return out
+    confirmed = client.post(f"/api/v1/changesets/{changeset_id}/confirm")
+    if confirmed.status_code >= 400:
+        out["error"] = _error_code(confirmed)
+        return out
+    confirmation_id = confirmed.json()["confirmation_id"]
+    approved = client.post(
+        f"/api/v1/tasks/{task_id}/confirmations/{confirmation_id}",
+        json={"decision": "approved"},
+    )
+    if approved.status_code >= 400:
+        out["error"] = _error_code(approved)
+        return out
+    applied = client.post(f"/api/v1/changesets/{changeset_id}/apply")
+    if applied.status_code >= 400:
+        out["error"] = _error_code(applied)
+        return out
+    body = applied.json()
+    out["applied"] = len(body.get("applied_item_ids") or [])
+    out["reused"] = bool(body.get("reused"))
+    out["artifact_id"] = (body.get("artifact") or {}).get("id")
+    verified = client.post(f"/api/v1/changesets/{changeset_id}/verify")
+    if verified.status_code < 400:
+        out["verify"] = verified.json()
+    return out
+
+
 def _process_one(
     client: httpx.Client,
     item: PreparedInput,
@@ -363,91 +411,73 @@ def _process_one(
     artifacts = [artifact["id"]]
     payload["quality"] = {"status": "skipped", "reason": "no_rule_pack"}
 
-    if school_pack:
-        # 有规则包时走统一管线：结构/编号/排版一次跑完，并重新审计给出残余。
-        response = client.post(
-            f"/api/v1/tasks/{task_id}/fixes/run",
-            json={
-                "categories": ["structure", "numbering", "edits", "typography"],
-                "max_passes": 2,
-                "apply": apply,
-            },
-        )
-        if response.status_code >= 400:
+    if school_pack and not payload["audit"].get("skipped"):
+        # M4-A：统一走 ChangeSet 契约（创建排版草稿 → 确认 → 批准 → 应用 → 复核）。
+        layout = _layout_via_changeset(client, task_id, apply=apply)
+        if layout.get("error") and layout["error"] != "nothing_to_fix":
             payload["status"] = "failed"
-            payload["error"] = f"fixes: {_error_code(response)}"
-        else:
-            report = response.json().get("report") or {}
-            changes = report.get("changes") or {}
-            before = (report.get("audit_before") or {}).get("counts") or {}
-            after = (report.get("audit_after") or {}).get("counts") or {}
-            manual_items = report.get("manual_items") or []
-            open_manual = [
-                item
-                for item in manual_items
-                if str(item.get("status") or "open") == "open"
-                and item.get("severity") in {"P0", "P1"}
-            ]
-            payload["quality"] = {
-                "status": "ok",
-                "passes": report.get("passes"),
-                "converged": report.get("converged"),
-                "remaining_auto_fixable": report.get("remaining_auto_fixable"),
-                "remaining_manual": report.get("remaining_manual"),
-                "manual_open": len(open_manual),
-                "manual_items": manual_items,
-                "coverage": report.get("coverage") or {},
-                "resolved": report.get("resolved") or [],
-                "errors": report.get("errors") or [],
-            }
-            payload["manual_items"] = manual_items
-            payload["edits"] = {
-                "created": int(changes.get("structure") or 0) + int(changes.get("numbering") or 0),
-                "applied": int(changes.get("edits") or 0),
-                "by_reason": reasons,
-            }
-            payload["layout"] = {
-                "created": int(changes.get("typography") or 0),
-                "applied": int(changes.get("typography") or 0),
-                "reused": False,
-                "audit_before": before,
-                "error": (report.get("errors") or [{}])[0].get("code")
-                if report.get("errors")
-                else None,
-            }
-            payload["audit"] = {
-                "skipped": False,
-                "counts": before,
-                "after_counts": after,
-                "checksum": (report.get("audit_after") or {}).get("checksum"),
-                "findings": len((report.get("audit_before") or {}).get("findings") or []),
-            }
-            payload["needs_review"].extend(report.get("manual_items") or [])
-            derived = report.get("derived_artifact") or {}
-            if derived.get("id"):
-                artifacts.append(derived["id"])
-    else:
-        # 没有规则包时保持原来的确定性结构/编号修复；不做排版与质量门禁。
-        for name in ("structure", "numbering"):
-            response = client.post(f"/api/v1/tasks/{task_id}/fixes/{name}", json={"apply": apply})
-            if response.status_code >= 400:
-                payload["status"] = "failed"
-                payload["error"] = f"{name}: {_error_code(response)}"
-                break
-            body = response.json()
-            for edit in body.get("edits") or []:
-                reason = str(edit.get("reason") or "").split("：")[0]
-                reasons[reason] = reasons.get(reason, 0) + 1
-            applied_total += int(body.get("applied") or 0)
-            payload["needs_review"].extend(body.get("needs_review") or [])
-            if body.get("artifact"):
-                artifacts.append(body["artifact"]["id"])
-
-        payload["edits"] = {
-            "created": sum(reasons.values()),
-            "applied": applied_total,
-            "by_reason": reasons,
+            payload["error"] = f"changeset: {layout['error']}"
+        verify = layout.get("verify") or {}
+        remaining = verify.get("remaining") or []
+        remaining_fixable = [item for item in remaining if item.get("fixable")]
+        remaining_manual = [item for item in remaining if not item.get("fixable")]
+        before = payload["audit"].get("counts") or {}
+        after = verify.get("counts") or {}
+        manual_items: list[dict[str, Any]] = list(verify.get("needs_review") or [])
+        for finding in remaining_manual:
+            if finding.get("severity") in {"P0", "P1"}:
+                manual_items.append(
+                    {
+                        "fingerprint": f"audit:{finding.get('rule_path')}:{finding.get('locator')}",
+                        "code": finding.get("rule_path"),
+                        "severity": finding.get("severity"),
+                        "locator": finding.get("locator"),
+                        "message": finding.get("message"),
+                        "suggested_action": finding.get("suggested_action")
+                        or "该问题不可自动修复，需人工处理",
+                        "status": "open",
+                    }
+                )
+        open_manual = [
+            item
+            for item in manual_items
+            if str(item.get("status") or "open") == "open" and item.get("severity") in {"P0", "P1"}
+        ]
+        payload["quality"] = {
+            "status": "ok",
+            "passes": 1,
+            "converged": not remaining_fixable,
+            "remaining_auto_fixable": len(remaining_fixable),
+            "remaining_manual": len(remaining_manual),
+            "manual_open": len(open_manual),
+            "manual_items": manual_items,
+            "coverage": {},
+            "resolved": verify.get("resolved") or [],
+            "errors": [],
         }
+        payload["manual_items"] = manual_items
+        payload["edits"] = {"created": 0, "applied": 0, "by_reason": reasons}
+        payload["layout"] = {
+            "created": layout["created"],
+            "applied": layout["applied"],
+            "reused": layout["reused"],
+            "audit_before": before,
+            "error": layout.get("error"),
+        }
+        payload["audit"] = {
+            "skipped": False,
+            "counts": before,
+            "after_counts": after,
+            "checksum": verify.get("checksum") or payload["audit"].get("checksum"),
+            "findings": payload["audit"].get("findings", 0),
+        }
+        payload["needs_review"].extend(manual_items)
+        if layout.get("artifact_id"):
+            artifacts.append(layout["artifact_id"])
+    else:
+        # 没有规则包（或审计被跳过）时不做排版修复；结构/编号类问题交由关系检查与
+        # 标题异常检测记录为人工项（M4-A 起旧的 /fixes/* 确定性 HTTP 端点已下线）。
+        payload["edits"] = {"created": 0, "applied": applied_total, "by_reason": reasons}
         payload["layout"] = {
             "created": 0,
             "applied": 0,
