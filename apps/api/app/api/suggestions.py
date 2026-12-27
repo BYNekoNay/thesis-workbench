@@ -20,8 +20,22 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.guards import EXTERNAL_SEND_APPROVAL, WRITE_COPY_APPROVAL, require_approval
 from app.agent.rewrite_apply import apply_accepted_suggestions
-from app.agent.suggestion_flow import generate_suggestions
-from app.api.tasks import ArtifactOut, NullableUtcDateTime, SessionDep, UtcDateTime, artifact_out
+from app.agent.suggestion_flow import (
+    build_rewrite_request,
+    generate_suggestions,
+    select_rewrite_slices,
+)
+from app.api.tasks import (
+    ArtifactOut,
+    ConfirmationOut,
+    NullableUtcDateTime,
+    SessionDep,
+    UtcDateTime,
+    artifact_out,
+)
+from app.domain.confirmation import ConfirmationKind
+from app.domain.errors import ConflictError
+from app.domain.events import Actor, EventType, PendingEvent
 from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore
 from model_gateway import ModelGateway
@@ -166,8 +180,6 @@ def create_suggestions(
     )
     session.commit()
     if not claimed:
-        from app.domain.errors import ConflictError
-
         raise ConflictError(
             "该外部发送授权单已被其他请求使用，请重新确认发送范围",
             code="confirmation_already_consumed",
@@ -206,6 +218,152 @@ def create_suggestions(
         ),
         degraded=batch.response.degraded,
     )
+
+
+@router.post(
+    "/tasks/{task_id}/suggestions/request-rewrite-scope",
+    response_model=ConfirmationOut,
+    summary="为发送润色范围发起 rewrite_scope 确认单（供界面在 409 后引导批准）",
+)
+def request_rewrite_scope_confirmation(
+    task_id: str,
+    request: Request,
+    session: SessionDep,
+    payload: CreateSuggestionsIn | None = None,
+) -> ConfirmationOut:
+    store = TaskStore(session)
+    store.require_task(task_id)
+    pending = next(
+        (
+            item
+            for item in store.confirmations(task_id)
+            if item.kind == ConfirmationKind.rewrite_scope.value and item.status == "pending"
+        ),
+        None,
+    )
+    if pending is not None:
+        return ConfirmationOut.model_validate(pending)
+
+    params = payload or CreateSuggestionsIn()
+    ir = load_active_ir(session, task_id, request.app.state.artifact_store)
+    slices = select_rewrite_slices(
+        ir,
+        max_paragraphs=params.max_paragraphs,
+        min_chars=params.min_chars,
+        paragraph_ids=params.paragraph_ids,
+        section_ids=params.section_ids,
+        page_from=params.page_from,
+        page_to=params.page_to,
+    )
+    model_request = build_rewrite_request(slices)
+    gateway = request.app.state.model_gateway
+    scope = gateway.scope(model_request) if gateway is not None else None
+    destination = scope.destination if scope is not None else "unknown"
+    external = scope.external if scope is not None else False
+    items = [
+        {
+            "id": item.id,
+            "label": item.locator,
+            "detail": f"{item.section_title or '未分节'}｜{item.text[:100]}",
+            "risk": "medium" if external else "low",
+        }
+        for item in slices
+    ]
+    confirmation = store.create_confirmation(
+        task_id=task_id,
+        step_id="suggestions",
+        kind=ConfirmationKind.rewrite_scope,
+        title="确认润色发送范围",
+        summary=(
+            f"确认后才会把以上 {len(slices)} 个段落发送到 {destination}；"
+            "拒绝则不会调用模型。"
+        ),
+        items=items,
+        payload={
+            "destination": destination,
+            "external": external,
+            "paragraph_ids": [item.id for item in slices],
+        },
+    )
+    store.append_event(
+        task_id,
+        PendingEvent(
+            type=EventType.confirmation_requested,
+            payload={
+                "confirmation_id": confirmation.id,
+                "kind": confirmation.kind,
+                "title": confirmation.title,
+            },
+            actor=Actor.agent,
+        ),
+    )
+    session.commit()
+    return ConfirmationOut.model_validate(confirmation)
+
+
+@router.post(
+    "/tasks/{task_id}/suggestions/request-apply-approval",
+    response_model=ConfirmationOut,
+    summary="为应用润色建议发起 suggestion_review 确认单（供界面在 409 后引导批准）",
+)
+def request_suggestion_apply_approval(task_id: str, session: SessionDep) -> ConfirmationOut:
+    store = TaskStore(session)
+    store.require_task(task_id)
+    pending = next(
+        (
+            item
+            for item in store.confirmations(task_id)
+            if item.kind == ConfirmationKind.suggestion_review.value and item.status == "pending"
+        ),
+        None,
+    )
+    if pending is not None:
+        return ConfirmationOut.model_validate(pending)
+
+    accepted = [row for row in store.suggestions(task_id) if row.status == "accepted"]
+    items = [
+        {
+            "id": row.id,
+            "label": row.locator,
+            "detail": f"{row.status} / risk {row.risk}",
+            "risk": row.risk,
+        }
+        for row in accepted[:50]
+    ]
+    if not items:
+        items = [
+            {
+                "id": "none",
+                "label": "没有已接受的建议",
+                "detail": "当前没有已接受的润色建议可应用。",
+                "risk": "low",
+            }
+        ]
+    confirmation = store.create_confirmation(
+        task_id=task_id,
+        step_id="suggestions",
+        kind=ConfirmationKind.suggestion_review,
+        title="确认应用润色建议",
+        summary=(
+            f"将把已接受的 {len(accepted)} 条润色建议写入论文副本；原稿不变，拒绝则不改动文件。"
+        ),
+        items=items,
+        payload={"accepted": len(accepted)},
+    )
+    store.append_event(
+        task_id,
+        PendingEvent(
+            type=EventType.confirmation_requested,
+            payload={
+                "confirmation_id": confirmation.id,
+                "kind": confirmation.kind,
+                "title": confirmation.title,
+            },
+            actor=Actor.agent,
+        ),
+    )
+    session.commit()
+    return ConfirmationOut.model_validate(confirmation)
 
 
 @router.get(

@@ -44,40 +44,101 @@ describe("Frontend Workbench & Utilities", () => {
     expect(LOCATABLE_PATTERN.test("docx:body/tbl[1]")).toBe(true);
   });
 
-  it("exportWithApproval goes through export-requests and resolve instead of raw /exports", async () => {
+  it("requestExport posts acknowledged_risks and never auto-approves on the client", async () => {
     const requestedUrls: string[] = [];
     const requestBodies: string[] = [];
-    const responses = [
-      { id: "req-1", task_id: "task-test-123", kind: "export_review", status: "pending" },
-      {
-        request: { id: "req-1", status: "approved" },
-        artifact: { id: "art-1", name: "export.zip" },
-        manifest: { files: [] },
-        warnings: ["注意风险"],
-      },
-    ];
-
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       requestedUrls.push(String(url));
       requestBodies.push(String(init?.body ?? ""));
       return {
         ok: true,
         status: 200,
-        json: async () => responses.shift(),
+        json: async () => ({ id: "req-1", task_id: "task-test-123", kind: "export_review", status: "pending" }),
       } as unknown as Response;
     });
 
     try {
-      const bundle = await workbench.exportWithApproval("task-test-123");
+      const request = await workbench.requestExport("task-test-123", true, true);
+      expect(requestedUrls).toHaveLength(1);
       expect(requestedUrls[0]).toContain("/api/v1/tasks/task-test-123/export-requests");
-      expect(requestedUrls[1]).toContain(
-        "/api/v1/tasks/task-test-123/export-requests/req-1/resolve",
+      expect(requestedUrls.some((url) => url.endsWith("/resolve"))).toBe(false);
+      const body = JSON.parse(requestBodies[0] ?? "{}");
+      expect(body.include_pdf).toBe(true);
+      expect(body.acknowledged_risks).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("adds an Idempotency-Key UUID to write requests but not to GET requests", async () => {
+    const headersSeen: Headers[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      headersSeen.push(new Headers(init?.headers));
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    });
+
+    try {
+      await workbench.setAutoApply("task-1", true);
+      await workbench.listTasks();
+      const writeKey = headersSeen[0]?.get("idempotency-key") ?? "";
+      expect(writeKey).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
       );
-      expect(requestedUrls.some((url) => url.endsWith("/exports"))).toBe(false);
-      expect(JSON.parse(requestBodies[0] ?? "{}").include_pdf).toBe(false);
-      expect(JSON.parse(requestBodies[1] ?? "{}").decision).toBe("approved");
-      expect(bundle.artifact.id).toBe("art-1");
-      expect(bundle.warnings).toEqual(["注意风险"]);
+      expect(headersSeen[1]?.get("idempotency-key")).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("does not depend on AbortSignal.any / AbortSignal.timeout", async () => {
+    const anyDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+    const timeoutDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
+    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true });
+    Object.defineProperty(AbortSignal, "timeout", { value: undefined, configurable: true });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ tasks: [] }),
+    } as unknown as Response);
+    try {
+      const result = await workbench.listTasks();
+      expect(result.tasks).toEqual([]);
+    } finally {
+      if (anyDescriptor) Object.defineProperty(AbortSignal, "any", anyDescriptor);
+      if (timeoutDescriptor) Object.defineProperty(AbortSignal, "timeout", timeoutDescriptor);
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("confirmation helper endpoints post to the expected URLs and resolve forwards edited items", async () => {
+    const calls: Array<{ url: string; body: string; method: string }> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      calls.push({
+        url: String(url),
+        body: String(init?.body ?? ""),
+        method: String(init?.method ?? "GET"),
+      });
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    });
+    try {
+      await workbench.requestEditBatchApproval("task-1");
+      await workbench.requestRewriteScope("task-1");
+      await workbench.requestApplyApproval("task-1");
+      await workbench.resolve("task-1", "conf-1", "edited", undefined, [
+        { id: "styles.body.size_pt", path: "styles.body.size_pt", value: 12 },
+      ]);
+      expect(calls.map((call) => call.url)).toEqual([
+        expect.stringContaining("/api/v1/tasks/task-1/edits/request-confirmation"),
+        expect.stringContaining("/api/v1/tasks/task-1/suggestions/request-rewrite-scope"),
+        expect.stringContaining("/api/v1/tasks/task-1/suggestions/request-apply-approval"),
+        expect.stringContaining("/api/v1/tasks/task-1/confirmations/conf-1"),
+      ]);
+      expect(calls.every((call) => call.method === "POST")).toBe(true);
+      const resolveBody = JSON.parse(calls[3]?.body ?? "{}");
+      expect(resolveBody.decision).toBe("edited");
+      expect(resolveBody.items).toEqual([
+        { id: "styles.body.size_pt", path: "styles.body.size_pt", value: 12 },
+      ]);
     } finally {
       fetchSpy.mockRestore();
     }

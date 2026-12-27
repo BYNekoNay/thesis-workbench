@@ -844,6 +844,7 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
         line_path: str,
         *,
         latin: bool = False,
+        font_en_path: str | None = None,
         category: str = "text",
     ) -> None:
         section = sections.get(key)
@@ -851,8 +852,14 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
             return
         size_rule = rules.get(size_path)
         font_rule = rules.get(font_path)
+        font_en_rule = rules.get(font_en_path) if font_en_path is not None else None
         line_rule = rules.get(line_path)
-        if size_rule is None and font_rule is None and line_rule is None:
+        if (
+            size_rule is None
+            and font_rule is None
+            and font_en_rule is None
+            and line_rule is None
+        ):
             return
         for node in section.nodes:
             if node.kind is not NodeKind.paragraph or not (node.text or "").strip():
@@ -892,6 +899,20 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
                         locator=node.locator.uri,
                         current="/".join(fonts),
                         expected=font_rule.value,
+                        node_id=node.id,
+                        fixable=True,
+                    )
+            if font_en_rule is not None:
+                latin_fonts = _effective_fonts_latin(node, style_detail)
+                if latin_fonts and str(font_en_rule.value) not in latin_fonts:
+                    add(
+                        severity=Severity.P2,
+                        category=category,
+                        rule=font_en_rule,
+                        message=f"{key} 西文字体不符：当前 {'/'.join(latin_fonts)}",
+                        locator=node.locator.uri,
+                        current="/".join(latin_fonts),
+                        expected=font_en_rule.value,
                         node_id=node.id,
                         fixable=True,
                     )
@@ -963,6 +984,7 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
         "references.entry.size_pt",
         "references.entry.font_cn",
         "references.entry.line_spacing_pt",
+        font_en_path="references.entry.font_en",
         category="references",
     )
 
@@ -1088,7 +1110,19 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
                         if style_first is not None and style_first < 0:
                             style_hanging = -style_first
                     actual_hanging = style_hanging
-                if (
+                if expected_hanging is not None and actual_hanging is None:
+                    add(
+                        severity=Severity.P3,
+                        category="references",
+                        rule=hanging_rule,
+                        message="参考文献条目未设置悬挂缩进",
+                        locator=entry.locator.uri,
+                        current=None,
+                        expected=expected_hanging,
+                        node_id=entry.id,
+                        fixable=True,
+                    )
+                elif (
                     expected_hanging is not None
                     and actual_hanging is not None
                     and abs(actual_hanging - expected_hanging) > 0.5
@@ -1111,7 +1145,19 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
                 actual_first = _number(typography.get("first_line_indent_pt"))
                 if actual_first is None:
                     actual_first = _number(style_detail.get("first_line_indent_pt"))
-                if (
+                if expected_first is not None and actual_first is None:
+                    add(
+                        severity=Severity.P3,
+                        category="references",
+                        rule=first_line_rule,
+                        message="参考文献条目未设置首行缩进",
+                        locator=entry.locator.uri,
+                        current=None,
+                        expected=expected_first,
+                        node_id=entry.id,
+                        fixable=True,
+                    )
+                elif (
                     expected_first is not None
                     and actual_first is not None
                     and abs(actual_first - expected_first) > 0.5
@@ -1423,6 +1469,20 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
                             message=f"{level} 级标题行距不符：当前 {multiple} 倍",
                             locator=node.locator.uri,
                             current=multiple,
+                            expected=expected_line,
+                            node_id=node.id,
+                            fixable=True,
+                        )
+                    elif exact is None and multiple is None:
+                        add(
+                            severity=Severity.P3,
+                            category="heading",
+                            rule=line_rule,
+                            message=(
+                                f"{level} 级标题未显式设置固定行距，按 Word 默认行距可能不符"
+                            ),
+                            locator=node.locator.uri,
+                            current="默认行距",
                             expected=expected_line,
                             node_id=node.id,
                             fixable=True,
@@ -1862,22 +1922,34 @@ def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
             elif suffix == "line_spacing_pt":
                 expected_line = _number(expected_value)
                 exact, multiple = _effective_line_spacing(node, style_detail)
-                if expected_line is not None and (
-                    (exact is not None and abs(exact - expected_line) > 1.0)
-                    or (exact is None and multiple is not None)
-                ):
-                    current_value = exact if exact is not None else multiple
-                    add(
-                        severity=Severity.P2,
-                        category="caption",
-                        rule=typography_rule,
-                        message=f"题注行距不符：当前 {current_value}",
-                        locator=node.locator.uri,
-                        current=current_value,
-                        expected=expected_line,
-                        node_id=node.id,
-                        fixable=True,
-                    )
+                if expected_line is not None:
+                    if (exact is not None and abs(exact - expected_line) > 1.0) or (
+                        exact is None and multiple is not None
+                    ):
+                        current_value = exact if exact is not None else multiple
+                        add(
+                            severity=Severity.P2,
+                            category="caption",
+                            rule=typography_rule,
+                            message=f"题注行距不符：当前 {current_value}",
+                            locator=node.locator.uri,
+                            current=current_value,
+                            expected=expected_line,
+                            node_id=node.id,
+                            fixable=True,
+                        )
+                    elif exact is None and multiple is None:
+                        add(
+                            severity=Severity.P3,
+                            category="caption",
+                            rule=typography_rule,
+                            message="题注未显式设置固定行距，按 Word 默认行距可能不符",
+                            locator=node.locator.uri,
+                            current="默认行距",
+                            expected=expected_line,
+                            node_id=node.id,
+                            fixable=True,
+                        )
 
     # --------------------------------------------------------- 表格单元格排版
     cell_rules = [

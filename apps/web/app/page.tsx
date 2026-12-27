@@ -15,6 +15,7 @@ import type {
   AuditReport,
   ChatMessage,
   Confirmation,
+  ConfirmationItem,
   EditProposal,
   ExportBundle,
   ExportPreview,
@@ -80,6 +81,7 @@ export default function Page() {
   const [exportPreviewData, setExportPreviewData] = useState<ExportPreview | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [suggestionHint, setSuggestionHint] = useState<string | null>(null);
   const [unsupportedArtifact, setUnsupportedArtifact] = useState<Artifact | null>(null);
   const [auditWarnings, setAuditWarnings] = useState<string[]>([]);
   const [rulePackOpen, setRulePackOpen] = useState(false);
@@ -213,6 +215,7 @@ export default function Page() {
     setEdits([]);
     setManualItems([]);
     setSuggestions([]);
+    setSuggestionHint(null);
     setRulePackOpen(false);
     setTemplateFile(null);
     setThesisFile(null);
@@ -280,7 +283,10 @@ export default function Page() {
     };
     try {
       // 后端发送的是具名事件，必须按事件名订阅，不能只挂 onmessage。
-      closeStream = watchTaskEvents(currentTaskId, scheduleReload);
+      // 非 local/test 环境会先取短期票据；遇 401/403 立即停流并提示鉴权错误。
+      closeStream = watchTaskEvents(currentTaskId, scheduleReload, {
+        onAuthError: (message) => setError(message),
+      });
     } catch {
       // 浏览器环境不支持或网络异常时不阻塞主流程
     }
@@ -451,13 +457,24 @@ export default function Page() {
 
   async function handleApplyPending() {
     if (!task) return;
+    const taskId = task.task.id;
     setApplyingEdits(true);
     setError(null);
     try {
-      const result = await workbench.applyPendingEdits(task.task.id);
-      await loadTaskAndPreview(task.task.id);
+      const result = await workbench.applyPendingEdits(taskId);
+      await loadTaskAndPreview(taskId);
       setNotice(`已一次性应用 ${result.applied_edit_ids.length} 条修改（绿色为已改段落）。`);
     } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.code === "edit_batch_approval_required"
+      ) {
+        await workbench.requestEditBatchApproval(taskId);
+        await loadTask(taskId);
+        setNotice("已发起「批量应用修改」确认单，请在右侧「待确认」中批准后再点「全部接受并应用」。");
+        return;
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setApplyingEdits(false);
@@ -485,16 +502,30 @@ export default function Page() {
 
   async function handleGenerateSuggestions() {
     if (!task) return;
+    const taskId = task.task.id;
+    setSuggestionHint(null);
     await act("生成润色建议", async () => {
-      const result = await workbench.generateSuggestions(task.task.id);
-      const list = await workbench.suggestions(task.task.id);
-      setSuggestions(list.suggestions);
-      await loadTask(task.task.id);
-      setNotice(
-        result.warnings.length > 0
-          ? `已生成润色建议：${result.suggestions.length} 条；${result.warnings.join("；")}`
-          : `已生成润色建议：新生成 ${result.suggestions.length} 条，待决定 ${result.pending} 条。`,
-      );
+      try {
+        const result = await workbench.generateSuggestions(taskId);
+        const list = await workbench.suggestions(taskId);
+        setSuggestions(list.suggestions);
+        await loadTask(taskId);
+        setNotice(
+          result.warnings.length > 0
+            ? `已生成润色建议：${result.suggestions.length} 条；${result.warnings.join("；")}`
+            : `已生成润色建议：新生成 ${result.suggestions.length} 条，待决定 ${result.pending} 条。`,
+        );
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409 && err.code === "rewrite_scope_required") {
+          await workbench.requestRewriteScope(taskId);
+          await loadTask(taskId);
+          setSuggestionHint(
+            "已发起「确认润色发送范围」确认单：请先在右侧「待确认」中核对要发送的段落并批准，再点击「生成润色建议」。",
+          );
+          return;
+        }
+        throw err;
+      }
     });
   }
 
@@ -509,12 +540,30 @@ export default function Page() {
 
   async function handleApplySuggestions() {
     if (!task) return;
+    const taskId = task.task.id;
+    setSuggestionHint(null);
     await act("应用润色建议", async () => {
-      const result = await workbench.apply(task.task.id);
-      await loadTaskAndPreview(task.task.id);
-      const list = await workbench.suggestions(task.task.id);
-      setSuggestions(list.suggestions);
-      setNotice(`已写入 ${result.changes.length} 处润色修改，原稿未动。`);
+      try {
+        const result = await workbench.apply(taskId);
+        await loadTaskAndPreview(taskId);
+        const list = await workbench.suggestions(taskId);
+        setSuggestions(list.suggestions);
+        setNotice(`已写入 ${result.changes.length} 处润色修改，原稿未动。`);
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status === 409 &&
+          err.code === "suggestion_review_required"
+        ) {
+          await workbench.requestApplyApproval(taskId);
+          await loadTask(taskId);
+          setSuggestionHint(
+            "已发起「确认应用润色建议」确认单：请在右侧「待确认」中批准后，再点击「应用已接受」。",
+          );
+          return;
+        }
+        throw err;
+      }
     });
   }
 
@@ -549,14 +598,30 @@ export default function Page() {
 
   async function handleToggleAutoApply(enabled: boolean) {
     if (!task) return;
+    const taskId = task.task.id;
     await act(enabled ? "开启自动应用" : "关闭自动应用", async () => {
-      const result = await workbench.setAutoApply(task.task.id, enabled);
-      await loadTaskAndPreview(task.task.id);
-      setNotice(
-        enabled
-          ? (result.actions[0] ?? "已开启自动应用：授权后 AI 的修改会直接写入副本，不再逐条确认。")
-          : "已关闭自动应用：AI 的修改会先标红，等你逐条确认后再应用。",
-      );
+      try {
+        const result = await workbench.setAutoApply(taskId, enabled);
+        await loadTaskAndPreview(taskId);
+        setNotice(
+          enabled
+            ? (result.actions[0] ?? "已开启自动应用：授权后 AI 的修改会直接写入副本，不再逐条确认。")
+            : "已关闭自动应用：AI 的修改会先标红，等你逐条确认后再应用。",
+        );
+      } catch (err) {
+        if (
+          enabled &&
+          err instanceof ApiError &&
+          err.status === 409 &&
+          err.code === "edit_batch_approval_required"
+        ) {
+          await workbench.requestEditBatchApproval(taskId);
+          await loadTask(taskId);
+          setNotice("已发起「批量应用修改」确认单，请在右侧「待确认」中批准后再开启自动应用。");
+          return;
+        }
+        throw err;
+      }
     });
   }
 
@@ -586,22 +651,22 @@ export default function Page() {
     });
   }
 
-  async function handleConfirmExport(_acknowledgedRisks: boolean) {
+  async function handleConfirmExport(acknowledgedRisks: boolean) {
     if (!task) return;
     const taskId = task.task.id;
     await act("导出打包", async () => {
-      const bundle = await workbench.exportWithApproval(taskId, false);
-      setExported(bundle);
+      // 不再由客户端静默自批：只提交导出确认单（透传风险勾选），由用户在「待确认」里批准。
+      await workbench.requestExport(taskId, false, acknowledgedRisks);
       setExportPreviewData(null);
       await loadTask(taskId);
-      setNotice("已完成导出确认并生成导出包，请点击下方下载链接保存。");
+      setNotice("已提交导出确认，请在右侧「待确认」中核对并批准后生成导出包。");
     });
   }
 
   async function handleRequestExport() {
     if (!task) return;
     await act("请求导出", async () => {
-      await workbench.requestExport(task.task.id, false);
+      await workbench.requestExport(task.task.id, false, false);
       await loadTask(task.task.id);
       setNotice("已发起导出确认，请在右侧「待确认」里批准。");
     });
@@ -609,12 +674,13 @@ export default function Page() {
 
   async function handleResolvePending(
     confirmation: Confirmation,
-    decision: "approved" | "rejected",
+    decision: "approved" | "rejected" | "edited",
+    items?: ConfirmationItem[],
   ) {
     if (!task) return;
     const taskId = task.task.id;
     await act("处理确认", async () => {
-      if (confirmation.kind === "export_review") {
+      if (confirmation.kind === "export_review" && decision !== "edited") {
         const result = await workbench.resolveExportRequest(taskId, confirmation.id, decision);
         if (result.artifact) {
           setExported({
@@ -624,7 +690,13 @@ export default function Page() {
           });
         }
       } else {
-        await workbench.resolve(taskId, confirmation.id, decision);
+        await workbench.resolve(
+          taskId,
+          confirmation.id,
+          decision,
+          undefined,
+          items as Array<Record<string, unknown>> | undefined,
+        );
       }
       await loadTask(taskId);
     });
@@ -733,6 +805,7 @@ export default function Page() {
               <SuggestionPanel
                 suggestions={suggestions}
                 busy={busy}
+                hint={suggestionHint}
                 onGenerate={() => void handleGenerateSuggestions()}
                 onDecide={(item, decision) => void handleDecideSuggestion(item, decision)}
                 onApply={() => void handleApplySuggestions()}
@@ -742,6 +815,7 @@ export default function Page() {
 
             <PendingConfirmations
               task={task}
+              messages={messages}
               audit={audit}
               relations={relations}
               exported={exported}

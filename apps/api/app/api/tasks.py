@@ -26,12 +26,14 @@ from starlette.concurrency import run_in_threadpool
 
 from app.agent.runtime import TaskRuntime, TaskView
 from app.core.errors import ApiError
+from app.core.tickets import TicketOut, issue_for_settings
 from app.domain.confirmation import Decision
 from app.domain.errors import DomainError, NotFoundError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.domain.task import TERMINAL_STATUSES
 from app.models.agent import ArtifactRow, EventRow, TaskRow
 from app.persistence.artifacts import make_artifact_lookup
+from app.persistence.model_calls import SessionModelCallRecorder, SqlModelCallRecorder
 from app.persistence.store import TaskStore, canonical_json, sha256_text
 from app.tools.builtin import build_tool_registry
 
@@ -306,10 +308,16 @@ def execute_idempotent(
 def _runtime(request: Request, session: Session) -> TaskRuntime:
     """运行期需要工具注册表；文件工具绑定到当前会话与存储。"""
     lookup = make_artifact_lookup(session, request.app.state.artifact_store)
+    gateway = request.app.state.model_gateway
+    base_recorder = getattr(gateway, "recorder", None)
+    if isinstance(base_recorder, SqlModelCallRecorder):
+        # 步骤流在请求事务内执行：模型调用审计复用请求 session，避免 SQLite 写锁互斥，
+        # 也让业务写、审计与幂等记录保持同一事务。
+        gateway = gateway.with_recorder(SessionModelCallRecorder(session))
     return TaskRuntime(
         TaskStore(session),
         registry=build_tool_registry(lookup),
-        gateway=request.app.state.model_gateway,
+        gateway=gateway,
     )
 
 
@@ -446,7 +454,6 @@ def resolve_confirmation(
         },
         produce=lambda: _resolve_confirmation_and_advance(
             runtime,
-            session,
             task_id,
             confirmation_id,
             payload,
@@ -456,7 +463,6 @@ def resolve_confirmation(
 
 def _resolve_confirmation_and_advance(
     runtime: Any,
-    session: Any,
     task_id: str,
     confirmation_id: str,
     payload: ResolveConfirmationIn,
@@ -470,12 +476,13 @@ def _resolve_confirmation_and_advance(
         advance=False,
     )
     current = view.task.status if hasattr(view, "task") else None
-    # 拒绝/幂等返回不会进入下一步；只有已提交为 running 且等待推进的状态才需要 API 层提交后推进。
+    # 拒绝/幂等返回不会进入下一步；只有已提交为 running 且等待推进的状态才需要推进。
+    # 推进与业务写都留在当前事务里，由 execute_idempotent 与 idempotency_records 一起提交，
+    # 不能在中间提前 commit（否则并发同键请求会留下侧效果）。
     from app.domain.task import TaskStatus
 
     if current == TaskStatus.running.value:
-        session.commit()
-        detail = _to_detail(runtime.advance_task(task_id, before_step=session.commit))
+        detail = _to_detail(runtime.advance_task(task_id))
     else:
         detail = _to_detail(view)
     return detail
@@ -494,6 +501,23 @@ def task_timeline(
         task_id=task_id,
         events=[EventOut.model_validate(event) for event in events],
         last_seq=events[-1].seq if events else after_seq,
+    )
+
+
+@router.post(
+    "/{task_id}/events-ticket",
+    response_model=TicketOut,
+    summary="签发任务事件流短期票据（供 EventSource 使用，避免长效 Token 进 URL）",
+)
+def create_task_events_ticket(task_id: str, request: Request, session: SessionDep) -> TicketOut:
+    TaskStore(session).require_task(task_id)
+    ticket, ttl = issue_for_settings(
+        request.app.state.settings, scope="task_events", task_id=task_id
+    )
+    return TicketOut(
+        ticket=ticket,
+        expires_in=ttl,
+        url=f"/api/v1/tasks/{task_id}/events?ticket={ticket}",
     )
 
 

@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import type { Artifact, EditProposal, PreviewDocument } from "@/lib/types";
+import { openArtifactDownload } from "@/lib/access";
 import { fileUrl } from "@/lib/workbench";
 import { PreviewBlockView } from "./PreviewBlockView";
 
@@ -67,6 +68,10 @@ export function DocumentPreview({
           {unsupportedArtifact?.download_path ? (
             <a
               href={fileUrl(unsupportedArtifact.download_path)}
+              onClick={(event) => {
+                event.preventDefault();
+                void openArtifactDownload(unsupportedArtifact.id, unsupportedArtifact.download_path);
+              }}
               className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
             >
               下载原文件（{unsupportedArtifact.name}）
@@ -75,6 +80,10 @@ export function DocumentPreview({
           {editedArtifact?.download_path ? (
             <a
               href={fileUrl(editedArtifact.download_path)}
+              onClick={(event) => {
+                event.preventDefault();
+                void openArtifactDownload(editedArtifact.id, editedArtifact.download_path);
+              }}
               className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
             >
               下载最新修复副本（{editedArtifact.name}）
@@ -258,6 +267,13 @@ export function DocumentPreview({
             {unsupportedArtifact.download_path ? (
               <a
                 href={fileUrl(unsupportedArtifact.download_path)}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void openArtifactDownload(
+                    unsupportedArtifact.id,
+                    unsupportedArtifact.download_path,
+                  );
+                }}
                 className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
               >
                 下载原文件

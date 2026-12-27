@@ -1,12 +1,15 @@
 import { useState } from "react";
 import type {
   AuditReport,
+  ChatMessage,
   Confirmation,
+  ConfirmationItem,
   ExportBundle,
   ManualItem,
   RelationsReport,
   TaskDetail,
 } from "@/lib/types";
+import { openArtifactDownload } from "@/lib/access";
 import { fileUrl } from "@/lib/workbench";
 import { LocatorChip } from "../common/LocatorChip";
 import { Pill, severityTone } from "../common/Pill";
@@ -15,7 +18,19 @@ const CONFIRMATION_KIND_LABEL: Record<string, string> = {
   export_review: "导出确认",
   patch_plan: "修复计划确认",
   rule_batch: "规则包确认",
+  rewrite_scope: "润色范围确认",
+  suggestion_review: "润色建议确认",
+  edit_batch: "批量修改确认",
+  agent_external_call: "外部调用授权",
+  task_plan: "任务计划确认",
+  inspection_review: "解析确认",
+  audit_review: "审计确认",
+  relations_review: "关系检查确认",
 };
+
+function confirmationItemKey(item: ConfirmationItem, index: number): string {
+  return `${String(item.id ?? item.label ?? "item")}-${index}`;
+}
 
 const MANUAL_STATUS_LABEL: Record<string, string> = {
   open: "待处理",
@@ -31,8 +46,26 @@ function PendingCard({
 }: {
   confirmation: Confirmation;
   busy: boolean;
-  onResolve: (decision: "approved" | "rejected") => void;
+  onResolve: (decision: "approved" | "rejected" | "edited", items?: ConfirmationItem[]) => void;
 }) {
+  const editable = confirmation.kind === "rule_batch";
+  const [editedDetails, setEditedDetails] = useState<Record<string, string>>({});
+
+  function submitEdited() {
+    const items = confirmation.items.map((item, index) => {
+      const key = confirmationItemKey(item, index);
+      const raw = editedDetails[key] ?? String(item.detail ?? "");
+      let value: unknown = raw;
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        value = raw;
+      }
+      return { ...item, value };
+    });
+    onResolve("edited", items);
+  }
+
   return (
     <div className="rounded-lg border border-amber-300 bg-amber-50 p-3">
       <div className="flex items-center justify-between gap-2">
@@ -45,16 +78,39 @@ function PendingCard({
         <p className="mt-1 text-xs leading-5 text-amber-800">{confirmation.summary}</p>
       ) : null}
       {confirmation.items.length > 0 ? (
-        <ul className="mt-2 space-y-0.5 text-[11px] text-amber-800">
-          {confirmation.items.map((item, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: 确认项可能缺少稳定 id，位置作兜底
-            <li key={`${String(item.id ?? item.label ?? "item")}-${index}`}>
-              {String(item.label ?? "")}：{String(item.detail ?? "")}
-            </li>
-          ))}
+        <ul className="mt-2 space-y-1 text-[11px] text-amber-800">
+          {confirmation.items.map((item, index) => {
+            const key = confirmationItemKey(item, index);
+            return (
+              <li key={key} className="space-y-1">
+                {editable ? (
+                  <>
+                    <span className="block font-mono text-[10px] text-amber-900">
+                      {String(item.label ?? item.id ?? "")}
+                    </span>
+                    <input
+                      value={editedDetails[key] ?? String(item.detail ?? "")}
+                      onChange={(event) =>
+                        setEditedDetails((current) => ({
+                          ...current,
+                          [key]: event.target.value,
+                        }))
+                      }
+                      aria-label={`修改规则 ${String(item.label ?? item.id ?? "")}`}
+                      className="w-full rounded border border-amber-300 bg-white px-1.5 py-1 text-[11px] text-amber-900"
+                    />
+                  </>
+                ) : (
+                  <>
+                    {String(item.label ?? "")}：{String(item.detail ?? "")}
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
-      <div className="mt-2 flex gap-2">
+      <div className="mt-2 flex flex-wrap gap-2">
         <button
           type="button"
           disabled={busy}
@@ -63,6 +119,16 @@ function PendingCard({
         >
           批准
         </button>
+        {editable ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={submitEdited}
+            className="rounded bg-sky-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-800 disabled:opacity-50"
+          >
+            修改并确认
+          </button>
+        ) : null}
         <button
           type="button"
           disabled={busy}
@@ -78,6 +144,7 @@ function PendingCard({
 
 export function PendingConfirmations({
   task,
+  messages = [],
   audit,
   relations,
   exported,
@@ -92,6 +159,7 @@ export function PendingConfirmations({
   onLocate,
 }: {
   task: TaskDetail;
+  messages?: ChatMessage[];
   audit: AuditReport | null;
   relations: RelationsReport | null;
   exported: ExportBundle | null;
@@ -101,7 +169,11 @@ export function PendingConfirmations({
   onRelations: () => void;
   onRequestExport: () => void;
   onOpenExportPreview: () => void;
-  onResolvePending: (confirmation: Confirmation, decision: "approved" | "rejected") => void;
+  onResolvePending: (
+    confirmation: Confirmation,
+    decision: "approved" | "rejected" | "edited",
+    items?: ConfirmationItem[],
+  ) => void;
   onDecideManualItem: (
     item: ManualItem,
     status: "acknowledged" | "ignored" | "fixed",
@@ -114,9 +186,14 @@ export function PendingConfirmations({
   const [relationsExpanded, setRelationsExpanded] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
 
-  const pendingItems = task.confirmations.filter(
-    (item) => item.status === "pending" && item.kind !== "agent_external_call",
-  );
+  const knownMessageIds = new Set(messages.map((message) => message.id));
+  const pendingItems = task.confirmations.filter((item) => {
+    if (item.status !== "pending") return false;
+    if (item.kind !== "agent_external_call") return true;
+    // 已挂在具体消息下的外部调用授权由对话卡处理；匹配不到的在此兜底展示。
+    const messageId = String((item.payload ?? {}).message_id ?? "");
+    return !messageId || !knownMessageIds.has(messageId);
+  });
   const openManual = manualItems.filter((item) => item.status === "open");
   const closedManual = manualItems.filter((item) => item.status !== "open");
   const visibleManual = manualExpanded ? openManual : openManual.slice(0, 5);
@@ -176,7 +253,7 @@ export function PendingConfirmations({
               key={item.id}
               confirmation={item}
               busy={busy !== null}
-              onResolve={(decision) => onResolvePending(item, decision)}
+              onResolve={(decision, items) => onResolvePending(item, decision, items)}
             />
           ))}
         </div>
@@ -350,7 +427,14 @@ export function PendingConfirmations({
       {exported ? (
         <p className="mt-2 border-t border-slate-100 pt-2 text-[11px] text-emerald-700">
           导出包：
-          <a className="ml-1 underline" href={fileUrl(exported.artifact.download_path ?? "")}>
+          <a
+            className="ml-1 underline"
+            href={fileUrl(exported.artifact.download_path ?? "")}
+            onClick={(event) => {
+              event.preventDefault();
+              void openArtifactDownload(exported.artifact.id, exported.artifact.download_path);
+            }}
+          >
             下载
           </a>
         </p>

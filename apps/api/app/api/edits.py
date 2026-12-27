@@ -17,7 +17,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.edit_apply import apply_accepted_edits
 from app.agent.guards import EDIT_BATCH_APPROVAL, require_approval_or_local
-from app.api.tasks import ArtifactOut, NullableUtcDateTime, SessionDep, UtcDateTime, artifact_out
+from app.api.tasks import (
+    ArtifactOut,
+    ConfirmationOut,
+    NullableUtcDateTime,
+    SessionDep,
+    UtcDateTime,
+    artifact_out,
+)
+from app.domain.confirmation import ConfirmationKind
+from app.domain.events import Actor, EventType, PendingEvent
 from app.persistence.artifacts import load_active_ir
 from app.persistence.store import TaskStore
 
@@ -128,6 +137,75 @@ def apply_edits(task_id: str, request: Request, session: SessionDep) -> ApplyEdi
 
 
 @router.post(
+    "/tasks/{task_id}/edits/request-confirmation",
+    response_model=ConfirmationOut,
+    summary="为批量应用/自动应用修改发起 edit_batch 确认单",
+)
+def request_edit_batch_confirmation(task_id: str, session: SessionDep) -> ConfirmationOut:
+    store = TaskStore(session)
+    store.require_task(task_id)
+    pending = next(
+        (
+            item
+            for item in store.confirmations(task_id)
+            if item.kind == ConfirmationKind.edit_batch.value and item.status == "pending"
+        ),
+        None,
+    )
+    if pending is not None:
+        return ConfirmationOut.model_validate(pending)
+
+    edits = store.edits(task_id)
+    pending_edits = [row for row in edits if row.status == "pending"]
+    accepted_edits = [row for row in edits if row.status == "accepted"]
+    listed = accepted_edits or pending_edits
+    items = [
+        {
+            "id": row.id,
+            "label": row.locator,
+            "detail": f"{row.operation}：{(row.original or '')[:60]} → {(row.suggested or '')[:60]}",
+            "status": row.status,
+            "risk": "medium",
+        }
+        for row in listed[:50]
+    ]
+    if not items:
+        items = [
+            {
+                "id": "no-pending-edits",
+                "label": "暂无待应用的修改提案",
+                "detail": "当前没有待确认或已接受的修改；批准后可用于开启自动应用。",
+                "risk": "low",
+            }
+        ]
+    confirmation = store.create_confirmation(
+        task_id=task_id,
+        step_id="edits",
+        kind=ConfirmationKind.edit_batch,
+        title="确认批量应用修改提案",
+        summary=(
+            f"批准后允许把 {len(listed)} 条修改批量写入论文副本；原稿不变，拒绝则不改动任何文件。"
+        ),
+        items=items,
+        payload={"pending": len(pending_edits), "accepted": len(accepted_edits)},
+    )
+    store.append_event(
+        task_id,
+        PendingEvent(
+            type=EventType.confirmation_requested,
+            payload={
+                "confirmation_id": confirmation.id,
+                "kind": confirmation.kind,
+                "title": confirmation.title,
+            },
+            actor=Actor.agent,
+        ),
+    )
+    session.commit()
+    return ConfirmationOut.model_validate(confirmation)
+
+
+@router.post(
     "/tasks/{task_id}/edits/apply-pending",
     response_model=ApplyEditsOut,
     summary="一次性接受并应用所有待确认修改（不再逐条点）",
@@ -155,12 +233,14 @@ def set_auto_apply(
 ) -> AutoApplyOut:
     store = TaskStore(session)
     task = store.require_task(task_id)
+    if payload.enabled:
+        # 守卫校验必须前置到修改内存属性之前：校验失败时不留下被改过的 task 对象。
+        require_approval_or_local(store, request, task_id, EDIT_BATCH_APPROVAL)
     task.auto_apply_edits = bool(payload.enabled)
     store.touch(task)
 
     actions: list[str] = []
     if payload.enabled:
-        require_approval_or_local(store, request, task_id, EDIT_BATCH_APPROVAL)
         # 打开开关时把已经堆着的待确认提案一并处理，避免用户还被旧提案卡着。
         for row in store.edits(task_id):
             if row.status == "pending":

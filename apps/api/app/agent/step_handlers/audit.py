@@ -13,6 +13,7 @@ from app.agent.step_handlers.common import (
 )
 from app.domain.confirmation import ConfirmationKind
 from app.models.agent import StepRow, TaskRow
+from app.persistence.artifacts import latest_thesis_artifact
 from app.tools.audit_document import AUDIT_TOOL
 from app.tools.contracts import ToolStatus
 from rule_engine.models import PackStatus
@@ -27,11 +28,11 @@ def audit_step(task: TaskRow, step: StepRow, ctx: StepContext) -> StepOutcome:
             "audit.json", "audit_report", "规则包尚未确认，未确认的规则不能用于审计"
         )
 
-    theses = [a for a in ctx.store.artifacts(task.id) if a.role == "thesis"]
-    if not theses:
+    thesis = latest_thesis_artifact(ctx.store.artifacts(task.id))
+    if thesis is None:
         return skipped_outcome("audit.json", "audit_report", "未上传论文，跳过格式审计")
 
-    ir_row = get_ir_artifact(ctx, task.id, theses[0].filename)
+    ir_row = get_ir_artifact(ctx, task.id, thesis.filename, thesis.sha256)
     if ir_row is None:
         return skipped_outcome("audit.json", "audit_report", "论文尚未解析，无法审计")
 

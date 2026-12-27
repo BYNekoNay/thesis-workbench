@@ -11,7 +11,8 @@ from app.agent.step_handlers.common import (
     StepOutcome,
 )
 from app.domain.confirmation import ConfirmationKind
-from app.models.agent import StepRow, TaskRow
+from app.models.agent import ArtifactRow, StepRow, TaskRow
+from app.persistence.artifacts import ir_artifact_name
 from app.tools.builtin import MOCK_INSPECT_TOOL
 from app.tools.contracts import ToolResult, ToolStatus
 from app.tools.inspect_document import INSPECT_TOOL
@@ -92,12 +93,16 @@ def _inspect_files(
         summary = result.data.get("summary") or {}
         ir = result.data.get("ir") or {}
         filename = str(summary.get("filename") or artifact_id)
-        # IR 是本轮的稳定交付物：先落 Artifact，再引用它的哈希。
+        source_sha = str((ir.get("source") or {}).get("sha256") or "")
+        if not source_sha:
+            source_row = ctx.store.session.get(ArtifactRow, artifact_id)
+            source_sha = str(source_row.sha256) if source_row is not None else ""
+        # IR 是本轮的稳定交付物：先落 Artifact（带哈希前缀，与 api/artifacts 对齐），再引用它的哈希。
         ctx.store.record_artifact(
             task_id=task.id,
             step_id=step.id,
             kind="document_ir",
-            name=f"{filename}.ir.json",
+            name=ir_artifact_name(filename, source_sha),
             content=ir,
         )
         files.append(

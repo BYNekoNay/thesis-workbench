@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from app.api.tasks import ArtifactOut, SessionDep, artifact_out
 from app.core.errors import ApiError
+from app.core.tickets import TicketOut, issue_for_settings
 from app.domain.artifacts import parse_role
 from app.domain.errors import NotFoundError
 from app.domain.events import Actor, EventType, PendingEvent
@@ -258,4 +259,25 @@ def download_artifact(artifact_id: str, request: Request, session: SessionDep) -
         path,
         media_type=row.media_type or "application/octet-stream",
         filename=row.filename or row.name,
+    )
+
+
+@router.post(
+    "/artifacts/{artifact_id}/download-ticket",
+    response_model=TicketOut,
+    summary="签发文件下载短期票据（供 <a download> 使用）",
+)
+def create_artifact_download_ticket(
+    artifact_id: str, request: Request, session: SessionDep
+) -> TicketOut:
+    row = session.get(ArtifactRow, artifact_id)
+    if row is None or row.storage_path is None:
+        raise NotFoundError("文件 Artifact", artifact_id)
+    ticket, ttl = issue_for_settings(
+        request.app.state.settings, scope="artifact_download", artifact_id=row.id
+    )
+    return TicketOut(
+        ticket=ticket,
+        expires_in=ttl,
+        url=f"/api/v1/artifacts/{row.id}/download?ticket={ticket}",
     )

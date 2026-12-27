@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, event, pool
 
 API_DIR = Path(__file__).resolve().parents[1]  # apps/api
 REPO_ROOT = API_DIR.parents[1]
@@ -56,6 +56,14 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
         future=True,
     )
+    if connectable.dialect.name == "sqlite":
+
+        @event.listens_for(connectable, "connect")
+        def _sqlite_foreign_keys_on(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
     try:
         with connectable.connect() as connection:
             context.configure(

@@ -68,6 +68,18 @@ class ModelGateway:
         self.backoff_s = max(0.0, backoff_s)
         self._sleep = sleep
 
+    def with_recorder(self, recorder: ModelCallRecorder) -> ModelGateway:
+        """返回一个使用指定 recorder 的网关副本（共享同一 provider 配置）。"""
+        return ModelGateway(
+            self.provider,
+            allow_external=self.allow_external,
+            fallback=self.fallback,
+            recorder=recorder,
+            max_attempts=self.max_attempts,
+            backoff_s=self.backoff_s,
+            sleep=self._sleep,
+        )
+
     # ---------------------------------------------------------------- 元信息
 
     @property

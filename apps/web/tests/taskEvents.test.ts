@@ -113,4 +113,88 @@ describe("Task SSE event subscription", () => {
     close();
     expect(source.closed).toBe(true);
   });
+
+  it("uses a short-lived ticket for EventSource and stops reconnecting on 401", async () => {
+    const previous = process.env.NEXT_PUBLIC_TSW_API_TOKEN;
+    process.env.NEXT_PUBLIC_TSW_API_TOKEN = "secret-token";
+    const sources: FakeEventSource[] = [];
+    let ticketCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      if (String(url).endsWith("/events-ticket")) {
+        ticketCalls += 1;
+        if (ticketCalls === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ticket: "t-1",
+              expires_in: 300,
+              url: "/api/v1/tasks/task-1/events?ticket=t-1",
+            }),
+          } as unknown as Response;
+        }
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({
+            error: { code: "authentication_required", message: "需要有效鉴权" },
+          }),
+        } as unknown as Response;
+      }
+      throw new Error(`unexpected fetch ${String(url)}`);
+    });
+    const authErrors: string[] = [];
+    const close = watchTaskEvents("task-1", () => {}, {
+      baseUrl: "http://api.test",
+      createEventSource: (url) => {
+        const source = new FakeEventSource(url);
+        sources.push(source);
+        return source;
+      },
+      onAuthError: (message) => authErrors.push(message),
+    });
+    try {
+      await vi.waitFor(() => expect(sources).toHaveLength(1));
+      expect(sources[0]?.url).toBe("http://api.test/api/v1/tasks/task-1/events?ticket=t-1");
+      sources[0]?.onerror?.({} as Event);
+      await vi.waitFor(() => expect(sources[0]?.closed).toBe(true));
+      expect(authErrors[0]).toContain("鉴权");
+      expect(authErrors[0]).toContain("已停止重连");
+    } finally {
+      close();
+      process.env.NEXT_PUBLIC_TSW_API_TOKEN = previous;
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("does not create EventSource and reports auth error when ticket fetch is rejected", async () => {
+    const previous = process.env.NEXT_PUBLIC_TSW_API_TOKEN;
+    process.env.NEXT_PUBLIC_TSW_API_TOKEN = "bad-token";
+    const sources: FakeEventSource[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        error: { code: "authentication_required", message: "需要有效鉴权" },
+      }),
+    } as unknown as Response);
+    const authErrors: string[] = [];
+    const close = watchTaskEvents("task-1", () => {}, {
+      baseUrl: "http://api.test",
+      createEventSource: (url) => {
+        const source = new FakeEventSource(url);
+        sources.push(source);
+        return source;
+      },
+      onAuthError: (message) => authErrors.push(message),
+    });
+    try {
+      await vi.waitFor(() => expect(authErrors).toHaveLength(1));
+      expect(sources).toHaveLength(0);
+    } finally {
+      close();
+      process.env.NEXT_PUBLIC_TSW_API_TOKEN = previous;
+      fetchSpy.mockRestore();
+    }
+  });
 });

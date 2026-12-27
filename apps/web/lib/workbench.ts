@@ -114,24 +114,67 @@ export function fileUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
+export type AccessTicket = {
+  ticket: string;
+  expires_in: number;
+  url: string;
+};
+
+/** 本地/兼容环境可能没有 crypto.randomUUID，回退到 RFC4122 v4 生成器。 */
+function newIdempotencyKey(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
+    return cryptoObj.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
+    const rand = Math.floor(Math.random() * 16);
+    const value = char === "x" ? rand : (rand & 0x3) | 0x8;
+    return value.toString(16);
+  });
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!(init?.body instanceof FormData)) {
     headers.set("content-type", "application/json");
   }
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (
+    !["GET", "HEAD", "OPTIONS"].includes(method) &&
+    !headers.has("idempotency-key")
+  ) {
+    headers.set("idempotency-key", newIdempotencyKey());
+  }
   const token = apiToken();
   if (token) headers.set("authorization", `Bearer ${token}`);
-  const timeoutSignal = AbortSignal.timeout(30_000);
-  const signal =
-    init?.signal !== undefined && init.signal !== null
-      ? AbortSignal.any([init.signal, timeoutSignal])
-      : timeoutSignal;
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-    signal,
-    cache: "no-store",
-  });
+  // 不用 AbortSignal.any / AbortSignal.timeout：旧 Node 与部分浏览器内核没有这些 API。
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 30_000);
+  const externalSignal = init?.signal ?? null;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      signal: controller.signal,
+      cache: "no-store",
+    });
+  } catch (err) {
+    if (timedOut) throw new ApiError("请求超时（30 秒）", 408, "timeout");
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
+  }
   if (!response.ok) {
     let message = `请求失败（HTTP ${response.status}）`;
     let code: string | null = null;
@@ -207,10 +250,16 @@ export const workbench = {
     });
   },
 
-  resolve: (taskId: string, confirmationId: string, decision: string, note?: string) =>
+  resolve: (
+    taskId: string,
+    confirmationId: string,
+    decision: string,
+    note?: string,
+    items?: Array<Record<string, unknown>>,
+  ) =>
     request<TaskDetail>(`/api/v1/tasks/${taskId}/confirmations/${confirmationId}`, {
       method: "POST",
-      body: JSON.stringify({ decision, note }),
+      body: JSON.stringify({ decision, note, ...(items ? { items } : {}) }),
     }),
 
   run: (taskId: string) => request<TaskDetail>(`/api/v1/tasks/${taskId}/run`, { method: "POST" }),
@@ -227,6 +276,17 @@ export const workbench = {
     request<GenerateSuggestions>(`/api/v1/tasks/${taskId}/suggestions`, {
       method: "POST",
       body: "{}",
+    }),
+
+  requestRewriteScope: (taskId: string) =>
+    request<Confirmation>(`/api/v1/tasks/${taskId}/suggestions/request-rewrite-scope`, {
+      method: "POST",
+      body: "{}",
+    }),
+
+  requestApplyApproval: (taskId: string) =>
+    request<Confirmation>(`/api/v1/tasks/${taskId}/suggestions/request-apply-approval`, {
+      method: "POST",
     }),
 
   suggestions: (taskId: string) => request<SuggestionList>(`/api/v1/tasks/${taskId}/suggestions`),
@@ -315,6 +375,11 @@ export const workbench = {
       method: "POST",
     }),
 
+  requestEditBatchApproval: (taskId: string) =>
+    request<Confirmation>(`/api/v1/tasks/${taskId}/edits/request-confirmation`, {
+      method: "POST",
+    }),
+
   setAutoApply: (taskId: string, enabled: boolean) =>
     request<AutoApplyResult>(`/api/v1/tasks/${taskId}/auto-apply`, {
       method: "POST",
@@ -324,32 +389,22 @@ export const workbench = {
   exportPreview: (taskId: string) =>
     request<ExportPreview>(`/api/v1/tasks/${taskId}/export-preview`),
 
-  exportWithApproval: async (taskId: string, includePdf = false): Promise<ExportBundle> => {
-    const pending = await request<ExportRequest>(`/api/v1/tasks/${taskId}/export-requests`, {
-      method: "POST",
-      body: JSON.stringify({ include_pdf: includePdf }),
-    });
-    const resolved = await request<ExportRequestResult>(
-      `/api/v1/tasks/${taskId}/export-requests/${pending.id}/resolve`,
-      {
-        method: "POST",
-        body: JSON.stringify({ decision: "approved" }),
-      },
-    );
-    if (!resolved.artifact) {
-      throw new Error("导出确认已批准，但后端没有生成导出包");
-    }
-    return {
-      artifact: resolved.artifact,
-      manifest: resolved.manifest ?? {},
-      warnings: resolved.warnings,
-    };
-  },
-
-  requestExport: (taskId: string, includePdf = false) =>
+  /** 只创建导出确认单，不自动批准；风险勾选随请求落库，由用户在待确认里批准。 */
+  requestExport: (taskId: string, includePdf = false, acknowledgedRisks = false) =>
     request<ExportRequest>(`/api/v1/tasks/${taskId}/export-requests`, {
       method: "POST",
-      body: JSON.stringify({ include_pdf: includePdf }),
+      body: JSON.stringify({ include_pdf: includePdf, acknowledged_risks: acknowledgedRisks }),
+    }),
+
+  eventsTicket: (taskId: string) =>
+    request<AccessTicket>(`/api/v1/tasks/${taskId}/events-ticket`, { method: "POST" }),
+
+  downloadTicket: (artifactId: string) =>
+    request<AccessTicket>(`/api/v1/artifacts/${artifactId}/download-ticket`, { method: "POST" }),
+
+  imageTicket: (taskId: string, artifactId: string) =>
+    request<AccessTicket>(`/api/v1/tasks/${taskId}/artifacts/${artifactId}/images-ticket`, {
+      method: "POST",
     }),
 
   resolveExportRequest: (taskId: string, requestId: string, decision: "approved" | "rejected") =>
@@ -364,8 +419,10 @@ export const workbench = {
   preview: (taskId: string, artifactId: string) =>
     request<PreviewDocument>(`/api/v1/tasks/${taskId}/artifacts/${artifactId}/preview`),
 
-  previewImageUrl: (taskId: string, artifactId: string, imageId: string) =>
-    `${API_BASE}/api/v1/tasks/${taskId}/artifacts/${artifactId}/images/${imageId}`,
+  previewImageUrl: (taskId: string, artifactId: string, imageId: string, ticket?: string) =>
+    `${API_BASE}/api/v1/tasks/${taskId}/artifacts/${artifactId}/images/${imageId}${
+      ticket ? `?ticket=${encodeURIComponent(ticket)}` : ""
+    }`,
 
   messages: (taskId: string, afterSeq = 0) =>
     request<Conversation>(`/api/v1/tasks/${taskId}/messages?after_seq=${afterSeq}`),

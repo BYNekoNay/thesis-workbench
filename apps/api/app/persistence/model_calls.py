@@ -19,6 +19,32 @@ from model_gateway.types import ModelCallRecord
 logger = logging.getLogger(__name__)
 
 
+def _call_row(call: ModelCallRecord) -> ModelCallRow:
+    return ModelCallRow(
+        id=new_id("mcall"),
+        task_id=call.task_id,
+        step_id=call.step_id,
+        provider=call.provider,
+        model=call.model,
+        model_version=call.model_version,
+        prompt_template=call.prompt_template,
+        purpose=call.purpose,
+        status=call.status,
+        error_code=call.error_code,
+        attempts=call.attempts,
+        latency_ms=call.latency_ms,
+        prompt_chars=call.prompt_chars,
+        response_chars=call.response_chars,
+        prompt_sha256=call.prompt_sha256,
+        response_sha256=call.response_sha256,
+        prompt_tokens=call.prompt_tokens,
+        completion_tokens=call.completion_tokens,
+        cost_usd=call.cost_usd,
+        destination=call.destination,
+        created_at=utcnow(),
+    )
+
+
 class SqlModelCallRecorder:
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
@@ -26,34 +52,25 @@ class SqlModelCallRecorder:
     def record(self, call: ModelCallRecord) -> None:
         try:
             with self._session_factory() as session:
-                session.add(
-                    ModelCallRow(
-                        id=new_id("mcall"),
-                        task_id=call.task_id,
-                        step_id=call.step_id,
-                        provider=call.provider,
-                        model=call.model,
-                        model_version=call.model_version,
-                        prompt_template=call.prompt_template,
-                        purpose=call.purpose,
-                        status=call.status,
-                        error_code=call.error_code,
-                        attempts=call.attempts,
-                        latency_ms=call.latency_ms,
-                        prompt_chars=call.prompt_chars,
-                        response_chars=call.response_chars,
-                        prompt_sha256=call.prompt_sha256,
-                        response_sha256=call.response_sha256,
-                        prompt_tokens=call.prompt_tokens,
-                        completion_tokens=call.completion_tokens,
-                        cost_usd=call.cost_usd,
-                        destination=call.destination,
-                        created_at=utcnow(),
-                    )
-                )
+                session.add(_call_row(call))
                 session.commit()
         except Exception as exc:
             logger.warning("model_call.persist_failed", extra={"check": type(exc).__name__})
+
+
+class SessionModelCallRecorder:
+    """把模型调用审计写进调用方当前事务。
+
+    步骤流在请求事务内推进时不能再开独立连接写 SQLite（会与外层写锁互斥），
+    因此改用请求 session：审计记录与业务写、幂等记录同事务提交/回滚。
+    """
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def record(self, call: ModelCallRecord) -> None:
+        self._session.add(_call_row(call))
+        self._session.flush()
 
 
 def model_calls_for_task(
@@ -96,4 +113,10 @@ def call_row_to_dict(row: ModelCallRow) -> dict[str, Any]:
     }
 
 
-__all__ = ["SqlModelCallRecorder", "call_row_to_dict", "model_call_count", "model_calls_for_task"]
+__all__ = [
+    "SessionModelCallRecorder",
+    "SqlModelCallRecorder",
+    "call_row_to_dict",
+    "model_call_count",
+    "model_calls_for_task",
+]

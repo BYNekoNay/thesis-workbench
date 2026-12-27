@@ -292,6 +292,7 @@ def _all_fixable_paths() -> list[str]:
             (
                 "size_pt",
                 "font_cn",
+                "font_en",
                 "line_spacing_pt",
                 "hanging_indent_pt",
                 "first_line_indent_pt",

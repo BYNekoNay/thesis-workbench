@@ -27,7 +27,12 @@ from sqlalchemy.orm import Session
 
 from app.agent.layout_fix import fix_typography
 from app.agent.suggestion_flow import DEFAULT_MAX_PARAGRAPHS, generate_suggestions
-from app.persistence.artifacts import load_active_ir, load_task_ir, make_artifact_lookup
+from app.persistence.artifacts import (
+    ir_artifact_name,
+    load_active_ir,
+    load_task_ir,
+    make_artifact_lookup,
+)
 from app.persistence.store import TaskStore
 from app.tools.inspect_document import parse_document_file
 from document_ir import DocumentIR
@@ -314,7 +319,7 @@ def _template_ir(
             "否则请用户先上传 .docx 模板。",
         )
 
-    ir_name = f"{template.filename}.ir.json"
+    ir_name = ir_artifact_name(template.filename or "", template.sha256)
     ir_row = next(
         (item for item in artifacts if item.kind == "document_ir" and item.name == ir_name), None
     )

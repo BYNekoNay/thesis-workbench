@@ -184,8 +184,22 @@ class TaskRuntime:
     ) -> TaskView:
         task = self.store.require_task(task_id)
         confirmation = self.store.require_confirmation(task_id, confirmation_id)
-        if confirmation.kind == ConfirmationKind.agent_external_call.value:
-            # 对话授权单属于消息恢复路径：这里只记录人的批准/拒绝，绝不推进主状态机。
+        status = TaskStatus(task.status)
+        # 对话授权单属于消息恢复路径；API 侧（step_id 为 suggestions/edits）发起的
+        # 润色范围、应用润色、批量应用确认单是独立授权单，只记录人的决定，绝不推进主状态机。
+        # 步骤处理器（step_xxx）在主流程中发出的同名确认单仍走正常推进逻辑。
+        auxiliary_kinds = {
+            ConfirmationKind.rewrite_scope.value,
+            ConfirmationKind.suggestion_review.value,
+            ConfirmationKind.edit_batch.value,
+        }
+        if confirmation.kind == ConfirmationKind.agent_external_call.value or (
+            confirmation.kind in auxiliary_kinds
+            and (
+                confirmation.step_id in {"suggestions", "edits"}
+                or status is not TaskStatus.awaiting_confirmation
+            )
+        ):
             current = ConfirmationStatus(confirmation.status)
             next_status = resolve(current, decision)
             if next_status is not current:
@@ -207,7 +221,6 @@ class TaskRuntime:
                     actor=Actor.user,
                 )
             return self.view(task)
-        status = TaskStatus(task.status)
 
         if status is not TaskStatus.awaiting_confirmation:
             raise ConflictError(

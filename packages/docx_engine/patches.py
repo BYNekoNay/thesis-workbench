@@ -255,8 +255,16 @@ def _set_three_line_borders(table: Any) -> None:
                 tc_pr.remove(node)
 
     # 表头下线是第三条线；放在首行每个单元格的下边框上，不影响其他内部行。
+    # 合并表头会让 row.cells 重复返回同一个 tc，按 id(cell._tc) 去重，避免重复写入 tcBorders。
+    seen_header_cells: set[int] = set()
     for cell in table.rows[0].cells:
+        if id(cell._tc) in seen_header_cells:
+            continue
+        seen_header_cells.add(id(cell._tc))
         tc_pr = cell._tc.get_or_add_tcPr()
+        # 写入前清理已有 tcBorders，确保每个 tcPr 最多保留 1 个 w:tcBorders。
+        for stale in list(tc_pr.findall(_tc_borders)):
+            tc_pr.remove(stale)
         tc_borders = OxmlElement("w:tcBorders")
         for predecessor in ("w:vMerge", "w:gridSpan", "w:tcW", "w:cnfStyle"):
             anchor = tc_pr.find(qn(predecessor))
@@ -349,28 +357,100 @@ def _add_page_field(paragraph: Any) -> None:
     run._r.append(end)
 
 
+_PAGE_FIELD_PATTERN = re.compile(r"^\s*PAGE\b", re.IGNORECASE)
+
+
+def _is_page_field_instruction(text: str) -> bool:
+    return bool(_PAGE_FIELD_PATTERN.match(text or ""))
+
+
+def _nearest_paragraph(element: Any) -> Any | None:
+    return next((item for item in element.iterancestors() if item.tag == qn("w:p")), None)
+
+
+def _part_paragraph_elements(part: Any):
+    """页眉/页脚里的顶层段落（含表格单元格段落，排除文本框内嵌套段落）。"""
+    for element in part._element.iter(qn("w:p")):
+        if _nearest_paragraph(element) is None:
+            yield element
+
+
 def _part_has_page_field(part: Any) -> bool:
-    for instr in part._element.iter(qn("w:instrText")):
-        if "PAGE" in (instr.text or "").upper():
+    for run in part._element.iter(qn("w:r")):
+        text = "".join(node.text or "" for node in run.iter(qn("w:instrText")))
+        if _is_page_field_instruction(text):
             return True
     for simple in part._element.iter(qn("w:fldSimple")):
-        if "PAGE" in (simple.get(qn("w:instr")) or "").upper():
+        if _is_page_field_instruction(simple.get(qn("w:instr")) or ""):
             return True
     return False
 
 
 def _remove_page_fields(part: Any) -> None:
+    """删除页码域（``PAGE``），保留 ``NUMPAGES`` / ``PAGEREF`` 等其他域。
+
+    同时处理 ``w:fldSimple`` 与 ``fldChar[begin..end]`` 复合域：复合域跨多个 run 时，
+    必须从 begin 到匹配 end 的整组 runs 一起删除，只删含指令的 run 会留下残片。
+    """
     part.is_linked_to_previous = False
-    for paragraph in part.paragraphs:
-        for simple in list(paragraph._p.findall(qn("w:fldSimple"))):
-            if "PAGE" in (simple.get(qn("w:instr")) or "").upper():
-                paragraph._p.remove(simple)
-        for run_element in list(paragraph._p.iter(qn("w:r"))):
-            text = "".join(node.text or "" for node in run_element.iter(qn("w:instrText")))
-            if "PAGE" in text.upper():
-                parent = run_element.getparent()
+    fld_char_tag = qn("w:fldChar")
+    instr_text_tag = qn("w:instrText")
+    for p_element in _part_paragraph_elements(part):
+        for simple in list(p_element.iter(qn("w:fldSimple"))):
+            if _nearest_paragraph(simple) is not p_element:
+                continue
+            if _is_page_field_instruction(simple.get(qn("w:instr")) or ""):
+                parent = simple.getparent()
                 if parent is not None:
-                    parent.remove(run_element)
+                    parent.remove(simple)
+
+        stack: list[dict[str, Any]] = []
+        for run in list(p_element.iter(qn("w:r"))):
+            if _nearest_paragraph(run) is not p_element:
+                continue
+            tokens = [el for el in run.iter() if el.tag in (fld_char_tag, instr_text_tag)]
+            has_fld_char = any(el.tag == fld_char_tag for el in tokens)
+            if not has_fld_char:
+                if stack:
+                    stack[-1]["runs"].append(run)
+                    stack[-1]["instr"].extend(
+                        el.text or "" for el in tokens if el.tag == instr_text_tag
+                    )
+                continue
+            recorded = False
+            for token in tokens:
+                if token.tag == instr_text_tag:
+                    if stack:
+                        stack[-1]["instr"].append(token.text or "")
+                    continue
+                kind = token.get(qn("w:fldCharType"))
+                if kind == "begin":
+                    frame: dict[str, Any] = {"runs": [run], "instr": []}
+                    stack.append(frame)
+                    recorded = True
+                elif kind == "end":
+                    if not stack:
+                        continue
+                    frame = stack.pop()
+                    if run not in frame["runs"]:
+                        frame["runs"].append(run)
+                    if _is_page_field_instruction("".join(frame["instr"])):
+                        for member in frame["runs"]:
+                            parent = member.getparent()
+                            if parent is not None:
+                                parent.remove(member)
+                    elif stack:
+                        for member in frame["runs"]:
+                            if member not in stack[-1]["runs"]:
+                                stack[-1]["runs"].append(member)
+                    recorded = True
+                else:  # separate 等：属于当前最内层域的结果区间
+                    if stack:
+                        if run not in stack[-1]["runs"]:
+                            stack[-1]["runs"].append(run)
+                        recorded = True
+            if stack and not recorded and run not in stack[-1]["runs"]:
+                stack[-1]["runs"].append(run)
 
 
 def _resolve_part(section: Any, document: Any, kind: str, variant: str) -> Any:
@@ -678,6 +758,7 @@ def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
             raise PatchError("invalid_target", "rewrite_paragraph 只能作用于正文段落")
         text = str(value)
         unsafe_tags = (
+            ("w:drawing", "drawing"),
             ("pic:pic", "drawing"),
             ("w:pict", "drawing"),
             ("w:object", "object"),
@@ -691,6 +772,9 @@ def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
             ("w:fldChar", "field"),
             ("w:bookmarkStart", "bookmark"),
             ("w:bookmarkEnd", "bookmark"),
+            ("w:commentRangeStart", "comment"),
+            ("w:commentRangeEnd", "comment"),
+            ("w:commentReference", "comment"),
             ("w:txbxContent", "textbox"),
             ("w:ins", "tracked_change"),
             ("w:del", "tracked_change"),

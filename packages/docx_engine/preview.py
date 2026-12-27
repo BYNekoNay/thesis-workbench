@@ -126,25 +126,39 @@ def _table_rows(table: Table) -> tuple[tuple[str, ...], ...]:
 def _table_cells(table: Table) -> tuple[tuple[PreviewCell, ...], ...]:
     """结构化单元格（colspan/rowspan）；vMerge 续格不重复输出，由起始格覆盖。"""
     row_elements = _table_row_elements(table)
-    parsed_rows: list[list[tuple[str, int, str | None]]] = []
+    # 每行按逻辑列下标记录 (colspan, vmerge)，gridSpan 会让物理 cell 下标错位。
+    row_columns: list[dict[int, tuple[int, str | None]]] = []
+    parsed_rows: list[list[tuple[str, int, str | None, int]]] = []
     for tr in row_elements:
-        row: list[tuple[str, int, str | None]] = []
+        row: list[tuple[str, int, str | None, int]] = []
+        mapping: dict[int, tuple[int, str | None]] = {}
+        column = 0
         for tc in tr.findall(qn("w:tc")):
-            row.append((_tc_text(tc)[:MAX_CELL_TEXT], _cell_grid_span(tc), _cell_vmerge(tc)))
+            colspan = max(1, _cell_grid_span(tc))
+            vmerge = _cell_vmerge(tc)
+            row.append((_tc_text(tc)[:MAX_CELL_TEXT], colspan, vmerge, column))
+            for offset in range(colspan):
+                mapping[column + offset] = (colspan, vmerge)
+            column += colspan
         parsed_rows.append(row)
+        row_columns.append(mapping)
 
     result: list[tuple[PreviewCell, ...]] = []
     for row_index, row in enumerate(parsed_rows):
         out: list[PreviewCell] = []
-        for text, colspan, vmerge in row:
+        for text, colspan, vmerge, start_column in row:
             if vmerge == "continue":
                 continue
             rowspan = 1
             if vmerge == "restart":
                 next_index = row_index + 1
-                while next_index < len(parsed_rows) and any(
-                    item[2] == "continue" for item in parsed_rows[next_index]
-                ):
+                while next_index < len(parsed_rows):
+                    continuation = row_columns[next_index].get(start_column)
+                    if continuation is None:
+                        break
+                    next_colspan, next_vmerge = continuation
+                    if next_vmerge != "continue" or next_colspan != colspan:
+                        break
                     rowspan += 1
                     next_index += 1
             out.append(PreviewCell(text=text, colspan=colspan, rowspan=rowspan))

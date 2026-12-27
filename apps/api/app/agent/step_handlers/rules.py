@@ -25,7 +25,7 @@ def rules_step(task: TaskRow, step: StepRow, ctx: StepContext) -> StepOutcome:
         return skipped_outcome("rules.json", "rule_pack", "未上传学校模板，跳过规则提取")
 
     template = templates[0]
-    ir_row = get_ir_artifact(ctx, task.id, template.filename)
+    ir_row = get_ir_artifact(ctx, task.id, template.filename, template.sha256)
     if ir_row is None:
         return skipped_outcome(
             "rules.json", "rule_pack", f"模板 {template.filename} 尚未解析，无法提取规则"
@@ -38,7 +38,8 @@ def rules_step(task: TaskRow, step: StepRow, ctx: StepContext) -> StepOutcome:
         raise RuntimeError("规则提取失败，但工具没有返回错误详情")
 
     pack = RulePack.from_dict(result.data["pack"])
-    template_sha256 = str(getattr(ir_row, "sha256", "") or "")
+    # 规则包的模板指纹绑定源模板 DOCX 的哈希，而不是 IR 产物自身的哈希。
+    template_sha256 = str(template.sha256 or "")
     artifacts = ctx.store.artifacts(task.id)
     existing_artifact = next(
         (item for item in artifacts if item.kind == "rule_pack" and item.name == "rules.json"),

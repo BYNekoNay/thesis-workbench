@@ -31,6 +31,7 @@ from app.domain.confirmation import ConfirmationKind, ConfirmationStatus, Decisi
 from app.domain.errors import ConflictError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.models.agent import ArtifactRow, ConfirmationRow, TaskRow
+from app.persistence.artifacts import latest_thesis_artifact
 from app.persistence.store import TaskStore, new_id, utcnow
 from app.storage.local import LocalArtifactStore
 from render_engine import RenderUnavailable, render_docx
@@ -134,10 +135,8 @@ def _read_artifact_bytes(storage: LocalArtifactStore, row: ArtifactRow) -> bytes
 
 
 def _source_artifact(artifacts: list[ArtifactRow]) -> ArtifactRow | None:
-    return next(
-        (row for row in artifacts if row.role == "thesis" and row.storage_path),
-        None,
-    )
+    # 与 load_task_ir 共用同一基准稿选择：最新上传的论文原稿。
+    return latest_thesis_artifact(artifacts, require_storage=True)
 
 
 def _pending_suggestions(store: TaskStore, task_id: str) -> int:
@@ -154,7 +153,9 @@ def _warnings_for(source: ArtifactRow | None, derived: ArtifactRow | None) -> li
     if source is None:
         warnings.append("任务没有论文原稿，导出只包含审计记录")
     elif derived is None:
-        warnings.append("没有派生稿，documents/result.docx 与原稿相同")
+        # 结果扩展名跟随基准稿（PDF 原稿导出的是 documents/result.pdf）。
+        result_ext = _document_extension(source)
+        warnings.append(f"没有派生稿，documents/result{result_ext} 与原稿相同")
     return warnings
 
 
@@ -538,6 +539,7 @@ def create_export(
 
 class ExportRequestIn(BaseModel):
     include_pdf: bool = False
+    acknowledged_risks: bool = False
 
 
 class ExportRequestOut(BaseModel):
@@ -622,7 +624,11 @@ def create_export_request(
         title="确认导出范围",
         summary="确认后生成 ZIP 导出包（审计记录 + 变更日志 + 文档）；拒绝则不生成。",
         items=items,
-        payload={"include_pdf": payload.include_pdf, "preview": preview.model_dump(mode="json")},
+        payload={
+            "include_pdf": payload.include_pdf,
+            "acknowledged_risks": payload.acknowledged_risks,
+            "preview": preview.model_dump(mode="json"),
+        },
     )
     store.append_event(
         task_id,
@@ -710,7 +716,7 @@ def resolve_export_request(
         task=task,
         audit=audit,
         include_pdf=bool(data.get("include_pdf")),
-        acknowledged_risks=True,
+        acknowledged_risks=bool(data.get("acknowledged_risks", False)),
         storage=request.app.state.artifact_store,
         max_bytes=int(request.app.state.settings.max_upload_mb) * 1024 * 1024,
     )

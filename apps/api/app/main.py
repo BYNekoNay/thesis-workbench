@@ -39,6 +39,7 @@ from app.api.tasks import router as tasks_router
 from app.core.config import Settings, get_settings, unknown_env_keys
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
+from app.core.tickets import authorize_ticket
 from app.persistence.db import create_engine_from_settings, make_session_factory
 from app.persistence.model_calls import SqlModelCallRecorder
 from app.storage.local import LocalArtifactStore
@@ -123,13 +124,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             expected = resolved.api_token.get_secret_value() if resolved.api_token else ""
             header = request.headers.get("authorization", "")
             provided = header[7:] if header.lower().startswith("bearer ") else ""
-            if not expected or not hmac.compare_digest(provided, expected):
+            bearer_ok = bool(expected) and hmac.compare_digest(provided, expected)
+            ticket = request.query_params.get("ticket", "")
+            ticket_ok = bool(expected) and authorize_ticket(expected, request.url.path, ticket)
+            if not bearer_ok and not ticket_ok:
                 return JSONResponse(
                     status_code=401,
                     content={
                         "error": {
                             "code": "authentication_required",
-                            "message": "需要有效的 Bearer Token",
+                            "message": "需要有效的 Bearer Token 或短期票据",
                             "details": {},
                         }
                     },

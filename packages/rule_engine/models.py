@@ -298,13 +298,10 @@ def merge_layers(
             merged[path] = rule
     for path, candidates in seen.items():
         serialized = [canonical_json(rule.value) for rule in candidates]
-        distinct = [
-            rule
-            for rule, value in zip(candidates, serialized, strict=True)
-            if serialized.count(value) == 1
-        ]
         if len(set(serialized)) > 1:
-            conflicts[path] = distinct
+            # 参与冲突的全部候选项都要保留，不能只留下“只出现一次”的值：
+            # [12, 12, 10.5] 里 12 与 10.5 都是冲突证据。
+            conflicts[path] = list(candidates)
     return merged, conflicts
 
 

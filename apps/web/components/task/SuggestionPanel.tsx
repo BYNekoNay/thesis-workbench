@@ -7,6 +7,7 @@ import { Pill, severityTone } from "../common/Pill";
 export function SuggestionPanel({
   suggestions,
   busy,
+  hint,
   onGenerate,
   onDecide,
   onApply,
@@ -14,6 +15,7 @@ export function SuggestionPanel({
 }: {
   suggestions: Suggestion[];
   busy: string | null;
+  hint?: string | null;
   onGenerate: () => void;
   onDecide: (suggestion: Suggestion, decision: "accepted" | "rejected") => void;
   onApply: () => void;
@@ -53,6 +55,12 @@ export function SuggestionPanel({
           </button>
         </div>
       </div>
+
+      {hint ? (
+        <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] leading-5 text-amber-800">
+          {hint}
+        </p>
+      ) : null}
 
       {visible.length === 0 ? (
         <p className="mt-2 text-[11px] text-slate-400">

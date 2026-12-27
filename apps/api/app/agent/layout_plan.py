@@ -121,6 +121,7 @@ FIXABLE_PREFIXES = (
     "keywords.en.line_spacing_pt",
     "references.entry.size_pt",
     "references.entry.font_cn",
+    "references.entry.font_en",
     "references.entry.line_spacing_pt",
     "references.entry.hanging_indent_pt",
     "references.entry.first_line_indent_pt",
@@ -130,42 +131,78 @@ FIXABLE_PREFIXES = (
     "tables.style.three_line",
 )
 
+_MISSING = object()
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _as_int(value: Any) -> int | None:
+    """把期望值安全转成整数；非法值返回 None（调用方降级为人工项）。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
 
 def build_layout_operations(
     findings: list[dict[str, Any]], selected: set[str]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     ops: dict[tuple[str, str], dict[str, Any]] = {}
     skipped: list[dict[str, Any]] = []
+
+    def skip(path: str, locator: str | None, finding: dict[str, Any], reason: str) -> None:
+        skipped.append(
+            {
+                "rule_path": path,
+                "locator": locator,
+                "message": finding.get("message"),
+                "reason": reason,
+            }
+        )
+
     for finding in findings:
-        path = finding["rule_path"]
+        if not isinstance(finding, dict):
+            skip("", None, {}, "非法的问题条目，已降级为人工处理")
+            continue
+        path = finding.get("rule_path")
+        if not isinstance(path, str) or not path:
+            skip("", finding.get("locator"), finding, "缺少规则路径，已降级为人工处理")
+            continue
         if not finding.get("fixable") or not path.startswith(FIXABLE_PREFIXES):
-            skipped.append(
-                {
-                    "rule_path": path,
-                    "locator": finding.get("locator"),
-                    "message": finding.get("message"),
-                    "reason": "该问题不支持自动修复，需要人工处理",
-                }
-            )
+            skip(path, finding.get("locator"), finding, "该问题不支持自动修复，需要人工处理")
             continue
         if selected and path not in selected:
-            skipped.append(
-                {
-                    "rule_path": path,
-                    "locator": finding.get("locator"),
-                    "message": finding.get("message"),
-                    "reason": "未在本计划中选择",
-                }
-            )
+            skip(path, finding.get("locator"), finding, "未在本计划中选择")
             continue
 
-        locator = str(finding["locator"])
+        locator = str(finding.get("locator") or "")
+        if not locator:
+            skip(path, None, finding, "缺少定位信息，已降级为人工处理")
+            continue
+        expected = finding.get("expected", _MISSING)
+        if expected is _MISSING:
+            skip(path, locator, finding, "缺少期望值，已降级为人工处理")
+            continue
+
         if path.startswith("page.margins."):
             side = path.removeprefix("page.margins.").removesuffix("_mm")
+            if side not in {"top", "bottom", "left", "right"} or not _is_number(expected):
+                skip(path, locator, finding, "页边距期望值非法，已降级为人工处理")
+                continue
             key = ("set_margins", locator)
             existing = ops.get(key)
             value = dict(existing["new_value"]) if existing else {}
-            value[side] = finding["expected"]
+            value[side] = expected
             ops[key] = {
                 "op": "set_margins",
                 "target_locator": locator,
@@ -177,27 +214,25 @@ def build_layout_operations(
             continue
 
         if path == "page.size":
+            if expected in (None, "") or not isinstance(expected, (str, dict, list, tuple)):
+                skip(path, locator, finding, "纸张尺寸期望值非法，已降级为人工处理")
+                continue
             ops[("set_page_size", locator)] = {
                 "op": "set_page_size",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": finding["expected"],
+                "new_value": expected,
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path == "headings.numbering":
-            expected_style = finding.get("expected")
-            if expected_style in (None, "", "对应标题样式"):
-                skipped.append(
-                    {
-                        "rule_path": path,
-                        "locator": locator,
-                        "message": finding.get("message"),
-                        "reason": "缺少目标标题样式，无法自动切换段落样式",
-                    }
-                )
+            expected_style = expected
+            if expected_style in (None, "", "对应标题样式") or not isinstance(
+                expected_style, str
+            ):
+                skip(path, locator, finding, "缺少目标标题样式，无法自动切换段落样式")
                 continue
             ops[("set_paragraph_style", locator)] = {
                 "op": "set_paragraph_style",
@@ -210,125 +245,114 @@ def build_layout_operations(
             continue
 
         if path == "page.header.text":
-            if isinstance(finding["expected"], dict):
-                skipped.append(
-                    {
-                        "rule_path": path,
-                        "locator": locator,
-                        "message": finding.get("message"),
-                        "reason": "按角色变化的页眉期望无法自动映射为单节补丁",
-                    }
-                )
+            if isinstance(expected, dict):
+                skip(path, locator, finding, "按角色变化的页眉期望无法自动映射为单节补丁")
                 continue
             ops[("set_section_header", locator)] = {
                 "op": "set_section_header",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": {
-                    "text": "" if finding.get("expected") is None else str(finding["expected"])
-                },
+                "new_value": {"text": "" if expected is None else str(expected)},
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path == "page.footer.page_number":
-            if isinstance(finding["expected"], dict):
-                skipped.append(
-                    {
-                        "rule_path": path,
-                        "locator": locator,
-                        "message": finding.get("message"),
-                        "reason": "按角色变化的页码期望无法自动映射为单节补丁",
-                    }
-                )
+            if isinstance(expected, dict):
+                skip(path, locator, finding, "按角色变化的页码期望无法自动映射为单节补丁")
+                continue
+            if not isinstance(expected, (bool, int)):
+                skip(path, locator, finding, "页码开关期望值非法，已降级为人工处理")
                 continue
             ops[("set_section_footer", locator)] = {
                 "op": "set_section_footer",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": {"page_number": bool(finding["expected"])},
+                "new_value": {"page_number": bool(expected)},
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path == "page.footer.number_format":
-            if isinstance(finding["expected"], dict):
-                skipped.append(
-                    {
-                        "rule_path": path,
-                        "locator": locator,
-                        "message": finding.get("message"),
-                        "reason": "按角色变化的页码格式无法自动映射为单节补丁",
-                    }
-                )
+            if isinstance(expected, dict):
+                skip(path, locator, finding, "按角色变化的页码格式无法自动映射为单节补丁")
+                continue
+            if not isinstance(expected, str) or not expected.strip():
+                skip(path, locator, finding, "页码格式期望值非法，已降级为人工处理")
                 continue
             ops[("set_page_number_format", locator)] = {
                 "op": "set_page_number_format",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": {"format": str(finding["expected"])},
+                "new_value": {"format": expected},
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path in {"page.sections.page_number_start", "page.sections.body_page_number_start"}:
+            start = _as_int(expected)
+            if start is None:
+                skip(path, locator, finding, "起始页码期望值非法，已降级为人工处理")
+                continue
             ops[("set_page_number_format", locator)] = {
                 "op": "set_page_number_format",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": {"start": int(finding["expected"])},
+                "new_value": {"start": start},
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path == "page.sections.start_new_page":
+            if not isinstance(expected, (bool, int)):
+                skip(path, locator, finding, "分节起始格式期望值非法，已降级为人工处理")
+                continue
             ops[("set_section_start_type", locator)] = {
                 "op": "set_section_start_type",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": "new_page" if finding["expected"] else "continuous",
+                "new_value": "new_page" if expected else "continuous",
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path == "tables.alignment":
+            if not isinstance(expected, str) or not expected:
+                skip(path, locator, finding, "表格对齐期望值非法，已降级为人工处理")
+                continue
             ops[("set_table_alignment", locator)] = {
                 "op": "set_table_alignment",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": finding["expected"],
+                "new_value": expected,
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path == "tables.header_repeat":
+            if not isinstance(expected, (bool, int)):
+                skip(path, locator, finding, "重复标题行期望值非法，已降级为人工处理")
+                continue
             ops[("set_table_header_repeat", locator)] = {
                 "op": "set_table_header_repeat",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": bool(finding["expected"]),
+                "new_value": bool(expected),
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path == "tables.style.three_line":
-            if not finding["expected"]:
+            if not expected:
                 # 取消三线表等于重建边框，无法确定该用哪种样式；退回人工。
-                skipped.append(
-                    {
-                        "rule_path": path,
-                        "locator": locator,
-                        "message": finding.get("message"),
-                        "reason": "取消三线表需要人工决定新的边框样式",
-                    }
-                )
+                skip(path, locator, finding, "取消三线表需要人工决定新的边框样式")
                 continue
             ops[("set_table_borders", locator)] = {
                 "op": "set_table_borders",
@@ -342,10 +366,27 @@ def build_layout_operations(
 
         format_key = PARAGRAPH_FORMAT_PATHS.get(path) or _dynamic_format_key(path)
         if format_key is not None:
+            if format_key == "alignment":
+                if not isinstance(expected, str) or not expected:
+                    skip(path, locator, finding, "对齐方式期望值非法，已降级为人工处理")
+                    continue
+            elif format_key == "keep_with_next":
+                if not isinstance(expected, (bool, int)):
+                    skip(path, locator, finding, "keep_with_next 期望值非法，已降级为人工处理")
+                    continue
+                expected = bool(expected)
+            elif format_key in {
+                "first_line_indent_pt",
+                "hanging_indent_pt",
+                "space_before_pt",
+                "space_after_pt",
+            } and not _is_number(expected):
+                skip(path, locator, finding, "段落格式期望值非法，已降级为人工处理")
+                continue
             key = ("set_paragraph_format", locator)
             existing = ops.get(key)
             value = dict(existing["new_value"]) if existing else {}
-            value[format_key] = finding["expected"]
+            value[format_key] = expected
             ops[key] = {
                 "op": "set_paragraph_format",
                 "target_locator": locator,
@@ -357,34 +398,42 @@ def build_layout_operations(
             continue
 
         if path.endswith("line_spacing_pt"):
+            if not _is_number(expected):
+                skip(path, locator, finding, "行距期望值非法，已降级为人工处理")
+                continue
             key = ("set_line_spacing", locator)
             ops[key] = {
                 "op": "set_line_spacing",
                 "target_locator": locator,
                 "old_value": finding.get("current"),
-                "new_value": {"exact_pt": finding["expected"]},
+                "new_value": {"exact_pt": expected},
                 "rule_id": path,
                 "confidence": 1.0,
             }
             continue
 
         if path.endswith("size_pt"):
-            spec = {"size_pt": finding["expected"]}
+            if not _is_number(expected):
+                skip(path, locator, finding, "字号期望值非法，已降级为人工处理")
+                continue
+            spec = {"size_pt": expected}
         elif path.endswith("font_en"):
-            spec = {"font_en": finding["expected"]}
+            if not isinstance(expected, str) or not expected.strip():
+                skip(path, locator, finding, "西文字体期望值非法，已降级为人工处理")
+                continue
+            spec = {"font_en": expected}
         elif path.endswith("font_cn"):
-            spec = {"font_cn": finding["expected"]}
+            if not isinstance(expected, str) or not expected.strip():
+                skip(path, locator, finding, "中文字体期望值非法，已降级为人工处理")
+                continue
+            spec = {"font_cn": expected}
         elif path.endswith(".bold"):
-            spec = {"bold": bool(finding["expected"])}
+            if not isinstance(expected, (bool, int)):
+                skip(path, locator, finding, "加粗期望值非法，已降级为人工处理")
+                continue
+            spec = {"bold": bool(expected)}
         else:
-            skipped.append(
-                {
-                    "rule_path": path,
-                    "locator": locator,
-                    "message": finding.get("message"),
-                    "reason": "该问题不支持自动修复，需要人工处理",
-                }
-            )
+            skip(path, locator, finding, "该问题不支持自动修复，需要人工处理")
             continue
         key = ("set_run_font", locator)
         existing = ops.get(key)

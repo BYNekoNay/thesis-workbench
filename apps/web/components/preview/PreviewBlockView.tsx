@@ -1,5 +1,60 @@
+import { useEffect, useState } from "react";
 import type { PreviewBlock } from "@/lib/types";
-import { workbench } from "@/lib/workbench";
+import { apiToken, workbench } from "@/lib/workbench";
+
+function PreviewFigure({
+  block,
+  taskId,
+  artifactId,
+}: {
+  block: PreviewBlock;
+  taskId: string;
+  artifactId: string;
+}) {
+  const [ticket, setTicket] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const needsTicket = Boolean(apiToken());
+
+  useEffect(() => {
+    if (!needsTicket) return;
+    let cancelled = false;
+    void workbench
+      .imageTicket(taskId, artifactId)
+      .then((data) => {
+        if (cancelled) return;
+        setTicket(data.ticket);
+        setFailed(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setFailed(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [artifactId, needsTicket, taskId]);
+
+  if (!block.image_id) {
+    return <p className="my-2 text-xs text-slate-400">（此处有图，但未取到图像数据）</p>;
+  }
+  if (failed) {
+    return <p className="my-2 text-xs text-rose-600">（图片加载失败：{failed}）</p>;
+  }
+  if (needsTicket && !ticket) {
+    return <p className="my-2 text-xs text-slate-400">（正在加载图片…）</p>;
+  }
+  const encodedId = block.image_id.split("/").map(encodeURIComponent).join("/");
+  return (
+    <div className="my-3 text-center">
+      {/* biome-ignore lint/performance/noImgElement: 图片来自后端动态端点，尺寸未知，不走 next/image */}
+      <img
+        src={workbench.previewImageUrl(taskId, artifactId, encodedId, ticket ?? undefined)}
+        alt={block.caption ?? "论文插图"}
+        className="mx-auto max-h-80 max-w-full border border-slate-200"
+      />
+    </div>
+  );
+}
 
 export const HEADING_SIZE = ["text-xl", "text-lg", "text-base", "text-sm"];
 
@@ -79,19 +134,7 @@ export function PreviewBlockView({
   }
 
   if (block.kind === "figure") {
-    if (!block.image_id) {
-      return <p className="my-2 text-xs text-slate-400">（此处有图，但未取到图像数据）</p>;
-    }
-    return (
-      <div className="my-3 text-center">
-        {/* biome-ignore lint/performance/noImgElement: 图片来自后端动态端点，尺寸未知，不走 next/image */}
-        <img
-          src={workbench.previewImageUrl(taskId, artifactId, block.image_id)}
-          alt={block.caption ?? "论文插图"}
-          className="mx-auto max-h-80 max-w-full border border-slate-200"
-        />
-      </div>
-    );
+    return <PreviewFigure block={block} taskId={taskId} artifactId={artifactId} />;
   }
 
   if (!block.text) {

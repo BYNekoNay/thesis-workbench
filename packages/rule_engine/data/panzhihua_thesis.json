@@ -94,6 +94,11 @@
       "quote": "袁庆龙，候文义．Ni-P合金镀层组织形貌及显微硬度研究［Ｊ］．太原理工大学学报，2001，32(1)：51-53 ．（宋体五号，行距固定值20磅）"
     },
     {
+      "path": "references.entry.font_en",
+      "value": "Times New Roman",
+      "quote": "西文与数字统一使用 Times New Roman"
+    },
+    {
       "path": "references.entry.line_spacing_pt",
       "value": 20.0,
       "quote": "袁庆龙，候文义．Ni-P合金镀层组织形貌及显微硬度研究［Ｊ］．太原理工大学学报，2001，32(1)：51-53 ．（宋体五号，行距固定值20磅）"

@@ -112,7 +112,15 @@ def test_confirming_rules_enables_audit(agent_client: TestClient, tmp_path: Path
     assert finding["evidence"]
     if finding["node_id"]:
         detail = agent_client.get(f"/api/v1/tasks/{task_id}").json()
-        assert any(artifact["name"] == "thesis.docx.ir.json" for artifact in detail["artifacts"])
+        thesis = next(
+            artifact
+            for artifact in detail["artifacts"]
+            if artifact["kind"] == "source_file" and artifact["filename"] == "thesis.docx"
+        )
+        assert any(
+            artifact["name"] == f"{thesis['sha256'][:8]}:thesis.docx.ir.json"
+            for artifact in detail["artifacts"]
+        )
 
     first_checksum = body["checksum"]
     again = agent_client.get(f"/api/v1/tasks/{task_id}/audit").json()

@@ -287,7 +287,9 @@ def test_uploaded_thesis_is_parsed_inside_the_task(
     assert body["pending_confirmation"]["kind"] == "inspection_review"
     by_name = {item["name"]: item for item in body["artifacts"]}
     assert "inspection.json" in by_name
-    assert "thesis.docx.ir.json" in by_name
+    expected_ir_name = f"{artifact['sha256'][:8]}:thesis.docx.ir.json"
+    assert expected_ir_name in by_name
+    assert "thesis.docx.ir.json" not in by_name
 
     inspection = by_name["inspection.json"]
     assert inspection["kind"] == "inspection"
@@ -346,11 +348,19 @@ def test_pdf_guideline_flow_has_page_evidence(agent_client: TestClient, tmp_path
     )
     assert approved.status_code == 200
 
+    uploaded = agent_client.get(f"/api/v1/tasks/{task_id}").json()
+    guideline = next(
+        item
+        for item in uploaded["artifacts"]
+        if item["kind"] == "source_file" and item["filename"] == "guideline.pdf"
+    )
     app = agent_client.app
     with app.state.session_factory() as session:  # type: ignore[attr-defined]
         store = TaskStore(session)
         ir_row = next(
-            row for row in store.artifacts(task_id) if row.name == "guideline.pdf.ir.json"
+            row
+            for row in store.artifacts(task_id)
+            if row.name == f"{guideline['sha256'][:8]}:guideline.pdf.ir.json"
         )
         ir = ir_row.content
 

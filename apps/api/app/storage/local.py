@@ -14,6 +14,7 @@ import hashlib
 import os
 import re
 import uuid
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -21,6 +22,8 @@ from typing import BinaryIO
 CHUNK_SIZE = 1024 * 1024
 _TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f"]+')
+MAX_DOCX_ENTRIES = 5000
+MAX_DOCX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 
 MIME_TYPES: dict[str, str] = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -57,6 +60,37 @@ class InvalidFileSignature(UploadRejected):
 class UploadTooLarge(UploadRejected):
     code = "file_too_large"
     status_code = 413
+
+
+class DocxZipLimitExceeded(UploadRejected):
+    code = "docx_zip_limit_exceeded"
+    status_code = 422
+
+
+def _validate_docx_zip(path: Path) -> None:
+    """防御 ZIP 炸弹：限制 DOCX 压缩包条目数与解压后总字节数。
+
+    损坏的 ZIP 不在这里拦截（交给文档解析阶段给出稳定的 corrupted_file 错误）。
+    """
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            if len(entries) > MAX_DOCX_ENTRIES:
+                raise DocxZipLimitExceeded(
+                    f"DOCX 压缩包条目数超过 {MAX_DOCX_ENTRIES} 上限",
+                    details={"entries": len(entries), "max_entries": MAX_DOCX_ENTRIES},
+                )
+            total = sum(max(0, info.file_size) for info in entries)
+            if total > MAX_DOCX_UNCOMPRESSED_BYTES:
+                raise DocxZipLimitExceeded(
+                    f"DOCX 解压后体积超过 {MAX_DOCX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB 上限",
+                    details={
+                        "uncompressed_bytes": total,
+                        "max_uncompressed_bytes": MAX_DOCX_UNCOMPRESSED_BYTES,
+                    },
+                )
+    except zipfile.BadZipFile:
+        return
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +220,8 @@ class LocalArtifactStore:
                 )
             if size == 0:
                 raise InvalidFileSignature("文件为空", details={"filename": clean_name})
+            if suffix == ".docx":
+                _validate_docx_zip(tmp_path)
 
             checksum = digest.hexdigest()
             final_dir = (task_dir / checksum[:2]).resolve()
@@ -220,6 +256,7 @@ class LocalArtifactStore:
 
 
 __all__ = [
+    "DocxZipLimitExceeded",
     "InvalidFileSignature",
     "LocalArtifactStore",
     "StoredFile",

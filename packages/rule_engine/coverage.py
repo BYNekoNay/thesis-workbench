@@ -126,6 +126,7 @@ SUPPORTED_RULE_PATHS: frozenset[str] = frozenset(
         "keywords.en.separator",
         "references.entry.size_pt",
         "references.entry.font_cn",
+        "references.entry.font_en",
         "references.entry.line_spacing_pt",
         "references.entry.hanging_indent_pt",
         "references.entry.first_line_indent_pt",

@@ -7,6 +7,7 @@ from typing import Any
 
 from app.domain.confirmation import ConfirmationKind
 from app.models.agent import TaskRow
+from app.persistence.artifacts import ir_artifact_name, latest_thesis_artifact
 from app.persistence.store import StepSpec, TaskStore
 from app.tools.contracts import ToolResult
 from app.tools.registry import ToolRegistry
@@ -88,10 +89,15 @@ def skipped_outcome(artifact_name: str, kind: str, reason: str) -> StepOutcome:
     )
 
 
-def get_ir_artifact(ctx: StepContext, task_id: str, filename: str | None):
-    if not filename:
+def get_ir_artifact(
+    ctx: StepContext,
+    task_id: str,
+    filename: str | None,
+    sha256: str | None,
+):
+    if not filename or not sha256:
         return None
-    target = f"{filename}.ir.json"
+    target = ir_artifact_name(filename, sha256)
     for artifact in ctx.store.artifacts(task_id):
         if artifact.kind == "document_ir" and artifact.name == target:
             return artifact
@@ -99,13 +105,10 @@ def get_ir_artifact(ctx: StepContext, task_id: str, filename: str | None):
 
 
 def get_thesis_ir(task: TaskRow, ctx: StepContext) -> tuple[DocumentIR | None, str | None]:
-    thesis = next(
-        (item for item in ctx.store.artifacts(task.id) if item.role == "thesis" and item.filename),
-        None,
-    )
+    thesis = latest_thesis_artifact(ctx.store.artifacts(task.id))
     if thesis is None:
         return None, "未上传论文"
-    ir_row = get_ir_artifact(ctx, task.id, thesis.filename)
+    ir_row = get_ir_artifact(ctx, task.id, thesis.filename, thesis.sha256)
     if ir_row is None:
         return None, "论文尚未解析"
     try:

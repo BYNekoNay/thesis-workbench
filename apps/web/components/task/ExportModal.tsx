@@ -94,7 +94,7 @@ export function ExportModal({
             onClick={() => onConfirmExport(acknowledged)}
             className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {busy ? "正在打包…" : "确认并下载导出包"}
+            {busy ? "正在提交…" : "提交导出确认"}
           </button>
         </div>
       </div>

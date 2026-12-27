@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.tasks import SessionDep
 from app.core.errors import ApiError
+from app.core.tickets import TicketOut, issue_for_settings
 from app.models.agent import ArtifactRow
 from app.persistence.artifacts import find_artifact
 from docx_engine.preview import build_preview
@@ -75,6 +76,34 @@ def artifact_preview(
     payload["artifact_id"] = row.id
     payload["role"] = row.role
     return JSONResponse(payload)
+
+
+@router.post(
+    "/tasks/{task_id}/artifacts/{artifact_id}/images-ticket",
+    response_model=TicketOut,
+    summary="签发预览图片短期票据（供 <img> 使用）",
+)
+def create_artifact_images_ticket(
+    task_id: str,
+    artifact_id: str,
+    request: Request,
+    session: SessionDep,
+) -> TicketOut:
+    row = find_artifact(session, task_id, artifact_id)
+    ticket, ttl = issue_for_settings(
+        request.app.state.settings,
+        scope="artifact_image",
+        task_id=task_id,
+        artifact_id=row.id,
+    )
+    return TicketOut(
+        ticket=ticket,
+        expires_in=ttl,
+        url=(
+            f"/api/v1/tasks/{task_id}/artifacts/{row.id}/images/{{image_id}}"
+            f"?ticket={ticket}"
+        ),
+    )
 
 
 @router.get(

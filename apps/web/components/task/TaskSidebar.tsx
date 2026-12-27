@@ -1,4 +1,5 @@
 import type { Artifact, TaskDetail } from "@/lib/types";
+import { openArtifactDownload } from "@/lib/access";
 import { fileUrl } from "@/lib/workbench";
 import { Pill, STEP_STATUS, TASK_STATUS, taskTone } from "../common/Pill";
 
@@ -37,6 +38,10 @@ function ArtifactRow({
           <a
             className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
             href={fileUrl(artifact.download_path)}
+            onClick={(event) => {
+              event.preventDefault();
+              void openArtifactDownload(artifact.id, artifact.download_path);
+            }}
           >
             下载
           </a>
@@ -120,6 +125,10 @@ function VersionList({
                   <a
                     className="rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
                     href={fileUrl(artifact.download_path)}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      void openArtifactDownload(artifact.id, artifact.download_path);
+                    }}
                   >
                     下载
                   </a>

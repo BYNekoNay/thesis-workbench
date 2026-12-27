@@ -163,7 +163,11 @@ export function RulePackPanel({
         onChanged();
         setNotice("规则包已确认，参与审计与自动修复");
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409) {
+        if (
+          err instanceof ApiError &&
+          err.status === 409 &&
+          err.code === "rule_approval_required"
+        ) {
           // 不替用户代签：只发起确认单，由人工在「待确认」里查看摘要后批准。
           await workbench.requestRuleConfirmation(taskId);
           onChanged();
