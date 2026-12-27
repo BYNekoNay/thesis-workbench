@@ -414,3 +414,154 @@ export type RulePackExport = {
   exported_at: string;
   pack: RulePack;
 };
+
+// ---------------------------------------------------------------------------
+// M2-B 统一 ChangeSet 契约（与 apps/api/app/api/changesets.py 对齐）
+// ---------------------------------------------------------------------------
+
+export type ChangeSetKind = "layout" | "rewrite" | "edit" | "mixed";
+
+export type ChangeSetStatus =
+  | "draft"
+  | "pending_review"
+  | "approved"
+  | "rejected"
+  | "applied"
+  | "stale"
+  | "superseded";
+
+export type ChangeSetItemStatus =
+  | "proposed"
+  | "accepted"
+  | "rejected"
+  | "skipped"
+  | "applied"
+  | "conflict";
+
+export type ChangeSetItemSource = "audit_rule" | "layout_fix" | "suggestion" | "edit" | "manual";
+
+export type ChangeSetItem = {
+  id: string;
+  changeset_id: string;
+  task_id: string;
+  locator: string;
+  node_id: string | null;
+  operation: string;
+  target: Record<string, unknown>;
+  before: unknown;
+  after: unknown;
+  reason: string;
+  source: string;
+  source_ref: string;
+  severity: string | null;
+  risk: string;
+  status: string;
+  diff: unknown;
+  order_no: number;
+  created_at: string;
+  decided_at: string | null;
+};
+
+export type ChangeSet = {
+  id: string;
+  task_id: string;
+  kind: string;
+  title: string;
+  summary: string | null;
+  base_artifact_id: string;
+  base_sha256: string;
+  status: string;
+  approval_id: string | null;
+  applied_artifact_id: string | null;
+  result: Record<string, unknown> | null;
+  source_refs: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+  approved_at: string | null;
+  applied_at: string | null;
+  items: ChangeSetItem[];
+};
+
+export type CreateChangeSetItemInput = {
+  locator: string;
+  node_id?: string | null;
+  operation: string;
+  target?: Record<string, unknown>;
+  before?: unknown;
+  after?: unknown;
+  reason?: string;
+  source?: ChangeSetItemSource;
+  source_ref?: string;
+  severity?: string | null;
+  risk?: "low" | "medium" | "high";
+  status?: "proposed" | "accepted" | "rejected";
+  diff?: unknown;
+  order_no?: number;
+};
+
+export type CreateChangeSetInput = {
+  kind?: ChangeSetKind;
+  title?: string;
+  summary?: string;
+  rule_paths?: string[];
+  suggestion_ids?: string[];
+  edit_ids?: string[];
+  items?: CreateChangeSetItemInput[];
+  base_artifact_id?: string;
+  source_refs?: Record<string, unknown>;
+};
+
+export type ChangeSetItemDecision = {
+  item_id: string;
+  decision: "accepted" | "rejected" | "proposed";
+};
+
+export type PatchChangeSetItemsInput = {
+  decisions?: ChangeSetItemDecision[];
+  selected_item_ids?: string[];
+};
+
+export type ChangeSetConfirmResult = {
+  changeset: ChangeSet;
+  confirmation_id: string;
+  confirmation_status: string;
+};
+
+export type ChangeSetChange = {
+  locator: string;
+  op: string;
+  old: unknown;
+  new: unknown;
+};
+
+export type ChangeSetSkipped = {
+  id?: string;
+  reason: string;
+  [key: string]: unknown;
+};
+
+export type ChangeSetApplyResult = {
+  changeset: ChangeSet;
+  artifact: Artifact;
+  changes: ChangeSetChange[];
+  skipped: ChangeSetSkipped[];
+  applied_item_ids: string[];
+  applied_suggestion_ids: string[];
+  applied_edit_ids: string[];
+  reused: boolean;
+};
+
+export type ChangeSetVerifyResult = {
+  changeset_id: string;
+  resolved: Array<Record<string, unknown>>;
+  remaining: Array<Record<string, unknown>>;
+  needs_review: Array<Record<string, unknown>>;
+  counts: Record<string, number>;
+  checksum: string;
+};
+
+export type ChangeSetRenderResult = {
+  changeset_id: string;
+  artifact: Artifact;
+  page_count: number;
+};

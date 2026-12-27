@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { openArtifactDownload } from "@/lib/access";
 import type {
   AuditReport,
   ChatMessage,
@@ -9,7 +10,6 @@ import type {
   RelationsReport,
   TaskDetail,
 } from "@/lib/types";
-import { openArtifactDownload } from "@/lib/access";
 import { fileUrl } from "@/lib/workbench";
 import { LocatorChip } from "../common/LocatorChip";
 import { Pill, severityTone } from "../common/Pill";
@@ -17,6 +17,7 @@ import { Pill, severityTone } from "../common/Pill";
 const CONFIRMATION_KIND_LABEL: Record<string, string> = {
   export_review: "导出确认",
   patch_plan: "修复计划确认",
+  changeset_review: "变更集确认",
   rule_batch: "规则包确认",
   rewrite_scope: "润色范围确认",
   suggestion_review: "润色建议确认",
@@ -43,13 +44,21 @@ function PendingCard({
   confirmation,
   busy,
   onResolve,
+  onOpenChangeset,
 }: {
   confirmation: Confirmation;
   busy: boolean;
   onResolve: (decision: "approved" | "rejected" | "edited", items?: ConfirmationItem[]) => void;
+  onOpenChangeset?: (changesetId: string) => void;
 }) {
   const editable = confirmation.kind === "rule_batch";
   const [editedDetails, setEditedDetails] = useState<Record<string, string>>({});
+  const changesetId =
+    confirmation.kind === "changeset_review"
+      ? String(confirmation.payload?.changeset_id ?? "")
+      : "";
+  const itemCount = Number(confirmation.payload?.item_count ?? 0);
+  const acceptedCount = Number(confirmation.payload?.accepted_count ?? 0);
 
   function submitEdited() {
     const items = confirmation.items.map((item, index) => {
@@ -76,6 +85,27 @@ function PendingCard({
       </div>
       {confirmation.summary ? (
         <p className="mt-1 text-xs leading-5 text-amber-800">{confirmation.summary}</p>
+      ) : null}
+      {changesetId ? (
+        <div className="mt-1.5 rounded border border-amber-200 bg-white/70 px-2 py-1 text-[11px] leading-5 text-amber-900">
+          <p>
+            关联变更集：<span className="font-mono text-[10px]">{changesetId}</span>
+            {itemCount > 0 ? ` · 共 ${itemCount} 项 · 已勾选 ${acceptedCount} 项` : ""}
+          </p>
+          <p className="text-[10px] text-amber-700">
+            批准后会自动刷新 ChangeSet 状态，可在「体检勾选修复」一键继续应用。
+          </p>
+          {onOpenChangeset ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onOpenChangeset(changesetId)}
+              className="mt-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+            >
+              查看变更集
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {confirmation.items.length > 0 ? (
         <ul className="mt-2 space-y-1 text-[11px] text-amber-800">
@@ -142,22 +172,7 @@ function PendingCard({
   );
 }
 
-export function PendingConfirmations({
-  task,
-  messages = [],
-  audit,
-  relations,
-  exported,
-  manualItems,
-  busy,
-  onAudit,
-  onRelations,
-  onRequestExport,
-  onOpenExportPreview,
-  onResolvePending,
-  onDecideManualItem,
-  onLocate,
-}: {
+export type PendingConfirmationsProps = {
   task: TaskDetail;
   messages?: ChatMessage[];
   audit: AuditReport | null;
@@ -180,7 +195,26 @@ export function PendingConfirmations({
     note?: string,
   ) => void;
   onLocate: (locator: string) => void;
-}) {
+  onOpenChangeset?: (changesetId: string) => void;
+};
+
+export function PendingConfirmations({
+  task,
+  messages = [],
+  audit,
+  relations,
+  exported,
+  manualItems,
+  busy,
+  onAudit,
+  onRelations,
+  onRequestExport,
+  onOpenExportPreview,
+  onResolvePending,
+  onDecideManualItem,
+  onLocate,
+  onOpenChangeset,
+}: PendingConfirmationsProps) {
   const [manualExpanded, setManualExpanded] = useState(false);
   const [auditExpanded, setAuditExpanded] = useState(false);
   const [relationsExpanded, setRelationsExpanded] = useState(false);
@@ -191,7 +225,7 @@ export function PendingConfirmations({
     if (item.status !== "pending") return false;
     if (item.kind !== "agent_external_call") return true;
     // 已挂在具体消息下的外部调用授权由对话卡处理；匹配不到的在此兜底展示。
-    const messageId = String((item.payload ?? {}).message_id ?? "");
+    const messageId = String(item.payload?.message_id ?? "");
     return !messageId || !knownMessageIds.has(messageId);
   });
   const openManual = manualItems.filter((item) => item.status === "open");
@@ -254,6 +288,7 @@ export function PendingConfirmations({
               confirmation={item}
               busy={busy !== null}
               onResolve={(decision, items) => onResolvePending(item, decision, items)}
+              onOpenChangeset={onOpenChangeset}
             />
           ))}
         </div>

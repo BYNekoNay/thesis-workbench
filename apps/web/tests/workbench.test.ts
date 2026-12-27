@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { LOCATABLE_PATTERN, LOCATOR_PATTERN } from "../components/common/LocatorChip";
 import { severityTone, suggestionTone, taskTone } from "../components/common/Pill";
-import { ApiError, apiBaseUrl, fileUrl, workbench } from "../lib/workbench";
+import { ApiError, apiBaseUrl, fileUrl, parseChangeSetConflict, workbench } from "../lib/workbench";
 
 describe("Frontend Workbench & Utilities", () => {
   it("URL helper functions work as expected", () => {
@@ -53,12 +53,17 @@ describe("Frontend Workbench & Utilities", () => {
       return {
         ok: true,
         status: 200,
-        json: async () => ({ id: "req-1", task_id: "task-test-123", kind: "export_review", status: "pending" }),
+        json: async () => ({
+          id: "req-1",
+          task_id: "task-test-123",
+          kind: "export_review",
+          status: "pending",
+        }),
       } as unknown as Response;
     });
 
     try {
-      const request = await workbench.requestExport("task-test-123", true, true);
+      await workbench.requestExport("task-test-123", true, true);
       expect(requestedUrls).toHaveLength(1);
       expect(requestedUrls[0]).toContain("/api/v1/tasks/task-test-123/export-requests");
       expect(requestedUrls.some((url) => url.endsWith("/resolve"))).toBe(false);
@@ -81,9 +86,7 @@ describe("Frontend Workbench & Utilities", () => {
       await workbench.setAutoApply("task-1", true);
       await workbench.listTasks();
       const writeKey = headersSeen[0]?.get("idempotency-key") ?? "";
-      expect(writeKey).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-      );
+      expect(writeKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
       expect(headersSeen[1]?.get("idempotency-key")).toBeNull();
     } finally {
       fetchSpy.mockRestore();
@@ -258,6 +261,144 @@ describe("Frontend Workbench & Utilities", () => {
       const preview = await workbench.exportPreview("task-1");
       expect(requestedUrl).toContain("/api/v1/tasks/task-1/export-preview");
       expect(preview.requires_acknowledgement).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("covers all 7 /changesets endpoints with exact URL, method and request body", async () => {
+    const calls: Array<{ url: string; method: string; body: string | null }> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      calls.push({
+        url: String(url),
+        method: String(init?.method ?? "GET").toUpperCase(),
+        body: init?.body === undefined ? null : String(init.body),
+      });
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    });
+
+    try {
+      await workbench.createChangeset("task-1", {
+        kind: "layout",
+        title: "体检修复",
+        rule_paths: ["page.margin.top", "heading.format.h1"],
+      });
+      await workbench.getChangeset("cs-1");
+      await workbench.patchChangesetItems("cs-1", { selected_item_ids: ["item-1"] });
+      await workbench.confirmChangeset("cs-1");
+      await workbench.applyChangeset("cs-1");
+      await workbench.verifyChangeset("cs-1");
+      await workbench.renderChangeset("cs-1");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    expect(calls).toHaveLength(7);
+    expect(calls[0]?.url).toContain("/api/v1/tasks/task-1/changesets");
+    expect(calls[0]?.method).toBe("POST");
+    expect(JSON.parse(calls[0]?.body ?? "{}")).toEqual({
+      kind: "layout",
+      title: "体检修复",
+      rule_paths: ["page.margin.top", "heading.format.h1"],
+    });
+
+    expect(calls[1]?.url).toContain("/api/v1/changesets/cs-1");
+    expect(calls[1]?.method).toBe("GET");
+    expect(calls[1]?.body).toBeNull();
+
+    expect(calls[2]?.url).toContain("/api/v1/changesets/cs-1/items");
+    expect(calls[2]?.method).toBe("PATCH");
+    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({ selected_item_ids: ["item-1"] });
+
+    const expectedPosts: Array<[number, string]> = [
+      [3, "/api/v1/changesets/cs-1/confirm"],
+      [4, "/api/v1/changesets/cs-1/apply"],
+      [5, "/api/v1/changesets/cs-1/verify"],
+      [6, "/api/v1/changesets/cs-1/render"],
+    ];
+    for (const [index, suffix] of expectedPosts) {
+      expect(calls[index]?.url).toContain(suffix);
+      expect(calls[index]?.method).toBe("POST");
+      expect(calls[index]?.body).toBeNull();
+    }
+  });
+
+  it("parses 409 changeset_review_required details into changeSetId and confirmationId", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        error: {
+          code: "changeset_review_required",
+          message: "需要批准绑定的 changeset_review 确认单",
+          details: { changeset_id: "cs_123", confirmation_id: "conf_456" },
+        },
+      }),
+    } as unknown as Response);
+
+    try {
+      expect.assertions(5);
+      try {
+        await workbench.applyChangeset("cs_123");
+      } catch (error) {
+        expect(error).toBeInstanceOf(ApiError);
+        const apiError = error as ApiError;
+        expect(apiError.status).toBe(409);
+        expect(apiError.code).toBe("changeset_review_required");
+        expect(apiError.details).toEqual({
+          changeset_id: "cs_123",
+          confirmation_id: "conf_456",
+        });
+        expect(parseChangeSetConflict(apiError)).toMatchObject({
+          kind: "review_required",
+          changesetId: "cs_123",
+          confirmationId: "conf_456",
+        });
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("parses 409 changeset_base_stale and render_unavailable conflicts", async () => {
+    const stale = new ApiError("基线已变更", 409, "changeset_base_stale", {
+      changeset_id: "cs_stale",
+    });
+    expect(parseChangeSetConflict(stale)).toMatchObject({
+      kind: "base_stale",
+      code: "changeset_base_stale",
+      changesetId: "cs_stale",
+      confirmationId: null,
+    });
+
+    const render = new ApiError("当前环境未启用 LibreOffice 渲染", 409, "render_unavailable", {});
+    expect(parseChangeSetConflict(render)).toMatchObject({
+      kind: "render_unavailable",
+      code: "render_unavailable",
+      changesetId: null,
+    });
+
+    const other = new ApiError("其他冲突", 409, "changeset_not_applicable", {});
+    expect(parseChangeSetConflict(other)).toBeNull();
+    expect(parseChangeSetConflict(new Error("网络错误"))).toBeNull();
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        error: {
+          code: "changeset_base_stale",
+          message: "基线已变更",
+          details: { changeset_id: "cs_stale" },
+        },
+      }),
+    } as unknown as Response);
+    try {
+      await expect(workbench.applyChangeset("cs_stale")).rejects.toMatchObject({
+        status: 409,
+        code: "changeset_base_stale",
+        details: { changeset_id: "cs_stale" },
+      });
     } finally {
       fetchSpy.mockRestore();
     }

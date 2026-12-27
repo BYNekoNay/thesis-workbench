@@ -11,10 +11,59 @@ import type {
   Artifact,
   AuditReport,
   AutoApplyResult,
+  ChangeSet,
+  ChangeSetApplyResult,
+  ChangeSetConfirmResult,
+  ChangeSetRenderResult,
+  ChangeSetVerifyResult,
+  Confirmation,
+  Conversation,
+  CreateChangeSetInput,
+  EditList,
+  EditProposal,
+  ExportPreview,
+  ExportRequest,
+  ExportRequestResult,
+  GenerateSuggestions,
+  HealthReport,
+  ManualItem,
+  ManualItemList,
+  PatchChangeSetItemsInput,
+  PreviewDocument,
+  RelationsReport,
+  RuleCompare,
+  RulePack,
+  RulePackExport,
+  RuleVersions,
+  SendMessageResult,
+  Suggestion,
+  SuggestionList,
+  Task,
+  TaskDetail,
+  TimelineEvent,
+} from "./types";
+
+export type {
+  ApplyEditsResult,
+  ApplyResult,
+  Artifact,
+  AuditReport,
+  AutoApplyResult,
+  ChangeSet,
+  ChangeSetApplyResult,
+  ChangeSetConfirmResult,
+  ChangeSetItem,
+  ChangeSetItemDecision,
+  ChangeSetKind,
+  ChangeSetRenderResult,
+  ChangeSetStatus,
+  ChangeSetVerifyResult,
   ChatMessage,
   Confirmation,
   ConfirmationItem,
   Conversation,
+  CreateChangeSetInput,
+  CreateChangeSetItemInput,
   DiffSegment,
   EditList,
   EditProposal,
@@ -28,6 +77,7 @@ import type {
   HealthReport,
   ManualItem,
   ManualItemList,
+  PatchChangeSetItemsInput,
   PreviewBlock,
   PreviewDocument,
   RelationIssue,
@@ -46,59 +96,89 @@ import type {
   ToolTrace,
 } from "./types";
 
-export type {
-  ApplyEditsResult,
-  ApplyResult,
-  Artifact,
-  AuditReport,
-  AutoApplyResult,
-  ChatMessage,
-  Confirmation,
-  ConfirmationItem,
-  Conversation,
-  DiffSegment,
-  EditList,
-  EditProposal,
-  ExportBundle,
-  ExportPreview,
-  ExportRequest,
-  ExportRequestResult,
-  Finding,
-  GenerateSuggestions,
-  HealthCheck,
-  HealthReport,
-  ManualItem,
-  ManualItemList,
-  PreviewBlock,
-  PreviewDocument,
-  RelationIssue,
-  RelationsReport,
-  RuleCompare,
-  RulePack,
-  RulePackExport,
-  RuleVersions,
-  SendMessageResult,
-  Step,
-  Suggestion,
-  SuggestionList,
-  Task,
-  TaskDetail,
-  TimelineEvent,
-  ToolTrace,
-};
-
 const API_BASE = process.env.NEXT_PUBLIC_TSW_API_BASE_URL ?? "http://127.0.0.1:8000";
 
 export class ApiError extends Error {
   status: number;
   code: string | null;
+  details: Record<string, unknown>;
 
-  constructor(message: string, status: number, code: string | null = null) {
+  constructor(
+    message: string,
+    status: number,
+    code: string | null = null,
+    details: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
+}
+
+export type ChangeSetConflictKind = "review_required" | "base_stale" | "render_unavailable";
+
+export type ChangeSetConflict = {
+  kind: ChangeSetConflictKind;
+  code: string;
+  status: number;
+  message: string;
+  changesetId: string | null;
+  confirmationId: string | null;
+  details: Record<string, unknown>;
+};
+
+function stringDetail(details: Record<string, unknown>, key: string): string | null {
+  const value = details[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/**
+ * 解析 M2-C 三类必须显式引导的 ChangeSet 409：
+ * - changeset_review_required：需要批准绑定 changeset_id 的确认单；
+ * - changeset_base_stale：论文基线已变更，草稿过期，需要基于最新基线重建；
+ * - render_unavailable：当前环境未启用 LibreOffice，降级为 DOCX 块级预览与下载。
+ */
+export function parseChangeSetConflict(error: unknown): ChangeSetConflict | null {
+  if (!(error instanceof ApiError) || error.status !== 409 || !error.code) return null;
+  const details = error.details ?? {};
+  const changesetId = stringDetail(details, "changeset_id");
+  const confirmationId = stringDetail(details, "confirmation_id");
+  if (error.code === "changeset_review_required") {
+    return {
+      kind: "review_required",
+      code: error.code,
+      status: error.status,
+      message: error.message,
+      changesetId,
+      confirmationId,
+      details,
+    };
+  }
+  if (error.code === "changeset_base_stale") {
+    return {
+      kind: "base_stale",
+      code: error.code,
+      status: error.status,
+      message: error.message,
+      changesetId,
+      confirmationId,
+      details,
+    };
+  }
+  if (error.code === "render_unavailable") {
+    return {
+      kind: "render_unavailable",
+      code: error.code,
+      status: error.status,
+      message: error.message,
+      changesetId,
+      confirmationId,
+      details,
+    };
+  }
+  return null;
 }
 
 export function apiBaseUrl(): string {
@@ -139,10 +219,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set("content-type", "application/json");
   }
   const method = (init?.method ?? "GET").toUpperCase();
-  if (
-    !["GET", "HEAD", "OPTIONS"].includes(method) &&
-    !headers.has("idempotency-key")
-  ) {
+  if (!["GET", "HEAD", "OPTIONS"].includes(method) && !headers.has("idempotency-key")) {
     headers.set("idempotency-key", newIdempotencyKey());
   }
   const token = apiToken();
@@ -178,16 +255,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let message = `请求失败（HTTP ${response.status}）`;
     let code: string | null = null;
+    let details: Record<string, unknown> = {};
     try {
       const body = (await response.json()) as {
         error?: {
           code?: string;
           message?: string;
-          details?: { problems?: Array<{ path?: string; message?: string } | string> };
+          details?: Record<string, unknown> & {
+            problems?: Array<{ path?: string; message?: string } | string>;
+          };
         };
         detail?: string | Array<{ loc?: Array<string | number>; msg?: string }>;
       };
       if (body.error?.code) code = body.error.code;
+      if (body.error?.details && typeof body.error.details === "object") {
+        details = body.error.details;
+      }
       if (body.error?.message) {
         message = `${body.error.code ?? "error"}：${body.error.message}`;
         const problems = body.error.details?.problems;
@@ -213,7 +296,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // 非 JSON 错误体：保留 HTTP 状态即可
     }
-    throw new ApiError(message, response.status, code);
+    throw new ApiError(message, response.status, code, details);
   }
   return (await response.json()) as T;
 }
@@ -437,5 +520,43 @@ export const workbench = {
     request<SendMessageResult>(`/api/v1/tasks/${taskId}/messages/${messageId}/resume`, {
       method: "POST",
       body: JSON.stringify({ confirmation_id: confirmationId }),
+    }),
+
+  // -------------------------------------------------------------------------
+  // M2-B/M2-C 统一 ChangeSet 端点
+  // -------------------------------------------------------------------------
+
+  createChangeset: (taskId: string, payload: CreateChangeSetInput) =>
+    request<ChangeSet>(`/api/v1/tasks/${taskId}/changesets`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getChangeset: (changesetId: string) => request<ChangeSet>(`/api/v1/changesets/${changesetId}`),
+
+  patchChangesetItems: (changesetId: string, payload: PatchChangeSetItemsInput) =>
+    request<ChangeSet>(`/api/v1/changesets/${changesetId}/items`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  confirmChangeset: (changesetId: string) =>
+    request<ChangeSetConfirmResult>(`/api/v1/changesets/${changesetId}/confirm`, {
+      method: "POST",
+    }),
+
+  applyChangeset: (changesetId: string) =>
+    request<ChangeSetApplyResult>(`/api/v1/changesets/${changesetId}/apply`, {
+      method: "POST",
+    }),
+
+  verifyChangeset: (changesetId: string) =>
+    request<ChangeSetVerifyResult>(`/api/v1/changesets/${changesetId}/verify`, {
+      method: "POST",
+    }),
+
+  renderChangeset: (changesetId: string) =>
+    request<ChangeSetRenderResult>(`/api/v1/changesets/${changesetId}/render`, {
+      method: "POST",
     }),
 };

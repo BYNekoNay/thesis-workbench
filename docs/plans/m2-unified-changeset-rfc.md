@@ -1,7 +1,7 @@
-# M2-B 统一 ChangeSet 架构 RFC
+# M2 统一 ChangeSet 架构 RFC
 
-- 状态：Accepted (Backend Implemented)
-- 架构师评审结论：2026-12-27 按 §6 三项建议全部通过，按“确认单切换 + Expand/Backfill/Dual-write + 环境分层风控”实施 M2-B 后端；前端三步视图拆解留待 M2-C
+- 状态：Implemented (M2 Completed)
+- 架构师评审结论：2026-12-27 按 §6 三项建议全部通过，按“确认单切换 + Expand/Backfill/Dual-write + 环境分层风控”实施 M2-B 后端；前端三步视图拆解已在 M2-C 落地（`page.tsx` → `WorkspaceProvider + WorkspaceShell`，主修复链路切换 `/changesets`）
 - 范围：`apps/api/app/api/*` 写入路径、`apps/api/app/models/agent.py`、`apps/api/app/services/changesets.py`、`apps/web/app/page.tsx`
 - 非目标：M2-A 内不删除/重写任何现有端点；本 RFC 只定义 M2-B 的收敛目标与迁移路径
 

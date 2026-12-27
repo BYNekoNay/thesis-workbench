@@ -1,0 +1,316 @@
+"use client";
+
+import { LocatorChip } from "@/components/common/LocatorChip";
+import { Pill } from "@/components/common/Pill";
+import { DocumentPreview } from "@/components/preview/DocumentPreview";
+import { TaskSidebar } from "@/components/task/TaskSidebar";
+import type { AuditController } from "@/hooks/useAudit";
+import type { ExportController } from "@/hooks/useExport";
+import type { LocatorHighlightController } from "@/hooks/useLocatorHighlight";
+import type { ProposalsController } from "@/hooks/useProposals";
+import type { RulesController } from "@/hooks/useRules";
+import type { TaskLoaderController } from "@/hooks/useTaskLoader";
+import { openArtifactDownload } from "@/lib/access";
+import {
+  auditCountsOf,
+  latestEditedOf,
+  previewThesisOf,
+  versionArtifactsOf,
+} from "@/lib/workspace/selectors";
+import { useWorkspace } from "@/lib/workspace/workspaceStore";
+
+const CS_STATUS_LABEL: Record<string, string> = {
+  draft: "草稿",
+  pending_review: "待审批",
+  approved: "已批准",
+  rejected: "已拒绝",
+  applied: "已应用",
+  stale: "已过期",
+  superseded: "已被替代",
+};
+
+function csTone(status: string) {
+  if (status === "applied") return "green" as const;
+  if (status === "approved" || status === "pending_review") return "blue" as const;
+  if (status === "stale" || status === "rejected") return "red" as const;
+  return "slate" as const;
+}
+
+export function StepCompareExport({
+  rules,
+  audit: auditCtl,
+  proposals,
+  exportCtl,
+  loader,
+  highlight,
+}: {
+  rules: RulesController;
+  audit: AuditController;
+  proposals: ProposalsController;
+  exportCtl: ExportController;
+  loader: TaskLoaderController;
+  highlight: LocatorHighlightController;
+}) {
+  const { state } = useWorkspace();
+  const task = state.task;
+  if (!task) {
+    return (
+      <section className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+        完成体检与修复后，这里会展示版本对照、本次变更摘要与导出包。
+      </section>
+    );
+  }
+
+  const changeset = state.changeset;
+  const latestDerived = latestEditedOf(task);
+  const active = task.artifacts.find((item) => item.id === task.task.active_artifact_id);
+  const counts = auditCountsOf(state.audit);
+  const pendingExport = [...task.confirmations]
+    .reverse()
+    .find((item) => item.kind === "export_review" && item.status === "pending");
+  const exportBundle = state.exported;
+  const exportArtifact = exportBundle?.artifact;
+  const busy = state.busy !== null || state.changesetBusy;
+  const appliedResult = changeset?.status === "applied" ? changeset.result : null;
+  const appliedChanges = Array.isArray(appliedResult?.changes)
+    ? (appliedResult.changes as Array<Record<string, unknown>>)
+    : [];
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+      <TaskSidebar
+        task={task}
+        onPreviewArtifact={(artifact) => void loader.loadPreview(task.task.id, artifact)}
+        onActivateArtifact={(artifact) => void auditCtl.handleActivateArtifact(artifact)}
+        onOpenRules={rules.openRulePack}
+        onPauseTask={() => void rules.handlePauseTask()}
+        onResumeTask={() => void rules.handleResumeTask()}
+      />
+
+      <div className="space-y-3">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">3. 对比导出</h2>
+            <span className="text-[11px] text-slate-500">
+              版本 {versionArtifactsOf(task).length} 个 · 当前版本{" "}
+              {active ? `${active.name}（${active.kind}）` : "未切换"}
+            </span>
+          </div>
+          <p className="mt-1 text-xs leading-5 text-slate-600">
+            左侧版本列表可预览/切换当前版本；右侧预览展示当前派生稿的块级对照。导出前请先查看导出预览并勾选风险确认，再批准确认单并下载导出包。
+          </p>
+
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+              <h3 className="text-xs font-semibold text-slate-800">本次 ChangeSet 变更摘要</h3>
+              {changeset ? (
+                <div className="mt-2 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Pill tone={csTone(changeset.status)}>
+                      {CS_STATUS_LABEL[changeset.status] ?? changeset.status}
+                    </Pill>
+                    <span className="text-[11px] text-slate-500">{changeset.kind}</span>
+                    <span className="text-[11px] text-slate-500">{changeset.title}</span>
+                  </div>
+                  <p className="text-[11px] leading-5 text-slate-600">
+                    id: <span className="font-mono">{changeset.id}</span> · 共{" "}
+                    {changeset.items.length} 项 · 已应用{" "}
+                    {changeset.items.filter((item) => item.status === "applied").length} 项
+                  </p>
+                  {appliedChanges.length > 0 ? (
+                    <ul className="max-h-36 space-y-1 overflow-auto">
+                      {appliedChanges.slice(0, 20).map((change) => (
+                        <li
+                          key={`${String(change.locator ?? "")}-${String(change.op ?? "")}-${String(change.new ?? "")}`}
+                          className="flex flex-wrap items-center gap-1.5 rounded bg-white px-2 py-1 text-[11px] text-slate-600"
+                        >
+                          <LocatorChip
+                            locator={String(change.locator ?? "")}
+                            onLocate={highlight.scrollToLocator}
+                          />
+                          <span>{String(change.op ?? "")}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      {changeset.status === "draft"
+                        ? "草稿尚未提交确认：请到第二步核对勾选并提交 changeset_review 确认单。"
+                        : changeset.status === "pending_review"
+                          ? "等待批准确认单：批准后状态会自动刷新，可在第二步一键继续应用。"
+                          : changeset.status === "approved"
+                            ? "已批准待应用：点击下方按钮继续应用到派生稿。"
+                            : changeset.status === "stale"
+                              ? "基线已变更，草稿过期：请点击下方按钮基于最新基线重建。"
+                              : "应用后这里会列出本次写入的逐项变更。"}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {changeset.status === "stale" ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void proposals.rebuildStaleChangeset()}
+                        className="rounded border border-rose-300 px-2.5 py-1 text-[11px] text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        基于最新基线重建草稿
+                      </button>
+                    ) : null}
+                    {changeset.status === "approved" ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void proposals.applyChangeset(changeset.id)}
+                        className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        继续应用变更集
+                      </button>
+                    ) : null}
+                    {changeset.status === "applied" ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void proposals.verifyChangeset(changeset.id)}
+                          className="rounded border border-slate-300 px-2.5 py-1 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          复核修复结果
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void proposals.renderChangeset(changeset.id)}
+                          className="rounded border border-slate-300 px-2.5 py-1 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          渲染页面
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] leading-5 text-slate-500">
+                  本次还没有 ChangeSet 记录。可回到第二步勾选体检项生成草稿并应用。
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+              <h3 className="text-xs font-semibold text-slate-800">导出与下载</h3>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void exportCtl.handleOpenExportPreview()}
+                  className="rounded bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  导出预览与风险确认
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void exportCtl.handleRequestExport()}
+                  className="rounded border border-slate-300 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  直接提交导出确认
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] leading-5 text-slate-500">
+                审计计数：P0 {counts.P0} / P1 {counts.P1} / P2 {counts.P2} / P3 {counts.P3}；
+                导出前建议先在第二步复核残余问题。
+              </p>
+              {pendingExport ? (
+                <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
+                  <p>待批准导出确认单（{pendingExport.id}），批准后生成导出包。</p>
+                  <div className="mt-1 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void proposals.resolvePending(pendingExport, "approved")}
+                      className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      批准导出确认
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void proposals.resolvePending(pendingExport, "rejected")}
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {exportArtifact ? (
+                <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-800">
+                  <p>
+                    导出包已就绪：{exportArtifact.name}（{exportArtifact.size_bytes} B）
+                  </p>
+                  {exportArtifact.download_path ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openArtifactDownload(
+                          exportArtifact.id,
+                          exportArtifact.download_path ?? null,
+                        )
+                      }
+                      className="mt-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
+                    >
+                      下载导出包
+                    </button>
+                  ) : null}
+                  {exportBundle && exportBundle.warnings.length > 0 ? (
+                    <p className="mt-1 text-amber-700">
+                      风险提示：{exportBundle.warnings.join("；")}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {latestDerived?.download_path ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openArtifactDownload(latestDerived.id, latestDerived.download_path ?? null)
+                  }
+                  className="mt-2 rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] text-emerald-700 hover:bg-emerald-50"
+                >
+                  下载当前派生稿（DOCX）：{latestDerived.name}
+                </button>
+              ) : null}
+              {state.conflictGuide?.kind === "render_unavailable" ? (
+                <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
+                  当前环境未启用 LibreOffice 渲染（409 render_unavailable），已降级为 DOCX
+                  块级预览与下载，请直接下载 DOCX。
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </section>
+
+        <div className="min-h-[360px] lg:max-h-[calc(100vh-16rem)]">
+          <DocumentPreview
+            preview={state.preview}
+            taskId={task.task.id}
+            thesisArtifact={previewThesisOf(task)}
+            editedArtifact={latestDerived}
+            previewScrollRef={highlight.previewScrollRef}
+            highlightLocator={state.highlightLocator}
+            locatorMiss={state.locatorMiss}
+            edits={state.edits}
+            busyEditId={state.busyEditId}
+            applyingEdits={busy}
+            autoApply={task.task.auto_apply_edits}
+            unsupportedArtifact={state.unsupportedArtifact}
+            auditWarnings={state.auditWarnings}
+            onDecideEdit={(edit, decision) => void proposals.handleDecideEdit(edit, decision)}
+            onApplyEdits={() => void proposals.handleApplyEdits()}
+            onApplyPending={() => void proposals.handleApplyPending()}
+            onToggleAutoApply={(enabled) => void proposals.handleToggleAutoApply(enabled)}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
