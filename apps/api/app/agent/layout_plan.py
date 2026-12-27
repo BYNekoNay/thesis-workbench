@@ -229,9 +229,7 @@ def build_layout_operations(
 
         if path == "headings.numbering":
             expected_style = expected
-            if expected_style in (None, "", "对应标题样式") or not isinstance(
-                expected_style, str
-            ):
+            if expected_style in (None, "", "对应标题样式") or not isinstance(expected_style, str):
                 skip(path, locator, finding, "缺少目标标题样式，无法自动切换段落样式")
                 continue
             ops[("set_paragraph_style", locator)] = {

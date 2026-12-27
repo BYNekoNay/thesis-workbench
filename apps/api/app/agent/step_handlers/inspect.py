@@ -97,7 +97,8 @@ def _inspect_files(
         if not source_sha:
             source_row = ctx.store.session.get(ArtifactRow, artifact_id)
             source_sha = str(source_row.sha256) if source_row is not None else ""
-        # IR 是本轮的稳定交付物：先落 Artifact（带哈希前缀，与 api/artifacts 对齐），再引用它的哈希。
+        # IR 是本轮的稳定交付物：先落 Artifact（带哈希前缀，与 api/artifacts 对齐），
+        # 再引用它的哈希。
         ctx.store.record_artifact(
             task_id=task.id,
             step_id=step.id,

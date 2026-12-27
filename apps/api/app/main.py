@@ -126,7 +126,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             provided = header[7:] if header.lower().startswith("bearer ") else ""
             bearer_ok = bool(expected) and hmac.compare_digest(provided, expected)
             ticket = request.query_params.get("ticket", "")
-            ticket_ok = bool(expected) and authorize_ticket(expected, request.url.path, ticket)
+            # 短期票据只允许用于只读 GET 流/下载/图片，禁止携带 ticket 发起写请求。
+            ticket_ok = (
+                request.method == "GET"
+                and bool(expected)
+                and authorize_ticket(expected, request.url.path, ticket)
+            )
             if not bearer_ok and not ticket_ok:
                 return JSONResponse(
                     status_code=401,

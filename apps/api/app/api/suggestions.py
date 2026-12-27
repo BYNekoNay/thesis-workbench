@@ -275,8 +275,7 @@ def request_rewrite_scope_confirmation(
         kind=ConfirmationKind.rewrite_scope,
         title="确认润色发送范围",
         summary=(
-            f"确认后才会把以上 {len(slices)} 个段落发送到 {destination}；"
-            "拒绝则不会调用模型。"
+            f"确认后才会把以上 {len(slices)} 个段落发送到 {destination}；拒绝则不会调用模型。"
         ),
         items=items,
         payload={

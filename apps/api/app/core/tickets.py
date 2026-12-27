@@ -48,7 +48,7 @@ def _b64decode(text: str) -> bytes:
 
 
 def _signing_key(secret: str) -> bytes:
-    return hashlib.sha256(f"thesis-workbench-ticket:{secret}".encode("utf-8")).digest()
+    return hashlib.sha256(f"thesis-workbench-ticket:{secret}".encode()).digest()
 
 
 def ticket_secret(settings: Any) -> str:
@@ -99,7 +99,9 @@ def issue_ticket(
             "utf-8"
         )
     )
-    signature = _b64encode(hmac.new(_signing_key(secret), body.encode("ascii"), hashlib.sha256).digest())
+    signature = _b64encode(
+        hmac.new(_signing_key(secret), body.encode("ascii"), hashlib.sha256).digest()
+    )
     return f"{body}.{signature}", ttl_seconds
 
 
@@ -117,7 +119,9 @@ def verify_ticket(
     body, _, signature = token.partition(".")
     if not body or not signature or "." in signature:
         return None
-    signed = hmac.new(_signing_key(secret), body.encode("ascii", errors="ignore"), hashlib.sha256).digest()
+    signed = hmac.new(
+        _signing_key(secret), body.encode("ascii", errors="ignore"), hashlib.sha256
+    ).digest()
     expected_sig = _b64encode(signed)
     if not hmac.compare_digest(signature, expected_sig):
         return None
@@ -130,9 +134,15 @@ def verify_ticket(
     if payload.get("scope") != scope:
         return None
     current = int(time.time() if now is None else now)
+    expires_raw = payload.get("exp")
+    issued_raw = payload.get("iat")
+    if not isinstance(expires_raw, (int, float, str)) or not isinstance(
+        issued_raw, (int, float, str)
+    ):
+        return None
     try:
-        expires_at = int(payload.get("exp"))
-        issued_at = int(payload.get("iat"))
+        expires_at = int(expires_raw)
+        issued_at = int(issued_raw)
     except (TypeError, ValueError):
         return None
     if expires_at < current or issued_at > current + 60:

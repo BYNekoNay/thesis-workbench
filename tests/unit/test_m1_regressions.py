@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import docx
 import pymupdf
@@ -174,10 +174,7 @@ def test_remove_page_fields_deletes_complex_page_field_and_keeps_others(tmp_path
     assert any("PAGEREF" in text for text in simple_instructions)
     assert "页脚" in fixed_footer.paragraphs[0].text
     # 复合域被整组摘除，不能留下孤儿 begin/end
-    chars = [
-        node.get(qn("w:fldCharType"))
-        for node in fixed_footer._element.iter(qn("w:fldChar"))
-    ]
+    chars = [node.get(qn("w:fldCharType")) for node in fixed_footer._element.iter(qn("w:fldChar"))]
     assert chars.count("begin") == chars.count("end")
     assert len(instructions) > 0, "NUMPAGES 复合域应完整保留"
 
@@ -337,11 +334,11 @@ def test_audit_reports_references_font_en_missing_indent_and_default_spacing(
 ) -> None:
     path = tmp_path / "refs-audit.docx"
     document = docx.Document()
-    normal = document.styles["Normal"]
+    normal = cast(Any, document.styles["Normal"])
     normal.font.name = "Arial"
     normal.font.size = Pt(12)
     normal.paragraph_format.line_spacing = None
-    heading_style = document.styles["Heading 1"]
+    heading_style = cast(Any, document.styles["Heading 1"])
     heading_style.paragraph_format.line_spacing = None
     document.add_heading("第一章 绪论", level=1)
     document.add_paragraph("表 1-1 示例表")
@@ -412,7 +409,9 @@ def test_pdf_parser_marks_scanned_page_and_keeps_text_blocks(tmp_path: Path) -> 
     ir = parse_pdf(path, filename=path.name, sha256="f" * 64, size_bytes=path.stat().st_size)
     assert any("疑似扫描页" in warning for warning in ir.warnings)
     text_blocks = [
-        node for node in ir.nodes if node.kind.value == "text_block" and "short" in (node.text or "")
+        node
+        for node in ir.nodes
+        if node.kind.value == "text_block" and "short" in (node.text or "")
     ]
     assert text_blocks, "被标记为疑似扫描页时也不能丢掉已提取的文本块"
 
@@ -495,9 +494,9 @@ def test_exports_prefers_latest_pdf_thesis_and_uses_pdf_warning_text() -> None:
         created_at=now + timedelta(hours=1),
     )
 
-    source = _source_artifact([other, new_pdf, old_docx])
+    source = _source_artifact(cast(Any, [other, new_pdf, old_docx]))
     assert source is new_pdf
-    assert _warnings_for(new_pdf, None) == [
+    assert _warnings_for(cast(Any, new_pdf), None) == [
         "没有派生稿，documents/result.pdf 与原稿相同"
     ]
 
@@ -507,15 +506,15 @@ def test_exports_prefers_latest_pdf_thesis_and_uses_pdf_warning_text() -> None:
 
 def test_ticket_signature_scope_and_expiry() -> None:
     secret = "unit-secret"
-    ticket, ttl = issue_ticket(
-        secret, scope="task_events", task_id="task-1", ttl=5, now=1_000
-    )
+    ticket, ttl = issue_ticket(secret, scope="task_events", task_id="task-1", ttl=5, now=1_000)
     assert ttl == 5
     assert verify_ticket(secret, ticket, scope="task_events", task_id="task-1", now=1_002)
     assert not verify_ticket(secret, ticket, scope="task_events", task_id="task-2", now=1_002)
     assert not verify_ticket(secret, ticket, scope="artifact_download", artifact_id="a", now=1_002)
     assert not verify_ticket(secret, ticket, scope="task_events", task_id="task-1", now=1_006)
-    assert not verify_ticket("other-secret", ticket, scope="task_events", task_id="task-1", now=1_002)
+    assert not verify_ticket(
+        "other-secret", ticket, scope="task_events", task_id="task-1", now=1_002
+    )
     tampered = ticket[:-1] + ("A" if ticket[-1] != "A" else "B")
     assert not verify_ticket(secret, tampered, scope="task_events", task_id="task-1", now=1_002)
     assert authorize_ticket(secret, "/api/v1/tasks/task-1/events", ticket, now=1_002)

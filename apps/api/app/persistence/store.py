@@ -40,6 +40,7 @@ from app.models.agent import (
     SuggestionRow,
     TaskRow,
 )
+from app.storage.local import LocalArtifactStore
 from rule_engine.models import PackStatus, RulePack, RuleStatus
 
 
@@ -224,6 +225,42 @@ class TaskStore:
         self.session.add(artifact)
         self.session.flush()
         return artifact, True
+
+    def referenced_storage_paths(self, *, task_id: str | None = None) -> set[str]:
+        """数据库仍引用的磁盘相对路径（文件型 Artifact），用于 GC 防误删。"""
+        statement = select(ArtifactRow.storage_path).where(ArtifactRow.storage_path.is_not(None))
+        if task_id is not None:
+            statement = statement.where(ArtifactRow.task_id == task_id)
+        return {str(path) for path in self.session.execute(statement).scalars() if path}
+
+    def referenced_storage_sha256(self, *, task_id: str | None = None) -> set[str]:
+        """数据库仍引用的文件型 Artifact 摘要，配合路径集合做 sha256 级防误删。"""
+        statement = select(ArtifactRow.sha256).where(ArtifactRow.storage_path.is_not(None))
+        if task_id is not None:
+            statement = statement.where(ArtifactRow.task_id == task_id)
+        return {str(digest) for digest in self.session.execute(statement).scalars() if digest}
+
+    def delete_artifact(self, artifact_id: str) -> str | None:
+        """删除产物记录；若其文件已无任何记录引用，返回待回收的相对路径。"""
+        row = self.session.get(ArtifactRow, artifact_id)
+        if row is None:
+            raise NotFoundError("Artifact", artifact_id)
+        storage_path = row.storage_path
+        self.session.delete(row)
+        self.session.flush()
+        if storage_path and storage_path not in self.referenced_storage_paths():
+            return storage_path
+        return None
+
+    def delete_artifact_file(self, artifact_id: str, storage: LocalArtifactStore) -> int:
+        """删除产物记录并同步回收磁盘文件（若仍被其他记录引用则保留文件）。"""
+        orphan_path = self.delete_artifact(artifact_id)
+        if orphan_path is None:
+            return 0
+        try:
+            return storage.delete(orphan_path)
+        except FileNotFoundError:
+            return 0
 
     # -------------------------------------------------------------- 确认节点
 

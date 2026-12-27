@@ -99,10 +99,7 @@ def create_artifact_images_ticket(
     return TicketOut(
         ticket=ticket,
         expires_in=ttl,
-        url=(
-            f"/api/v1/tasks/{task_id}/artifacts/{row.id}/images/{{image_id}}"
-            f"?ticket={ticket}"
-        ),
+        url=(f"/api/v1/tasks/{task_id}/artifacts/{row.id}/images/{{image_id}}?ticket={ticket}"),
     )
 
 

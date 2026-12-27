@@ -163,7 +163,9 @@ def request_edit_batch_confirmation(task_id: str, session: SessionDep) -> Confir
         {
             "id": row.id,
             "label": row.locator,
-            "detail": f"{row.operation}：{(row.original or '')[:60]} → {(row.suggested or '')[:60]}",
+            "detail": (
+                f"{row.operation}：{(row.original or '')[:60]} → {(row.suggested or '')[:60]}"
+            ),
             "status": row.status,
             "risk": "medium",
         }

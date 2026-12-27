@@ -82,7 +82,9 @@ def test_ir_hash_prefix_end_to_end_and_legacy_fallback_guard(
     template = _upload(
         agent_client, task_id, build_template_docx(tmp_path / "template.docx"), "template"
     )
-    thesis = _upload(agent_client, task_id, build_complex_thesis(tmp_path / "thesis.docx"), "thesis")
+    thesis = _upload(
+        agent_client, task_id, build_complex_thesis(tmp_path / "thesis.docx"), "thesis"
+    )
 
     _approve(agent_client, task_id, expected_kind="task_plan")
     _approve(agent_client, task_id, expected_kind="inspection_review")
@@ -151,14 +153,13 @@ def test_load_active_ir_rejects_cross_task_artifact_id(
     )
     app = cast(FastAPI, agent_client.app)
 
-    with app.state.session_factory() as session:  # type: ignore[attr-defined]
-        with pytest.raises(NotFoundError):
-            load_active_ir(
-                session,
-                task_a,
-                app.state.artifact_store,
-                artifact_id=template_b["id"],
-            )
+    with app.state.session_factory() as session, pytest.raises(NotFoundError):  # type: ignore[attr-defined]
+        load_active_ir(
+            session,
+            task_a,
+            app.state.artifact_store,
+            artifact_id=template_b["id"],
+        )
 
 
 # ------------------------------------------------------------------ 3. edit_batch 闭环
@@ -188,9 +189,7 @@ def test_edit_batch_confirmation_unblocks_auto_apply_in_prod(settings_factory) -
         confirmation = created.json()
         assert confirmation["kind"] == "edit_batch"
         assert confirmation["status"] == "pending"
-        again = client.post(
-            f"/api/v1/tasks/{task_id}/edits/request-confirmation", headers=headers
-        )
+        again = client.post(f"/api/v1/tasks/{task_id}/edits/request-confirmation", headers=headers)
         assert again.status_code == 200
         assert again.json()["id"] == confirmation["id"]
 
@@ -222,7 +221,11 @@ def test_short_lived_tickets_authorize_sse_download_and_images_without_bearer(
     with client:
         task_id = _create_task(client, headers=headers)
         source = _upload(
-            client, task_id, build_complex_thesis(tmp_path / "thesis.docx"), "thesis", headers=headers
+            client,
+            task_id,
+            build_complex_thesis(tmp_path / "thesis.docx"),
+            "thesis",
+            headers=headers,
         )
 
         # 未鉴权一律 401
@@ -232,21 +235,20 @@ def test_short_lived_tickets_authorize_sse_download_and_images_without_bearer(
         # 长效 API Token 不能直接拼在 URL 里
         leaked = client.get(f"/api/v1/artifacts/{source['id']}/download?token=secret-token")
         assert leaked.status_code == 401
-        leaked_ticket = client.get(
-            f"/api/v1/tasks/{task_id}/events?api_token=secret-token"
-        )
+        leaked_ticket = client.get(f"/api/v1/tasks/{task_id}/events?api_token=secret-token")
         assert leaked_ticket.status_code == 401
 
         # 事件流票据
-        events_ticket = client.post(
-            f"/api/v1/tasks/{task_id}/events-ticket", headers=headers
-        )
+        events_ticket = client.post(f"/api/v1/tasks/{task_id}/events-ticket", headers=headers)
         assert events_ticket.status_code == 200, events_ticket.text
         events_body = events_ticket.json()
         assert events_body["ticket"] and events_body["expires_in"] > 0
         assert events_body["url"].endswith(f"?ticket={events_body['ticket']}")
         with client.stream("GET", events_body["url"]) as stream_response:
             assert stream_response.status_code == 200
+        # 纵深防御：短期票据只放行 GET，POST 即使路径匹配也不能凭 ticket 通过鉴权。
+        post_with_ticket = client.post(events_body["url"])
+        assert post_with_ticket.status_code == 401, post_with_ticket.text
 
         # 下载票据：带票据可下载，跨资源复用被拒绝
         download_ticket = client.post(
@@ -298,9 +300,7 @@ def test_suggestion_confirmation_endpoints_unblock_scope_and_apply_in_prod(
         )
         _approve(client, task_id, headers=headers, expected_kind="task_plan")
 
-        blocked = client.post(
-            f"/api/v1/tasks/{task_id}/suggestions", json={}, headers=headers
-        )
+        blocked = client.post(f"/api/v1/tasks/{task_id}/suggestions", json={}, headers=headers)
         assert blocked.status_code == 409, blocked.text
         assert blocked.json()["error"]["code"] == "rewrite_scope_required"
 
@@ -329,9 +329,7 @@ def test_suggestion_confirmation_endpoints_unblock_scope_and_apply_in_prod(
         )
         assert scope_approved.status_code == 200, scope_approved.text
 
-        apply_blocked = client.post(
-            f"/api/v1/tasks/{task_id}/suggestions/apply", headers=headers
-        )
+        apply_blocked = client.post(f"/api/v1/tasks/{task_id}/suggestions/apply", headers=headers)
         assert apply_blocked.status_code == 409, apply_blocked.text
         assert apply_blocked.json()["error"]["code"] == "suggestion_review_required"
 
@@ -350,9 +348,7 @@ def test_suggestion_confirmation_endpoints_unblock_scope_and_apply_in_prod(
         )
         assert apply_approved.status_code == 200, apply_approved.text
 
-        apply_passed = client.post(
-            f"/api/v1/tasks/{task_id}/suggestions/apply", headers=headers
-        )
+        apply_passed = client.post(f"/api/v1/tasks/{task_id}/suggestions/apply", headers=headers)
         # 已通过授权门禁：此处因没有已接受的建议返回 409 no_accepted_suggestions，而不是授权 409。
         assert apply_passed.status_code == 409
         assert apply_passed.json()["error"]["code"] != "suggestion_review_required"
@@ -404,9 +400,7 @@ def test_upload_rejects_docx_zip_bomb_by_entry_and_size_limits(
     docx_path = build_complex_thesis(tmp_path / "thesis.docx")
 
     monkeypatch.setattr(local_storage, "MAX_DOCX_ENTRIES", 2)
-    too_many_entries = _upload_expect_error(
-        agent_client, task_id, docx_path, "thesis"
-    )
+    too_many_entries = _upload_expect_error(agent_client, task_id, docx_path, "thesis")
     assert too_many_entries.status_code == 422
     assert too_many_entries.json()["error"]["code"] == "docx_zip_limit_exceeded"
 
