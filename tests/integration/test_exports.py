@@ -265,3 +265,109 @@ def test_export_packaging_includes_pdf_and_page_images(
         manifest = json.loads(archive.read("manifest.json"))
         for entry in manifest["contents"]:
             assert entry["sha256"] == hashlib.sha256(archive.read(entry["name"])).hexdigest()
+
+
+def _apply_patch_plan(client: TestClient, task_id: str) -> dict[str, Any]:
+    plan = client.post(f"/api/v1/tasks/{task_id}/patch-plans", json={})
+    assert plan.status_code == 201, plan.text
+    plan_id = plan.json()["id"]
+    grant_approval(client, task_id, "patch_plan", payload={"plan_id": plan_id})
+    applied = client.post(f"/api/v1/patch-plans/{plan_id}/apply")
+    assert applied.status_code == 200, applied.text
+    return applied.json()["artifact"]
+
+
+def test_export_includes_redline_diff_docx(agent_client: TestClient, tmp_path: Path) -> None:
+    from docx import Document
+    from lxml.etree import fromstring
+
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+    derived = _apply_patch_plan(agent_client, task_id)
+    created = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports", json={"acknowledged_risks": True}
+    )
+    assert created.status_code == 201, created.text
+    data = _download(agent_client, created.json()["artifact"]["id"])
+
+    assert "documents/redline-diff.docx" in _zip_names(data)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        changes = json.loads(archive.read("changes.json"))
+        markdown = archive.read("changes.md").decode()
+        redline_bytes = archive.read("documents/redline-diff.docx")
+        result_bytes = archive.read("documents/result.docx")
+
+    assert derived["sha256"] == hashlib.sha256(result_bytes).hexdigest()
+    assert manifest["redline_diff"]["included"] is True
+    assert manifest["redline_diff"]["path"] == "documents/redline-diff.docx"
+    assert manifest["redline_diff"]["text_changes"] + manifest["redline_diff"]["format_changes"] > 0
+    assert changes["redline_diff"]["included"] is True
+    assert changes["redline_diff"]["path"] == "documents/redline-diff.docx"
+    assert "## Word 修订对比稿" in markdown
+    assert "documents/redline-diff.docx" in markdown
+    entry = next(
+        item for item in manifest["contents"] if item["name"] == "documents/redline-diff.docx"
+    )
+    assert entry["sha256"] == hashlib.sha256(redline_bytes).hexdigest()
+
+    # 输出必须是合法 OOXML：python-docx / lxml 可重开，并带修订标记或修订摘要
+    redline_path = tmp_path / "exported-redline.docx"
+    redline_path.write_bytes(redline_bytes)
+    document = Document(str(redline_path))
+    assert document.paragraphs
+    with zipfile.ZipFile(redline_path) as package:
+        xml = package.read("word/document.xml")
+    root = fromstring(xml)
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    assert root.findall(".//w:ins", ns)
+
+
+def test_export_records_redline_not_applicable_without_derived(
+    agent_client: TestClient, tmp_path: Path
+) -> None:
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+    created = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports", json={"acknowledged_risks": True}
+    )
+    assert created.status_code == 201, created.text
+    data = _download(agent_client, created.json()["artifact"]["id"])
+
+    assert "documents/redline-diff.docx" not in _zip_names(data)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        changes = json.loads(archive.read("changes.json"))
+        markdown = archive.read("changes.md").decode()
+    assert manifest["redline_diff"] == {"included": False, "reason": "no_derived"}
+    assert changes["redline_diff"]["included"] is False
+    assert changes["redline_diff"]["reason"] == "no_derived"
+    assert "未生成修订对比稿（no_derived）" in markdown
+
+
+def test_redline_generation_failure_degrades_without_blocking_export(
+    agent_client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+    _apply_patch_plan(agent_client, task_id)
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("redline boom")
+
+    monkeypatch.setattr("app.api.exports.build_redline_bytes", explode)
+    created = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports", json={"acknowledged_risks": True}
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert any("Word 修订对比稿生成失败" in warning for warning in body["warnings"])
+
+    data = _download(agent_client, body["artifact"]["id"])
+    names = _zip_names(data)
+    assert "documents/redline-diff.docx" not in names
+    assert {"documents/source.docx", "documents/result.docx", "manifest.json"} <= names
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        changes = json.loads(archive.read("changes.json"))
+    assert manifest["redline_diff"]["included"] is False
+    assert manifest["redline_diff"]["reason"] == "generation_failed"
+    assert manifest["redline_diff"]["error"] == "redline boom"
+    assert changes["redline_diff"]["reason"] == "generation_failed"

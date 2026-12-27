@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app import __version__
-from app.capabilities import CheckResult, CheckStatus, probe_all
+from app.capabilities import CheckResult, CheckStatus, capabilities_from_checks, probe_all
 
 OverallStatus = Literal["ok", "degraded", "unavailable"]
 
@@ -29,12 +29,17 @@ class CheckOut(BaseModel):
     latency_ms: float | None = None
 
 
+class HealthCapabilitiesOut(BaseModel):
+    render_pdf: bool = False
+
+
 class HealthOut(BaseModel):
     status: OverallStatus
     version: str
     app_env: str
     checked_at: datetime
     checks: dict[str, CheckOut] = Field(default_factory=dict)
+    capabilities: HealthCapabilitiesOut = Field(default_factory=HealthCapabilitiesOut)
 
 
 class LivenessOut(BaseModel):
@@ -54,12 +59,14 @@ def _overall(checks: dict[str, CheckOut]) -> OverallStatus:
 
 def build_report(results: list[CheckResult], app_env: str) -> HealthOut:
     checks = {result.name: CheckOut(**result.as_dict()) for result in results}
+    capabilities = capabilities_from_checks(results)
     return HealthOut(
         status=_overall(checks),
         version=__version__,
         app_env=app_env,
         checked_at=datetime.now(UTC),
         checks=checks,
+        capabilities=HealthCapabilitiesOut(**capabilities),
     )
 
 

@@ -1,0 +1,279 @@
+{
+  "description": "工科通用论文规范：三线表、图表按章编号、公式右对齐、罗马前置与阿拉伯正文页码",
+  "category": "discipline",
+  "school": "工科通用论文规范",
+  "source_file": "工科类本科毕业论文通用格式要求（整理）",
+  "note": "面向计算机、机械、材料、电子等工科专业，强调图表公式规范、编号体系与页眉页脚。",
+  "rules": [
+    {
+      "path": "page.size",
+      "value": "A4",
+      "quote": "论文采用 A4 幅面"
+    },
+    {
+      "path": "page.margins.top_mm",
+      "value": 25.0,
+      "quote": "页边距设置为上、下 2.5cm，左 3.0cm，右 2.5cm"
+    },
+    {
+      "path": "page.margins.bottom_mm",
+      "value": 25.0,
+      "quote": "页边距设置为上、下 2.5cm，左 3.0cm，右 2.5cm"
+    },
+    {
+      "path": "page.margins.left_mm",
+      "value": 30.0,
+      "quote": "页边距设置为上、下 2.5cm，左 3.0cm，右 2.5cm"
+    },
+    {
+      "path": "page.margins.right_mm",
+      "value": 25.0,
+      "quote": "页边距设置为上、下 2.5cm，左 3.0cm，右 2.5cm"
+    },
+    {
+      "path": "page.header.text",
+      "value": "XX大学本科毕业论文",
+      "quote": "页眉统一为“XX大学本科毕业论文”，居中排版"
+    },
+    {
+      "path": "page.header.distance_mm",
+      "value": 15.0,
+      "quote": "页眉距边界 15mm，页脚距边界 17.5mm"
+    },
+    {
+      "path": "page.footer.distance_mm",
+      "value": 17.5,
+      "quote": "页眉距边界 15mm，页脚距边界 17.5mm"
+    },
+    {
+      "path": "styles.body.font_cn",
+      "value": "宋体",
+      "quote": "正文使用小四号宋体"
+    },
+    {
+      "path": "styles.body.font_en",
+      "value": "Times New Roman",
+      "quote": "正文西文与数字使用 Times New Roman"
+    },
+    {
+      "path": "styles.body.size_pt",
+      "value": 12.0,
+      "quote": "正文使用小四号宋体"
+    },
+    {
+      "path": "styles.body.line_spacing_pt",
+      "value": 20.0,
+      "quote": "正文行距固定值 20 磅"
+    },
+    {
+      "path": "styles.body.first_line_indent_pt",
+      "value": 24.0,
+      "quote": "正文首行缩进 2 字符"
+    },
+    {
+      "path": "styles.body.alignment",
+      "value": "justify",
+      "quote": "正文两端对齐"
+    },
+    {
+      "path": "styles.heading_1.font_cn",
+      "value": "黑体",
+      "quote": "一级标题使用三号黑体"
+    },
+    {
+      "path": "styles.heading_1.size_pt",
+      "value": 16.0,
+      "quote": "一级标题使用三号黑体"
+    },
+    {
+      "path": "styles.heading_1.alignment",
+      "value": "center",
+      "quote": "一级标题居中"
+    },
+    {
+      "path": "styles.heading_1.bold",
+      "value": false,
+      "quote": "一级标题使用三号黑体，不加粗"
+    },
+    {
+      "path": "styles.heading_2.font_cn",
+      "value": "黑体",
+      "quote": "二级标题使用四号黑体"
+    },
+    {
+      "path": "styles.heading_2.size_pt",
+      "value": 14.0,
+      "quote": "二级标题使用四号黑体"
+    },
+    {
+      "path": "styles.heading_2.alignment",
+      "value": "left",
+      "quote": "二级标题左对齐"
+    },
+    {
+      "path": "styles.heading_3.font_cn",
+      "value": "黑体",
+      "quote": "三级标题使用小四号黑体"
+    },
+    {
+      "path": "styles.heading_3.size_pt",
+      "value": 12.0,
+      "quote": "三级标题使用小四号黑体"
+    },
+    {
+      "path": "headings.max_level",
+      "value": 3,
+      "quote": "标题层次最多到三级"
+    },
+    {
+      "path": "headings.numbering",
+      "value": "arabic-multilevel",
+      "quote": "章节标题按 1、1.1、1.1.1 分级编号"
+    },
+    {
+      "path": "page.footer.page_number",
+      "value": {"cover": false, "front_matter": true, "body": true},
+      "quote": "封面不编页码；摘要和目录采用罗马数字页码；正文采用阿拉伯数字页码"
+    },
+    {
+      "path": "page.footer.number_format",
+      "value": {"front_matter": "upperroman", "body": "decimal"},
+      "quote": "前置部分使用大写罗马数字，正文使用阿拉伯数字"
+    },
+    {
+      "path": "page.sections.body_page_number_start",
+      "value": 1,
+      "quote": "正文页码从第 1 页开始重新计数"
+    },
+    {
+      "path": "page.sections.start_new_page",
+      "value": true,
+      "quote": "正文另起一页开始"
+    },
+    {
+      "path": "tables.style.three_line",
+      "value": true,
+      "quote": "表格一律采用三线表，不设竖线"
+    },
+    {
+      "path": "tables.alignment",
+      "value": "center",
+      "quote": "表格在页面中居中放置"
+    },
+    {
+      "path": "tables.caption.prefix",
+      "value": "表",
+      "quote": "表题采用“表 章号-序号”按章编号，如“表 2-1”"
+    },
+    {
+      "path": "tables.caption.position",
+      "value": "above",
+      "quote": "表题位于表格上方居中"
+    },
+    {
+      "path": "tables.caption.alignment",
+      "value": "center",
+      "quote": "表题居中排列"
+    },
+    {
+      "path": "tables.caption.font_cn",
+      "value": "黑体",
+      "quote": "表题使用五号黑体"
+    },
+    {
+      "path": "tables.caption.size_pt",
+      "value": 10.5,
+      "quote": "表题使用五号黑体"
+    },
+    {
+      "path": "tables.cell.font_cn",
+      "value": "宋体",
+      "quote": "表格内容使用五号宋体"
+    },
+    {
+      "path": "tables.cell.font_en",
+      "value": "Times New Roman",
+      "quote": "表格内西文使用 Times New Roman"
+    },
+    {
+      "path": "tables.cell.size_pt",
+      "value": 10.5,
+      "quote": "表格内容使用五号宋体"
+    },
+    {
+      "path": "tables.cell.alignment",
+      "value": "center",
+      "quote": "表格内文字居中"
+    },
+    {
+      "path": "tables.header_repeat",
+      "value": true,
+      "quote": "跨页表格需重复表头"
+    },
+    {
+      "path": "figures.alignment",
+      "value": "center",
+      "quote": "插图居中放置"
+    },
+    {
+      "path": "figures.caption.prefix",
+      "value": "图",
+      "quote": "图题按章编号，如“图 2-1”"
+    },
+    {
+      "path": "figures.caption.position",
+      "value": "below",
+      "quote": "图题位于图下方居中"
+    },
+    {
+      "path": "figures.caption.alignment",
+      "value": "center",
+      "quote": "图题居中排列"
+    },
+    {
+      "path": "figures.caption.font_cn",
+      "value": "黑体",
+      "quote": "图题使用五号黑体"
+    },
+    {
+      "path": "figures.caption.size_pt",
+      "value": 10.5,
+      "quote": "图题使用五号黑体"
+    },
+    {
+      "path": "figures.fit_content_width",
+      "value": true,
+      "quote": "插图宽度不得超过版心宽度"
+    },
+    {
+      "path": "equations.caption.prefix",
+      "value": "式",
+      "quote": "公式按章编号，编号右对齐，如“式（2-1）”"
+    },
+    {
+      "path": "references.entry.font_cn",
+      "value": "宋体",
+      "quote": "参考文献使用五号宋体"
+    },
+    {
+      "path": "references.entry.font_en",
+      "value": "Times New Roman",
+      "quote": "参考文献西文使用 Times New Roman"
+    },
+    {
+      "path": "references.entry.size_pt",
+      "value": 10.5,
+      "quote": "参考文献使用五号宋体"
+    },
+    {
+      "path": "references.entry.line_spacing_pt",
+      "value": 18.0,
+      "quote": "参考文献行距固定值 18 磅"
+    },
+    {
+      "path": "references.entry.hanging_indent_pt",
+      "value": 21.0,
+      "quote": "参考文献条目悬挂缩进 0.74cm"
+    }
+  ]
+}

@@ -1,0 +1,234 @@
+{
+  "description": "国标 GB/T 7713.1 通用本科毕业论文规范（学位论文编写规则整理）",
+  "category": "national",
+  "school": "GB/T 7713.1 通用本科毕业论文",
+  "source_file": "GB/T 7713.1 学位论文编写规则（本科通用整理）",
+  "note": "面向没有校级模板的本科院校提供可直接启用的通用兜底规则；所有路径均通过 rule_engine.coverage 校验。",
+  "rules": [
+    {
+      "path": "page.size",
+      "value": "A4",
+      "quote": "学位论文采用 A4 纸张（210mm×297mm）打印"
+    },
+    {
+      "path": "page.margins.top_mm",
+      "value": 25.0,
+      "quote": "页边距一般为上、下各 25mm，左、右各 25mm"
+    },
+    {
+      "path": "page.margins.bottom_mm",
+      "value": 25.0,
+      "quote": "页边距一般为上、下各 25mm，左、右各 25mm"
+    },
+    {
+      "path": "page.margins.left_mm",
+      "value": 25.0,
+      "quote": "页边距一般为上、下各 25mm，左、右各 25mm"
+    },
+    {
+      "path": "page.margins.right_mm",
+      "value": 25.0,
+      "quote": "页边距一般为上、下各 25mm，左、右各 25mm"
+    },
+    {
+      "path": "styles.body.font_cn",
+      "value": "宋体",
+      "quote": "正文采用小四号宋体"
+    },
+    {
+      "path": "styles.body.font_en",
+      "value": "Times New Roman",
+      "quote": "正文西文与数字采用 Times New Roman"
+    },
+    {
+      "path": "styles.body.size_pt",
+      "value": 12.0,
+      "quote": "正文采用小四号宋体"
+    },
+    {
+      "path": "styles.body.line_spacing",
+      "value": 1.5,
+      "quote": "正文行距为 1.5 倍行距"
+    },
+    {
+      "path": "styles.body.first_line_indent_pt",
+      "value": 24.0,
+      "quote": "正文段落首行缩进 2 字符"
+    },
+    {
+      "path": "styles.body.alignment",
+      "value": "justify",
+      "quote": "正文采用两端对齐"
+    },
+    {
+      "path": "styles.heading_1.font_cn",
+      "value": "黑体",
+      "quote": "一级标题采用三号黑体"
+    },
+    {
+      "path": "styles.heading_1.size_pt",
+      "value": 16.0,
+      "quote": "一级标题采用三号黑体"
+    },
+    {
+      "path": "styles.heading_1.alignment",
+      "value": "center",
+      "quote": "一级标题居中排列"
+    },
+    {
+      "path": "styles.heading_1.bold",
+      "value": false,
+      "quote": "一级标题采用三号黑体，不加粗"
+    },
+    {
+      "path": "styles.heading_2.font_cn",
+      "value": "黑体",
+      "quote": "二级标题采用小三号黑体"
+    },
+    {
+      "path": "styles.heading_2.size_pt",
+      "value": 15.0,
+      "quote": "二级标题采用小三号黑体"
+    },
+    {
+      "path": "styles.heading_2.alignment",
+      "value": "left",
+      "quote": "二级标题左对齐"
+    },
+    {
+      "path": "styles.heading_3.font_cn",
+      "value": "黑体",
+      "quote": "三级标题采用四号黑体"
+    },
+    {
+      "path": "styles.heading_3.size_pt",
+      "value": 14.0,
+      "quote": "三级标题采用四号黑体"
+    },
+    {
+      "path": "styles.heading_3.alignment",
+      "value": "left",
+      "quote": "三级标题左对齐"
+    },
+    {
+      "path": "headings.max_level",
+      "value": 3,
+      "quote": "论文标题层次一般不超过三级（章、节、条）"
+    },
+    {
+      "path": "headings.numbering",
+      "value": "arabic-multilevel",
+      "quote": "章节标题采用阿拉伯数字分级编号，如 1、1.1、1.1.1"
+    },
+    {
+      "path": "headings.non_empty",
+      "value": true,
+      "quote": "各级标题应简明明确，不得出现空白标题"
+    },
+    {
+      "path": "abstract.zh.font_cn",
+      "value": "宋体",
+      "quote": "中文摘要采用小四号宋体"
+    },
+    {
+      "path": "abstract.zh.size_pt",
+      "value": 12.0,
+      "quote": "中文摘要采用小四号宋体"
+    },
+    {
+      "path": "abstract.zh.line_spacing_pt",
+      "value": 20.0,
+      "quote": "中文摘要行距为固定值 20 磅"
+    },
+    {
+      "path": "keywords.zh.count_min",
+      "value": 3,
+      "quote": "中文关键词一般为 3-5 个"
+    },
+    {
+      "path": "keywords.zh.count_max",
+      "value": 5,
+      "quote": "中文关键词一般为 3-5 个"
+    },
+    {
+      "path": "keywords.zh.separator",
+      "value": "；",
+      "quote": "中文关键词之间用分号分隔"
+    },
+    {
+      "path": "abstract.en.font_en",
+      "value": "Times New Roman",
+      "quote": "英文摘要采用 Times New Roman 小四号字体"
+    },
+    {
+      "path": "abstract.en.size_pt",
+      "value": 12.0,
+      "quote": "英文摘要采用 Times New Roman 小四号字体"
+    },
+    {
+      "path": "keywords.en.count_min",
+      "value": 3,
+      "quote": "英文关键词一般为 3-5 个"
+    },
+    {
+      "path": "keywords.en.count_max",
+      "value": 5,
+      "quote": "英文关键词一般为 3-5 个"
+    },
+    {
+      "path": "keywords.en.separator",
+      "value": "; ",
+      "quote": "英文关键词之间用分号分隔"
+    },
+    {
+      "path": "structure.required_front_matter",
+      "value": ["摘要", "ABSTRACT", "目录"],
+      "quote": "论文前置部分应包括中英文摘要和目录"
+    },
+    {
+      "path": "page.footer.page_number",
+      "value": {"cover": false, "front_matter": true, "body": true},
+      "quote": "封面不编页码，摘要与目录编页码，正文每页编页码"
+    },
+    {
+      "path": "page.footer.number_format",
+      "value": {"front_matter": "upperroman", "body": "decimal"},
+      "quote": "前置部分用大写罗马数字，正文用阿拉伯数字连续编号"
+    },
+    {
+      "path": "page.sections.body_page_number_start",
+      "value": 1,
+      "quote": "正文页码从第 1 页开始重新编排"
+    },
+    {
+      "path": "tables.caption.position",
+      "value": "above",
+      "quote": "表格题注置于表格上方"
+    },
+    {
+      "path": "tables.style.three_line",
+      "value": true,
+      "quote": "表格推荐采用三线表"
+    },
+    {
+      "path": "figures.caption.position",
+      "value": "below",
+      "quote": "图题置于图下方"
+    },
+    {
+      "path": "references.entry.font_cn",
+      "value": "宋体",
+      "quote": "参考文献条目采用五号宋体"
+    },
+    {
+      "path": "references.entry.size_pt",
+      "value": 10.5,
+      "quote": "参考文献条目采用五号宋体"
+    },
+    {
+      "path": "references.entry.line_spacing_pt",
+      "value": 18.0,
+      "quote": "参考文献条目行距为固定值 18 磅"
+    }
+  ]
+}

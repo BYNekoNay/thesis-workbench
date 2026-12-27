@@ -13,6 +13,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -215,12 +216,49 @@ def check_model(settings: Settings) -> CheckResult:
     )
 
 
+_LIBREOFFICE_CACHE: dict[tuple[str | None, str], tuple[float, CheckResult]] = {}
+_LIBREOFFICE_CACHE_TTL_S = 30.0
+
+
+def reset_libreoffice_cache() -> None:
+    _LIBREOFFICE_CACHE.clear()
+
+
+def probe_libreoffice(path: Path | None, *, timeout_s: float = 1.0) -> CheckResult:
+    """带短超时与 30 秒缓存的 LibreOffice 探测，避免拖慢 /health。"""
+    binary = find_soffice(path)
+    if binary is None:
+        # 未安装是瞬时结论，不缓存，便于安装后立即生效。
+        return CheckResult(
+            name="libreoffice",
+            status="unavailable",
+            detail="未找到 soffice：渲染复核不可用，0.4 会明确暂停而不是伪造结果",
+        )
+    key = (str(path) if path is not None else None, str(binary))
+    now = time.monotonic()
+    cached = _LIBREOFFICE_CACHE.get(key)
+    if cached is not None and now - cached[0] < _LIBREOFFICE_CACHE_TTL_S:
+        return cached[1]
+    result = check_libreoffice(path, timeout_s=timeout_s)
+    _LIBREOFFICE_CACHE[key] = (now, result)
+    return result
+
+
+def capabilities_from_checks(results: Sequence[CheckResult]) -> dict[str, bool]:
+    """由探测结果推导产品能力标记（前端用于提前降级提示，不猜测）。"""
+    libreoffice = next((item for item in results if item.name == "libreoffice"), None)
+    return {"render_pdf": bool(libreoffice is not None and libreoffice.status == "ok")}
+
+
 def probe_all(engine: Engine, settings: Settings) -> list[CheckResult]:
     return [
         CheckResult(name="api", status="ok", detail="API 进程存活", required=True, latency_ms=0.0),
         check_database(engine),
         check_redis(settings.redis_url, timeout_s=settings.short_timeout_s),
-        check_libreoffice(settings.libreoffice_path),
+        probe_libreoffice(
+            settings.libreoffice_path,
+            timeout_s=max(0.2, min(settings.short_timeout_s, 1.0)),
+        ),
         check_model(settings),
     ]
 
@@ -229,10 +267,13 @@ __all__ = [
     "CheckPayload",
     "CheckResult",
     "CheckStatus",
+    "capabilities_from_checks",
     "check_database",
     "check_libreoffice",
     "check_model",
     "check_redis",
     "find_soffice",
     "probe_all",
+    "probe_libreoffice",
+    "reset_libreoffice_cache",
 ]

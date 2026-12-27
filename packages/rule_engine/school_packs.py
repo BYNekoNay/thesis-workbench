@@ -38,7 +38,7 @@ def school_pack_names(data_dir: Path | None = None) -> list[str]:
     return sorted(path.stem for path in root.glob("*.json") if _NAME_RE.fullmatch(path.stem))
 
 
-def load_school_pack(name: str, *, data_dir: Path | None = None) -> RulePack:
+def _load_payload(name: str, data_dir: Path | None = None) -> dict[str, Any]:
     root = (data_dir or DATA_DIR).resolve()
     if not _NAME_RE.fullmatch(name):
         raise SchoolPackError(f"学校规则包名称不合法：{name!r}")
@@ -50,7 +50,13 @@ def load_school_pack(name: str, *, data_dir: Path | None = None) -> RulePack:
         payload: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise SchoolPackError(f"学校规则包 {name!r} 读取失败：{exc}") from exc
+    if not isinstance(payload, dict):
+        raise SchoolPackError(f"学校规则包 {name!r} 顶层必须是 JSON 对象")
+    return payload
 
+
+def load_school_pack(name: str, *, data_dir: Path | None = None) -> RulePack:
+    payload = _load_payload(name, data_dir)
     source_file = str(payload.get("source_file") or "").strip() or None
     entries = payload.get("rules")
     if not isinstance(entries, list) or not entries:
@@ -94,4 +100,49 @@ def load_school_pack(name: str, *, data_dir: Path | None = None) -> RulePack:
     )
 
 
-__all__ = ["DATA_DIR", "SchoolPackError", "load_school_pack", "school_pack_names"]
+_CATEGORY_ORDER = {"national": 0, "discipline": 1, "school": 2}
+
+
+def school_pack_metadata(name: str, *, data_dir: Path | None = None) -> dict[str, Any]:
+    """返回单个内置规则包的元数据（不包含规则正文，供列表/选择器展示）。"""
+    payload = _load_payload(name, data_dir)
+    pack = load_school_pack(name, data_dir=data_dir)
+    category = str(payload.get("category") or "school")
+    description = (
+        str(payload.get("description") or "").strip()
+        or f"{pack.school} 毕业论文格式规范（{len(pack.rules)} 条）"
+    )
+    return {
+        "id": name,
+        "name": pack.school,
+        "description": description,
+        "category": category,
+        "rule_count": len(pack.rules),
+        "document_type": pack.document_type,
+    }
+
+
+def school_pack_catalog(*, data_dir: Path | None = None) -> list[dict[str, Any]]:
+    """列出所有内置规则包及元数据。
+
+    字段固定为 ``id / name / description / category / rule_count``，
+    并按国标 → 学科通用 → 校级规范的顺序排列，便于前端直接渲染选择器。
+    """
+    items = [school_pack_metadata(name, data_dir=data_dir) for name in school_pack_names(data_dir)]
+    return sorted(
+        items,
+        key=lambda item: (
+            _CATEGORY_ORDER.get(str(item["category"]), 9),
+            str(item["id"]),
+        ),
+    )
+
+
+__all__ = [
+    "DATA_DIR",
+    "SchoolPackError",
+    "load_school_pack",
+    "school_pack_catalog",
+    "school_pack_metadata",
+    "school_pack_names",
+]

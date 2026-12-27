@@ -9,12 +9,17 @@ export type HealthCheck = {
   latency_ms: number | null;
 };
 
+export type HealthCapabilities = {
+  render_pdf: boolean;
+};
+
 export type HealthReport = {
   status: "ok" | "degraded" | "unavailable";
   version: string;
   app_env: string;
   checked_at: string;
   checks: Record<string, HealthCheck>;
+  capabilities?: HealthCapabilities;
 };
 
 export type Step = {
@@ -413,6 +418,45 @@ export type RulePackExport = {
   checksum: string;
   exported_at: string;
   pack: RulePack;
+};
+
+export type RulePackCatalogItem = {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  rule_count: number;
+  document_type: string;
+};
+
+export type RulePackCatalog = {
+  packs: RulePackCatalogItem[];
+};
+
+export type ExtractRulesFromSpecInput = {
+  spec_text?: string;
+  spec_artifact_id?: string;
+  filename?: string;
+  school?: string;
+  use_llm?: boolean;
+};
+
+export type SpecEvidence = {
+  path: string;
+  value: unknown;
+  evidence: string;
+  confidence: number;
+  line: number | null;
+  page: number | null;
+};
+
+export type ExtractRulesFromSpecResult = {
+  pack: RulePack;
+  extracted_count: number;
+  evidence: SpecEvidence[];
+  unresolved_clauses: string[];
+  warnings: string[];
+  used_llm: boolean;
 };
 
 // ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@ from app.core.errors import ApiError
 from app.domain.confirmation import ConfirmationKind
 from app.domain.errors import ConflictError, NotFoundError
 from app.domain.events import Actor, EventType, PendingEvent
+from app.persistence.artifacts import find_artifact
 from app.persistence.store import TaskStore, utcnow
 from rule_engine.models import (
     PackStatus,
@@ -29,7 +30,18 @@ from rule_engine.models import (
     SourceKind,
     diff_packs,
 )
-from rule_engine.school_packs import SchoolPackError, load_school_pack
+from rule_engine.school_packs import (
+    SchoolPackError,
+    load_school_pack,
+    school_pack_catalog,
+)
+from rule_engine.spec_extractor import (
+    SpecExtractionError,
+    extract_rules_from_file,
+    extract_rules_from_text,
+    load_spec_document,
+    merge_llm_enhancement,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["rules"])
 
@@ -233,6 +245,160 @@ def update_rules(task_id: str, payload: UpdateRulesIn, session: SessionDep) -> R
 
 class SchoolPackIn(BaseModel):
     preset: str = Field(default="panzhihua_thesis", min_length=1, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class RulePackCatalogItemOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    category: str
+    rule_count: int
+    document_type: str = "thesis"
+
+
+class RulePackCatalogOut(BaseModel):
+    packs: list[RulePackCatalogItemOut]
+
+
+class ExtractRulesFromSpecIn(BaseModel):
+    spec_text: str | None = Field(default=None, max_length=200_000)
+    spec_artifact_id: str | None = Field(default=None, min_length=1)
+    filename: str | None = Field(default=None, max_length=255)
+    school: str | None = Field(default=None, max_length=80)
+    use_llm: bool = False
+
+
+class SpecEvidenceOut(BaseModel):
+    path: str
+    value: Any
+    evidence: str
+    confidence: float
+    line: int | None = None
+    page: int | None = None
+
+
+class ExtractRulesFromSpecOut(BaseModel):
+    pack: RulePackOut
+    extracted_count: int
+    evidence: list[SpecEvidenceOut]
+    unresolved_clauses: list[str]
+    warnings: list[str]
+    used_llm: bool
+
+
+@router.get(
+    "/rules/packs",
+    response_model=RulePackCatalogOut,
+    summary="内置规则包列表（国标/学科通用/校级元数据）",
+)
+def list_builtin_rule_packs() -> RulePackCatalogOut:
+    try:
+        items = school_pack_catalog()
+    except SchoolPackError as exc:
+        raise ApiError("rule_pack_catalog_error", str(exc), status_code=500) from exc
+    return RulePackCatalogOut(packs=[RulePackCatalogItemOut(**item) for item in items])
+
+
+@router.post(
+    "/tasks/{task_id}/rules/from-spec",
+    response_model=ExtractRulesFromSpecOut,
+    status_code=201,
+    summary="从学校格式规范文档抽取草稿规则包（确定性解析 + 可选 LLM 增强）",
+)
+def extract_rules_from_spec(
+    task_id: str, payload: ExtractRulesFromSpecIn, request: Request, session: SessionDep
+) -> ExtractRulesFromSpecOut:
+    store = TaskStore(session)
+    task = store.require_task(task_id)
+    spec_text = (payload.spec_text or "").strip() or None
+    artifact_id = (payload.spec_artifact_id or "").strip() or None
+    if bool(spec_text) == bool(artifact_id):
+        raise ApiError(
+            "invalid_spec_input",
+            "请且仅请提供 spec_text（粘贴规范文本）或 spec_artifact_id（已上传规范文档）之一",
+            status_code=422,
+        )
+
+    pack_id = f"spec-{task_id[-12:]}"
+    existing = store.rule_pack_versions(pack_id)
+    next_version = existing[-1].version + 1 if existing else 1
+    parent_version = existing[-1].version if existing else None
+    filename = (payload.filename or "").strip() or None
+
+    try:
+        if spec_text is not None:
+            result = extract_rules_from_text(
+                spec_text,
+                filename=filename or "粘贴的规范文本",
+                school=payload.school,
+                pack_id=pack_id,
+                version=next_version,
+                parent_version=parent_version,
+            )
+            source_text = spec_text
+        else:
+            assert artifact_id is not None
+            row = find_artifact(session, task_id, artifact_id)
+            if row.storage_path is None:
+                raise ApiError(
+                    "invalid_spec_artifact",
+                    "该产物不是可读取的规范文档文件",
+                    status_code=422,
+                )
+            storage = request.app.state.artifact_store
+            path = storage.resolve(row.storage_path)
+            spec_filename = filename or row.filename or row.name
+            result = extract_rules_from_file(
+                path,
+                filename=spec_filename,
+                school=payload.school,
+                pack_id=pack_id,
+                version=next_version,
+                parent_version=parent_version,
+            )
+            _, source_text = load_spec_document(path, filename=spec_filename)
+    except SpecExtractionError as exc:
+        raise ApiError(exc.code, exc.message, status_code=422) from exc
+
+    if payload.use_llm:
+        result = merge_llm_enhancement(
+            result,
+            source_text,
+            request.app.state.model_gateway,
+            task_id=task_id,
+        )
+
+    if not result.pack.rules:
+        raise ApiError(
+            "no_rules_extracted",
+            "未能从规范文档中抽取到可自动建规则的格式条款，请检查文档内容或改用手工规则包",
+            status_code=422,
+            details={
+                "unresolved_clauses": list(result.unresolved_clauses)[:20],
+                "warnings": list(result.warnings),
+            },
+        )
+
+    pack = result.pack
+    store.save_rule_pack(
+        task_id=task_id,
+        pack=pack,
+        status=PackStatus.draft.value,
+        version=next_version,
+        parent_version=parent_version,
+    )
+    task.rule_pack_id = pack.pack_id
+    task.rule_pack_version = next_version
+    store.touch(task)
+    session.commit()
+    return ExtractRulesFromSpecOut(
+        pack=_pack_out(pack),
+        extracted_count=len(pack.rules),
+        evidence=[SpecEvidenceOut(**item.to_dict()) for item in result.evidence],
+        unresolved_clauses=list(result.unresolved_clauses),
+        warnings=list(result.warnings),
+        used_llm=result.used_llm,
+    )
 
 
 @router.post(

@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
-import type { Artifact, EditProposal, PreviewDocument } from "@/lib/types";
 import { openArtifactDownload } from "@/lib/access";
+import type { Artifact, EditProposal, PreviewDocument } from "@/lib/types";
 import { fileUrl } from "@/lib/workbench";
 import { PreviewBlockView } from "./PreviewBlockView";
 
@@ -70,7 +70,10 @@ export function DocumentPreview({
               href={fileUrl(unsupportedArtifact.download_path)}
               onClick={(event) => {
                 event.preventDefault();
-                void openArtifactDownload(unsupportedArtifact.id, unsupportedArtifact.download_path);
+                void openArtifactDownload(
+                  unsupportedArtifact.id,
+                  unsupportedArtifact.download_path,
+                );
               }}
               className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
             >

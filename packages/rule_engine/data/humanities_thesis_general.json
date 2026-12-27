@@ -1,0 +1,249 @@
+{
+  "description": "人文社科通用论文规范：中文标题层级、参考文献悬挂缩进与西文字体等",
+  "category": "discipline",
+  "school": "人文社科通用论文规范",
+  "source_file": "人文社科类本科毕业论文通用格式要求（整理）",
+  "note": "面向文学、法学、管理学、教育学等专业，强调中文标题层级、摘要关键词、引文与参考文献规范。",
+  "rules": [
+    {
+      "path": "page.size",
+      "value": "A4",
+      "quote": "论文采用 A4 纸单面打印"
+    },
+    {
+      "path": "page.margins.top_mm",
+      "value": 25.0,
+      "quote": "页边距上、下、左、右均为 2.5cm"
+    },
+    {
+      "path": "page.margins.bottom_mm",
+      "value": 25.0,
+      "quote": "页边距上、下、左、右均为 2.5cm"
+    },
+    {
+      "path": "page.margins.left_mm",
+      "value": 25.0,
+      "quote": "页边距上、下、左、右均为 2.5cm"
+    },
+    {
+      "path": "page.margins.right_mm",
+      "value": 25.0,
+      "quote": "页边距上、下、左、右均为 2.5cm"
+    },
+    {
+      "path": "styles.body.font_cn",
+      "value": "宋体",
+      "quote": "正文使用小四号宋体"
+    },
+    {
+      "path": "styles.body.font_en",
+      "value": "Times New Roman",
+      "quote": "正文西文与数字使用 Times New Roman"
+    },
+    {
+      "path": "styles.body.size_pt",
+      "value": 12.0,
+      "quote": "正文使用小四号宋体"
+    },
+    {
+      "path": "styles.body.line_spacing",
+      "value": 1.5,
+      "quote": "正文行距为 1.5 倍行距"
+    },
+    {
+      "path": "styles.body.first_line_indent_pt",
+      "value": 24.0,
+      "quote": "正文每段首行缩进 2 字符"
+    },
+    {
+      "path": "styles.body.alignment",
+      "value": "justify",
+      "quote": "正文两端对齐"
+    },
+    {
+      "path": "styles.heading_1.font_cn",
+      "value": "黑体",
+      "quote": "一级标题：三号黑体，居中"
+    },
+    {
+      "path": "styles.heading_1.font_en",
+      "value": "Times New Roman",
+      "quote": "标题中西文统一使用 Times New Roman"
+    },
+    {
+      "path": "styles.heading_1.size_pt",
+      "value": 16.0,
+      "quote": "一级标题：三号黑体，居中"
+    },
+    {
+      "path": "styles.heading_1.alignment",
+      "value": "center",
+      "quote": "一级标题：三号黑体，居中"
+    },
+    {
+      "path": "styles.heading_1.bold",
+      "value": false,
+      "quote": "一级标题为三号黑体，不加粗"
+    },
+    {
+      "path": "styles.heading_2.font_cn",
+      "value": "黑体",
+      "quote": "二级标题：四号黑体，左对齐"
+    },
+    {
+      "path": "styles.heading_2.size_pt",
+      "value": 14.0,
+      "quote": "二级标题：四号黑体，左对齐"
+    },
+    {
+      "path": "styles.heading_2.alignment",
+      "value": "left",
+      "quote": "二级标题：四号黑体，左对齐"
+    },
+    {
+      "path": "styles.heading_3.font_cn",
+      "value": "楷体",
+      "quote": "三级标题：小四号楷体，左对齐"
+    },
+    {
+      "path": "styles.heading_3.size_pt",
+      "value": 12.0,
+      "quote": "三级标题：小四号楷体，左对齐"
+    },
+    {
+      "path": "styles.heading_3.alignment",
+      "value": "left",
+      "quote": "三级标题：小四号楷体，左对齐"
+    },
+    {
+      "path": "styles.heading_3.bold",
+      "value": true,
+      "quote": "三级标题小四号楷体加粗"
+    },
+    {
+      "path": "headings.max_level",
+      "value": 3,
+      "quote": "论文标题一般设三级：一、（一）、1."
+    },
+    {
+      "path": "headings.numbering",
+      "value": "chinese-multilevel",
+      "quote": "标题采用“一、（一）、1.”中文层级序号"
+    },
+    {
+      "path": "abstract.zh.font_cn",
+      "value": "宋体",
+      "quote": "中文摘要采用小四号宋体，300 字左右"
+    },
+    {
+      "path": "abstract.zh.size_pt",
+      "value": 12.0,
+      "quote": "中文摘要采用小四号宋体，300 字左右"
+    },
+    {
+      "path": "keywords.zh.count_min",
+      "value": 3,
+      "quote": "中文关键词 3-5 个，以分号分隔"
+    },
+    {
+      "path": "keywords.zh.count_max",
+      "value": 5,
+      "quote": "中文关键词 3-5 个，以分号分隔"
+    },
+    {
+      "path": "keywords.zh.separator",
+      "value": "；",
+      "quote": "中文关键词 3-5 个，以分号分隔"
+    },
+    {
+      "path": "abstract.en.font_en",
+      "value": "Times New Roman",
+      "quote": "英文摘要使用小四号 Times New Roman"
+    },
+    {
+      "path": "abstract.en.size_pt",
+      "value": 12.0,
+      "quote": "英文摘要使用小四号 Times New Roman"
+    },
+    {
+      "path": "keywords.en.separator",
+      "value": "; ",
+      "quote": "英文关键词以分号分隔"
+    },
+    {
+      "path": "structure.required_front_matter",
+      "value": ["摘要", "ABSTRACT", "目录"],
+      "quote": "前置部分包括中文摘要、英文摘要和目录"
+    },
+    {
+      "path": "page.footer.page_number",
+      "value": {"cover": false, "front_matter": true, "body": true},
+      "quote": "封面不编页码，摘要、目录、正文均编排页码"
+    },
+    {
+      "path": "page.footer.number_format",
+      "value": {"front_matter": "upperroman", "body": "decimal"},
+      "quote": "摘要目录用罗马数字，正文用阿拉伯数字"
+    },
+    {
+      "path": "page.sections.body_page_number_start",
+      "value": 1,
+      "quote": "正文页码自第 1 页起"
+    },
+    {
+      "path": "tables.style.three_line",
+      "value": true,
+      "quote": "表格采用三线表"
+    },
+    {
+      "path": "tables.caption.position",
+      "value": "above",
+      "quote": "表题放在表格上方"
+    },
+    {
+      "path": "figures.caption.position",
+      "value": "below",
+      "quote": "图题放在图下方"
+    },
+    {
+      "path": "references.entry.font_cn",
+      "value": "宋体",
+      "quote": "参考文献条目使用五号宋体"
+    },
+    {
+      "path": "references.entry.font_en",
+      "value": "Times New Roman",
+      "quote": "参考文献中的西文与数字使用 Times New Roman"
+    },
+    {
+      "path": "references.entry.size_pt",
+      "value": 10.5,
+      "quote": "参考文献条目使用五号宋体"
+    },
+    {
+      "path": "references.entry.line_spacing_pt",
+      "value": 18.0,
+      "quote": "参考文献行距固定值 18 磅"
+    },
+    {
+      "path": "references.entry.hanging_indent_pt",
+      "value": 21.0,
+      "quote": "参考文献条目采用悬挂缩进 0.74cm"
+    },
+    {
+      "path": "references.entry.first_line_indent_pt",
+      "value": 0.0,
+      "quote": "参考文献取消首行缩进，改为悬挂缩进"
+    },
+    {
+      "path": "references.entry.sequence",
+      "value": "numeric",
+      "quote": "参考文献按正文引用顺序以 [1][2] 顺序编码"
+    },
+    {
+      "path": "references.entry.end_punctuation",
+      "value": ".",
+      "quote": "参考文献条目末尾统一使用英文句点"
+    }
+  ]
+}

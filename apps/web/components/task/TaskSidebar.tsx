@@ -1,5 +1,5 @@
-import type { Artifact, TaskDetail } from "@/lib/types";
 import { openArtifactDownload } from "@/lib/access";
+import type { Artifact, TaskDetail } from "@/lib/types";
 import { fileUrl } from "@/lib/workbench";
 import { Pill, STEP_STATUS, TASK_STATUS, taskTone } from "../common/Pill";
 

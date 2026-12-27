@@ -2072,6 +2072,111 @@
         "title": "ExportRequestOut",
         "type": "object"
       },
+      "ExtractRulesFromSpecIn": {
+        "properties": {
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "school": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "School"
+          },
+          "spec_artifact_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Artifact Id"
+          },
+          "spec_text": {
+            "anyOf": [
+              {
+                "maxLength": 200000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Text"
+          },
+          "use_llm": {
+            "default": false,
+            "title": "Use Llm",
+            "type": "boolean"
+          }
+        },
+        "title": "ExtractRulesFromSpecIn",
+        "type": "object"
+      },
+      "ExtractRulesFromSpecOut": {
+        "properties": {
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/SpecEvidenceOut"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "extracted_count": {
+            "title": "Extracted Count",
+            "type": "integer"
+          },
+          "pack": {
+            "$ref": "#/components/schemas/RulePackOut"
+          },
+          "unresolved_clauses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unresolved Clauses",
+            "type": "array"
+          },
+          "used_llm": {
+            "title": "Used Llm",
+            "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pack",
+          "extracted_count",
+          "evidence",
+          "unresolved_clauses",
+          "warnings",
+          "used_llm"
+        ],
+        "title": "ExtractRulesFromSpecOut",
+        "type": "object"
+      },
       "FixIn": {
         "properties": {
           "apply": {
@@ -2224,11 +2329,25 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HealthCapabilitiesOut": {
+        "properties": {
+          "render_pdf": {
+            "default": false,
+            "title": "Render Pdf",
+            "type": "boolean"
+          }
+        },
+        "title": "HealthCapabilitiesOut",
+        "type": "object"
+      },
       "HealthOut": {
         "properties": {
           "app_env": {
             "title": "App Env",
             "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/HealthCapabilitiesOut"
           },
           "checked_at": {
             "format": "date-time",
@@ -3149,6 +3268,60 @@
         "title": "RuleOverrideIn",
         "type": "object"
       },
+      "RulePackCatalogItemOut": {
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "document_type": {
+            "default": "thesis",
+            "title": "Document Type",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "rule_count": {
+            "title": "Rule Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "category",
+          "rule_count"
+        ],
+        "title": "RulePackCatalogItemOut",
+        "type": "object"
+      },
+      "RulePackCatalogOut": {
+        "properties": {
+          "packs": {
+            "items": {
+              "$ref": "#/components/schemas/RulePackCatalogItemOut"
+            },
+            "title": "Packs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "packs"
+        ],
+        "title": "RulePackCatalogOut",
+        "type": "object"
+      },
       "RulePackExportOut": {
         "properties": {
           "checksum": {
@@ -3550,6 +3723,55 @@
           "paragraphs"
         ],
         "title": "SendingScopeOut",
+        "type": "object"
+      },
+      "SpecEvidenceOut": {
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "evidence": {
+            "title": "Evidence",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "path",
+          "value",
+          "evidence",
+          "confidence"
+        ],
+        "title": "SpecEvidenceOut",
         "type": "object"
       },
       "StepOut": {
@@ -5239,6 +5461,27 @@
           }
         },
         "summary": "规则包版本列表",
+        "tags": [
+          "rules"
+        ]
+      }
+    },
+    "/api/v1/rules/packs": {
+      "get": {
+        "operationId": "list_builtin_rule_packs_api_v1_rules_packs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RulePackCatalogOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "内置规则包列表（国标/学科通用/校级元数据）",
         "tags": [
           "rules"
         ]
@@ -7553,6 +7796,58 @@
           }
         },
         "summary": "确认当前规则包",
+        "tags": [
+          "rules"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/rules/from-spec": {
+      "post": {
+        "operationId": "extract_rules_from_spec_api_v1_tasks__task_id__rules_from_spec_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractRulesFromSpecIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractRulesFromSpecOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "从学校格式规范文档抽取草稿规则包（确定性解析 + 可选 LLM 增强）",
         "tags": [
           "rules"
         ]

@@ -71,6 +71,7 @@ export function StepCompareExport({
   const exportBundle = state.exported;
   const exportArtifact = exportBundle?.artifact;
   const busy = state.busy !== null || state.changesetBusy;
+  const renderPdfAvailable = state.health?.capabilities?.render_pdf;
   const appliedResult = changeset?.status === "applied" ? changeset.result : null;
   const appliedChanges = Array.isArray(appliedResult?.changes)
     ? (appliedResult.changes as Array<Record<string, unknown>>)
@@ -99,6 +100,14 @@ export function StepCompareExport({
           <p className="mt-1 text-xs leading-5 text-slate-600">
             左侧版本列表可预览/切换当前版本；右侧预览展示当前派生稿的块级对照。导出前请先查看导出预览并勾选风险确认，再批准确认单并下载导出包。
           </p>
+          {renderPdfAvailable === false ? (
+            <p
+              data-testid="render-capability-notice"
+              className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-800"
+            >
+              当前环境未安装 LibreOffice，已自动启用 DOCX 预览与 Word 修订对比稿交付。
+            </p>
+          ) : null}
 
           <div className="mt-3 grid gap-3 md:grid-cols-2">
             <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
@@ -178,7 +187,12 @@ export function StepCompareExport({
                         </button>
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || renderPdfAvailable === false}
+                          title={
+                            renderPdfAvailable === false
+                              ? "当前环境未安装 LibreOffice，已自动启用 DOCX 预览与 Word 修订对比稿交付"
+                              : undefined
+                          }
                           onClick={() => void proposals.renderChangeset(changeset.id)}
                           className="rounded border border-slate-300 px-2.5 py-1 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                         >

@@ -360,6 +360,92 @@ describe("Frontend Workbench & Utilities", () => {
     }
   });
 
+  it("covers /rules/packs and from-spec extraction endpoints", async () => {
+    const calls: Array<{
+      url: string;
+      method: string;
+      body: string | null;
+      idempotencyKey: string | null;
+    }> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      calls.push({
+        url: String(url),
+        method: String(init?.method ?? "GET").toUpperCase(),
+        body: init?.body === undefined ? null : String(init.body),
+        idempotencyKey: new Headers(init?.headers).get("idempotency-key"),
+      });
+      if (String(url).endsWith("/rules/packs")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            packs: [
+              {
+                id: "gb_t_7713_1_undergrad",
+                name: "GB/T 7713.1 通用本科毕业论文",
+                description: "国标本科规范",
+                category: "national",
+                rule_count: 45,
+                document_type: "thesis",
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          pack: { pack_id: "spec-task-1", version: 1, status: "draft" },
+          extracted_count: 12,
+          evidence: [],
+          unresolved_clauses: [],
+          warnings: [],
+          used_llm: false,
+        }),
+      } as unknown as Response;
+    });
+
+    try {
+      const catalog = await workbench.rulePacks();
+      expect(catalog.packs[0]?.id).toBe("gb_t_7713_1_undergrad");
+      expect(catalog.packs[0]?.rule_count).toBe(45);
+
+      const fromText = await workbench.extractRulesFromSpec("task-1", {
+        spec_text: "正文：小四号宋体",
+        use_llm: false,
+      });
+      expect(fromText.extracted_count).toBe(12);
+
+      await workbench.extractRulesFromSpec("task-1", {
+        spec_artifact_id: "art-spec-1",
+        use_llm: true,
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    expect(calls).toHaveLength(3);
+    expect(calls[0]?.url).toContain("/api/v1/rules/packs");
+    expect(calls[0]?.method).toBe("GET");
+    expect(calls[0]?.body).toBeNull();
+    expect(calls[0]?.idempotencyKey).toBeNull();
+
+    expect(calls[1]?.url).toContain("/api/v1/tasks/task-1/rules/from-spec");
+    expect(calls[1]?.method).toBe("POST");
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({
+      spec_text: "正文：小四号宋体",
+      use_llm: false,
+    });
+    expect(calls[1]?.idempotencyKey).toBeTruthy();
+
+    expect(calls[2]?.url).toContain("/api/v1/tasks/task-1/rules/from-spec");
+    expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
+      spec_artifact_id: "art-spec-1",
+      use_llm: true,
+    });
+  });
+
   it("parses 409 changeset_base_stale and render_unavailable conflicts", async () => {
     const stale = new ApiError("基线已变更", 409, "changeset_base_stale", {
       changeset_id: "cs_stale",

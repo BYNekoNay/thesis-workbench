@@ -28,9 +28,22 @@
       "additionalProperties": {
         "$ref": "#/$defs/check"
       }
+    },
+    "capabilities": {
+      "$ref": "#/$defs/capabilities"
     }
   },
   "$defs": {
+    "capabilities": {
+      "type": "object",
+      "required": ["render_pdf"],
+      "additionalProperties": false,
+      "properties": {
+        "render_pdf": {
+          "type": "boolean"
+        }
+      }
+    },
     "check": {
       "type": "object",
       "required": ["status", "detail", "required", "latency_ms"],

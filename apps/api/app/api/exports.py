@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import tempfile
 import zipfile
 from datetime import UTC, datetime
@@ -34,8 +35,10 @@ from app.models.agent import ArtifactRow, ConfirmationRow, TaskRow
 from app.persistence.artifacts import latest_thesis_artifact
 from app.persistence.store import TaskStore, new_id, utcnow
 from app.storage.local import LocalArtifactStore
+from docx_engine.redline import build_redline_bytes
 from render_engine import RenderUnavailable, render_docx
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["exports"])
 
 EXPORT_BUNDLE_SCHEMA = "export-bundle/v1"
@@ -183,10 +186,13 @@ def _preview(store: TaskStore, task: TaskRow, audit: AuditExportOut) -> ExportPr
     )
 
 
-def _build_change_log(audit: dict[str, Any]) -> dict[str, Any]:
+def _build_change_log(
+    audit: dict[str, Any], redline_info: dict[str, Any] | None = None
+) -> dict[str, Any]:
     rule_pack = audit.get("rule_pack")
     task_data = audit.get("task") or {}
     return {
+        "redline_diff": redline_info or {"included": False, "reason": "not_applicable"},
         "schema_version": CHANGE_LOG_SCHEMA,
         "task_id": audit["task"]["id"],
         "generated_at": audit["generated_at"],
@@ -304,6 +310,17 @@ def _change_log_markdown(change_log: dict[str, Any]) -> str:
                 f"- {issue.get('fingerprint')}：{issue.get('status')}"
                 f"（{issue.get('severity') or '-'}，{issue.get('locator') or '-'}）"
             )
+    lines.extend(["", "## Word 修订对比稿", ""])
+    redline = change_log.get("redline_diff") or {}
+    if redline.get("included"):
+        lines.append(
+            f"- 已生成 {redline.get('path', 'documents/redline-diff.docx')}："
+            f"{redline.get('text_changes', 0)} 处文本修订、"
+            f"{redline.get('format_changes', 0)} 处版式说明"
+        )
+    else:
+        reason = redline.get("reason") or "not_applicable"
+        lines.append(f"- 未生成修订对比稿（{reason}）。")
     lines.extend(["", "## 用户确认记录", ""])
     if not change_log.get("confirmations"):
         lines.append("- 没有用户确认记录。")
@@ -313,6 +330,95 @@ def _change_log_markdown(change_log: dict[str, Any]) -> str:
                 f"- {confirmation['id']}：{confirmation['kind']} → {confirmation['status']}"
             )
     return "\n".join(lines) + "\n"
+
+
+def _redline_items_from_audit(audit: dict[str, Any]) -> list[dict[str, Any]]:
+    """把已应用的版式/润色/修改提案变更汇总给修订对比稿的摘要页。"""
+    items: list[dict[str, Any]] = []
+    for plan in audit.get("patch_plans") or []:
+        changes = (plan.get("result") or {}).get("changes") or []
+        for change in changes:
+            items.append(
+                {
+                    "locator": change.get("locator"),
+                    "operation": change.get("op") or "layout",
+                    "reason": f"{change.get('old')} → {change.get('new')}",
+                }
+            )
+    for application in audit.get("rewrite_applications") or []:
+        for change in application.get("changes") or []:
+            items.append(
+                {
+                    "locator": change.get("locator"),
+                    "operation": "rewrite",
+                    "reason": f"{change.get('old')} → {change.get('new')}",
+                }
+            )
+    for edit in audit.get("edits") or []:
+        if edit.get("status") not in {"accepted", "applied"}:
+            continue
+        items.append(
+            {
+                "locator": edit.get("locator"),
+                "operation": edit.get("operation") or "edit",
+                "reason": edit.get("reason") or "",
+            }
+        )
+    return items
+
+
+def _build_redline_artifact(
+    *,
+    source_bytes: bytes,
+    result_bytes: bytes,
+    source_row: ArtifactRow | None,
+    result_row: ArtifactRow | None,
+    audit: dict[str, Any],
+) -> tuple[bytes | None, dict[str, Any], list[str]]:
+    """生成 Word 修订对比稿；任何失败都降级为跳过，不阻断主导出。"""
+    if source_row is None:
+        return None, {"included": False, "reason": "no_source"}, []
+    if result_row is None:
+        return None, {"included": False, "reason": "no_derived"}, []
+    source_ext = _document_extension(source_row)
+    result_ext = _document_extension(result_row)
+    if source_ext != ".docx" or result_ext != ".docx":
+        return (
+            None,
+            {
+                "included": False,
+                "reason": "not_applicable",
+                "source_type": source_ext,
+                "result_type": result_ext,
+            },
+            [],
+        )
+    if source_bytes == result_bytes:
+        return (
+            None,
+            {"included": False, "reason": "no_differences", "path": "documents/redline-diff.docx"},
+            [],
+        )
+    try:
+        redline_bytes, result = build_redline_bytes(
+            source_bytes,
+            result_bytes,
+            changeset_items=_redline_items_from_audit(audit),
+            timestamp=audit.get("generated_at"),
+        )
+    except Exception as exc:  # 容错降级：修订对比稿失败不能阻断主导出
+        logger.warning("redline-diff.docx generation failed: %s", exc)
+        return (
+            None,
+            {"included": False, "reason": "generation_failed", "error": str(exc)[:200]},
+            [f"Word 修订对比稿生成失败，已跳过（不影响主导出）：{exc}"],
+        )
+    info = result.to_metadata()
+    info["path"] = "documents/redline-diff.docx"
+    if not result.changed:
+        info["reason"] = "no_differences"
+        return None, info, []
+    return redline_bytes, info, []
 
 
 def _zip_bytes(entries: dict[str, bytes]) -> bytes:
@@ -367,7 +473,32 @@ def _build_bundle(
         raise ConflictError("没有可渲染的文档", code="no_document_for_pdf")
 
     audit_payload = audit.model_dump(mode="json")
-    change_log = _build_change_log(audit_payload)
+    source_bytes: bytes | None = None
+    result_bytes: bytes | None = None
+    result_row: ArtifactRow | None = None
+    if source is not None:
+        source_bytes = _read_artifact_bytes(storage, source)
+        result_row = derived or source
+        result_bytes = (
+            source_bytes if result_row is source else _read_artifact_bytes(storage, result_row)
+        )
+
+    if source is not None and source_bytes is not None:
+        redline_bytes, redline_info, redline_warnings = _build_redline_artifact(
+            source_bytes=source_bytes,
+            result_bytes=result_bytes or b"",
+            source_row=source,
+            result_row=derived,
+            audit=audit_payload,
+        )
+    else:
+        redline_bytes, redline_info, redline_warnings = (
+            None,
+            {"included": False, "reason": "no_source"},
+            [],
+        )
+
+    change_log = _build_change_log(audit_payload, redline_info)
     entries: dict[str, bytes] = {
         "audit.json": json.dumps(
             audit_payload, ensure_ascii=False, sort_keys=True, indent=2
@@ -378,16 +509,14 @@ def _build_bundle(
         "changes.md": _change_log_markdown(change_log).encode(),
     }
 
-    if source is not None:
-        source_bytes = _read_artifact_bytes(storage, source)
-        result_row = derived or source
-        result_bytes = (
-            source_bytes if result_row is source else _read_artifact_bytes(storage, result_row)
-        )
+    if source is not None and source_bytes is not None and result_bytes is not None:
+        assert result_row is not None
         source_ext = _document_extension(source)
         result_ext = _document_extension(result_row)
         entries[f"documents/source{source_ext}"] = source_bytes
         entries[f"documents/result{result_ext}"] = result_bytes
+        if redline_bytes is not None:
+            entries["documents/redline-diff.docx"] = redline_bytes
 
         if include_pdf:
             if result_ext == ".pdf":
@@ -405,7 +534,7 @@ def _build_bundle(
                     for image in rendered.page_images:
                         entries[f"documents/pages/{image.name}"] = image.read_bytes()
 
-    warnings = _warnings_for(source, derived)
+    warnings = _warnings_for(source, derived) + redline_warnings
     manifest = {
         "schema_version": EXPORT_BUNDLE_SCHEMA,
         "task_id": task.id,
@@ -421,6 +550,7 @@ def _build_bundle(
             if audit.rule_pack
             else None
         ),
+        "redline_diff": redline_info,
         "acknowledged_risks": acknowledged_risks,
         "warnings": warnings,
         "contents": [

@@ -1,10 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Rule, RuleCompare, RulePack, RuleVersion } from "@/lib/types";
+import type {
+  ExtractRulesFromSpecResult,
+  Rule,
+  RuleCompare,
+  RulePack,
+  RulePackCatalogItem,
+  RuleVersion,
+} from "@/lib/types";
 import { ApiError, workbench } from "@/lib/workbench";
 import { Pill } from "../common/Pill";
+import { SpecExtractPanel } from "./SpecExtractPanel";
 
 const STATUS_OPTIONS = ["draft", "confirmed", "needs_review", "disabled"] as const;
-const SCHOOL_PRESETS = [{ id: "panzhihua_thesis", label: "攀枝花学院本科毕业论文" }] as const;
+const CATEGORY_LABEL: Record<string, string> = {
+  national: "国家标准",
+  discipline: "学科通用",
+  school: "校级规范",
+};
 
 const STATUS_TONE: Record<string, "green" | "amber" | "blue" | "slate"> = {
   confirmed: "green",
@@ -41,7 +53,8 @@ export function RulePackPanel({
   const [compare, setCompare] = useState<RuleCompare | null>(null);
   const [versionPick, setVersionPick] = useState({ from: 1, to: 1 });
   const [filter, setFilter] = useState("");
-  const [preset, setPreset] = useState<string>(SCHOOL_PRESETS[0].id);
+  const [catalog, setCatalog] = useState<RulePackCatalogItem[]>([]);
+  const [preset, setPreset] = useState<string>("");
   const [drafts, setDrafts] = useState<Record<string, { value: string; status: string }>>({});
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +100,35 @@ export function RulePackPanel({
     setCompare(null);
     if (open) void reload();
   }, [open, reload]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await workbench.rulePacks();
+        if (cancelled) return;
+        setCatalog(response.packs);
+        setPreset((current) => {
+          if (current && response.packs.some((item) => item.id === current)) return current;
+          return response.packs[0]?.id ?? "";
+        });
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  async function handleSpecExtracted(result: ExtractRulesFromSpecResult) {
+    await reload();
+    onChanged();
+    setNotice(
+      `已从学校规范文档抽取 ${result.extracted_count} 条规则（草稿 v${result.pack.version}），请核对并确认。`,
+    );
+  }
 
   const changedRules =
     pack?.rules.filter((rule) => {
@@ -145,12 +187,14 @@ export function RulePackPanel({
     });
   }
 
-  async function applyPreset() {
-    await run("应用学校预设", async () => {
-      await workbench.applySchoolPack(taskId, preset);
+  async function applyPreset(packId: string) {
+    if (!packId) return;
+    setPreset(packId);
+    await run(`应用规则包 ${packId}`, async () => {
+      await workbench.applySchoolPack(taskId, packId);
       await reload();
       onChanged();
-      setNotice("已应用学校预设规则包（需发起并批准确认后才参与审计）");
+      setNotice("已应用内置规则包（需发起并批准确认后才参与审计）");
     });
   }
 
@@ -305,34 +349,57 @@ export function RulePackPanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
           {!pack ? (
-            <div className="py-10 text-center">
-              <p className="text-sm text-slate-500">
-                该任务还没有规则包：可一键应用学校预设，或上传模板提取规则。
-              </p>
-              <div className="mt-3 flex items-center justify-center gap-2">
-                <select
-                  value={preset}
-                  onChange={(event) => setPreset(event.target.value)}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700"
-                >
-                  {SCHOOL_PRESETS.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={working !== null}
-                  onClick={() => void applyPreset()}
-                  className="rounded bg-slate-900 px-2 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
-                >
-                  {working === "应用学校预设" ? "应用中…" : "应用学校预设"}
-                </button>
+            <div className="space-y-4 py-4">
+              <div className="text-center">
+                <p className="text-sm text-slate-500">
+                  该任务还没有规则包：从内置规则包库选择国标 / 工科 / 文科 /
+                  校级规范，或从学校规范文档一键抽取草稿。
+                </p>
               </div>
+              <div className="grid gap-2 md:grid-cols-2">
+                {catalog.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={working !== null}
+                    onClick={() => void applyPreset(item.id)}
+                    className={`rounded-lg border p-3 text-left transition hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 ${
+                      preset === item.id
+                        ? "border-slate-900 bg-slate-50"
+                        : "border-slate-200 bg-white"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-semibold text-slate-800">{item.name}</span>
+                      <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+                        {CATEGORY_LABEL[item.category] ?? item.category}
+                      </span>
+                      <span className="ml-auto text-[10px] text-slate-500">
+                        {item.rule_count} 条规则
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-5 text-slate-500">{item.description}</p>
+                    <p className="mt-1 text-[10px] text-slate-400">
+                      {working === `应用规则包 ${item.id}` ? "应用中…" : `点击应用 · ${item.id}`}
+                    </p>
+                  </button>
+                ))}
+                {catalog.length === 0 ? (
+                  <p className="text-xs text-slate-500">内置规则包目录加载中或暂不可用…</p>
+                ) : null}
+              </div>
+              <SpecExtractPanel taskId={taskId} onExtracted={handleSpecExtracted} />
             </div>
           ) : (
             <>
+              <details className="mb-3 rounded-lg border border-slate-200 bg-slate-50/60 p-2">
+                <summary className="cursor-pointer text-xs font-medium text-slate-700">
+                  从学校格式规范文档重新抽取草稿规则包
+                </summary>
+                <div className="mt-2">
+                  <SpecExtractPanel taskId={taskId} onExtracted={handleSpecExtracted} />
+                </div>
+              </details>
               <input
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}

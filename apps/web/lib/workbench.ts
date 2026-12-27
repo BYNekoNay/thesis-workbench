@@ -24,6 +24,8 @@ import type {
   ExportPreview,
   ExportRequest,
   ExportRequestResult,
+  ExtractRulesFromSpecInput,
+  ExtractRulesFromSpecResult,
   GenerateSuggestions,
   HealthReport,
   ManualItem,
@@ -33,6 +35,7 @@ import type {
   RelationsReport,
   RuleCompare,
   RulePack,
+  RulePackCatalog,
   RulePackExport,
   RuleVersions,
   SendMessageResult,
@@ -71,8 +74,11 @@ export type {
   ExportPreview,
   ExportRequest,
   ExportRequestResult,
+  ExtractRulesFromSpecInput,
+  ExtractRulesFromSpecResult,
   Finding,
   GenerateSuggestions,
+  HealthCapabilities,
   HealthCheck,
   HealthReport,
   ManualItem,
@@ -84,9 +90,12 @@ export type {
   RelationsReport,
   RuleCompare,
   RulePack,
+  RulePackCatalog,
+  RulePackCatalogItem,
   RulePackExport,
   RuleVersions,
   SendMessageResult,
+  SpecEvidence,
   Step,
   Suggestion,
   SuggestionList,
@@ -396,6 +405,14 @@ export const workbench = {
   requestRuleConfirmation: (taskId: string) =>
     request<Confirmation>(`/api/v1/tasks/${taskId}/rules/request-confirmation`, {
       method: "POST",
+    }),
+
+  rulePacks: () => request<RulePackCatalog>("/api/v1/rules/packs"),
+
+  extractRulesFromSpec: (taskId: string, payload: ExtractRulesFromSpecInput) =>
+    request<ExtractRulesFromSpecResult>(`/api/v1/tasks/${taskId}/rules/from-spec`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   applySchoolPack: (taskId: string, preset: string) =>
