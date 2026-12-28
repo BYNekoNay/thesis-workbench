@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "thesis-workbench"
-version = "0.1.0"
+version = "1.3.0"
 description = "论文规范工作台：把学校规范变成带证据的规则，把论文变成可审计的任务。"
 readme = "README.md"
 requires-python = ">=3.12"

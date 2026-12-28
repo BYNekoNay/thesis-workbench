@@ -90,8 +90,13 @@ def _draft_assist_payload(request: ModelRequest) -> dict[str, Any] | None:
             if f"改写模式：{candidate}" in content:
                 mode = candidate
                 break
+        revised = (
+            f"{original[:-1]}（{labels[mode]}）"
+            if original.endswith("。")
+            else f"{original}（{labels[mode]}）"
+        )
         return {
-            "revised_text": f"{original}（{labels[mode]}）",
+            "revised_text": revised,
             "note": "离线 mock 占位改写，请确认后采纳",
         }
     return None

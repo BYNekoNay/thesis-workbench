@@ -17,6 +17,7 @@ export function TaskHeader({
   onPickThesis,
   onUpload,
   onNewTask,
+  onCreateTask,
   onSwitchTask,
   headerExtra,
 }: {
@@ -33,6 +34,7 @@ export function TaskHeader({
   onPickThesis: (file: File | null) => void;
   onUpload: () => void;
   onNewTask: () => void;
+  onCreateTask: () => void;
   onSwitchTask: (taskId: string) => void;
   headerExtra?: ReactNode;
 }) {
@@ -72,7 +74,17 @@ export function TaskHeader({
             >
               新建任务
             </button>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              data-testid="create-task"
+              disabled={busy !== null}
+              onClick={onCreateTask}
+              className="rounded bg-slate-900 px-2 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              创建任务
+            </button>
+          )}
           {tasks.length > 0 ? (
             <select
               aria-label="切换历史任务"

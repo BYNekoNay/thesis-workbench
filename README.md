@@ -7,9 +7,9 @@
 - 落地计划（0.1–0.5）：[论文规范工作台-Agent-0.1-0.5-实施计划.md](docs/plans/论文规范工作台-Agent-0.1-0.5-实施计划.md)
 - 版本演进记录：[CHANGELOG.md](CHANGELOG.md)
 
-> 当前版本：**v1.2.0**（M5 收口）。在 v1.1 基础上新增「在线写论文 → 编译标准 Word → 体检修复 → 文字/版面双 Diff 对比导出」四步工作台、
-> 个人 AI Token 计量与计费看板、工科行内公式图专项加固与历史废表清理；全稿文字与格式色差 Diff 无需 LibreOffice 即可查看，
-> 图片公式完整性盾牌与高危删改警示默认开启。
+> 当前版本：**v1.3.0**（M6 收口）。在 v1.2 四步工作台基础上新增 C 端个人账号（JWT）与跨用户隔离、点数钱包与兑换码充值闭环、
+> 线上限流/僵尸作业回收/产物自动 GC 三大防线、段落级 AI 辅助红绿色差确认与自动保存/自动体检，并接入 Playwright Chromium 真实浏览器 E2E 门禁；
+> 热区大文件完成拆解，`types.ts` 直接复用 OpenAPI 自动生成 DTO。
 > 核心链路默认使用本地 SQLite + mock 模型，**无外部依赖、零配置可跑**；LibreOffice 仅用于可选的
 > PDF/截图渲染，缺失时自动降级为 DOCX 预览与 `redline-diff.docx` 交付。
 > 历史细节见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/issue-tracking.md](docs/issue-tracking.md)。
@@ -165,6 +165,25 @@ docker compose -f docker-compose.full.yml down
   5 类功能拆分明细与实测/估算说明，并一键下载 CSV 明细；全局错误处理将 402 `quota_exceeded` 转为包含已用/上限 Token 的友好中文提示。
 - 视觉回归门禁：除既有 5 套规则包「脚手架 → 编译 → 审计」0 自动修复违规矩阵与 763+ 后端测试外，新增 M5-C 前端三组
   Vitest 断言（在线写作/草稿冲突与编译回调、Diff 渲染与盾牌/高危警示、WMF/EMF 占位与 Token 看板/402 提示）。
+
+## C 端账号、点数钱包与商业化部署（v1.3.0 / M6）
+
+- **个人账号**：`/api/v1/auth/register`（注册即赠初始体验 Token，默认 50000，可用 `TSW_WALLET_SIGNUP_BONUS_TOKENS` 调整）、
+  `/auth/login`（用户名或邮箱 + 密码，返回 JWT）、`/auth/me`；前端顶栏 `AuthDialog` 自动探测认证模式，本地开发 `auth_mode="local"`
+  静默放行，线上未登录（401）自动弹出登录/注册窗口，令牌保存在浏览器 `tsw_access_token`。
+- **点数钱包与兑换码**：`GET /api/v1/wallet`、`GET /api/v1/wallet/transactions`、`POST /api/v1/wallet/redeem`；
+  顶栏「额度与账单」弹层展示剩余/累计获赠/累计消耗余额卡片、兑换码输入框与最近流水；兑换成功即时刷新余额、流水与 Token 看板。
+  402 `quota_exceeded` 会显示「去兑换额度」按钮并聚焦兑换码输入框。
+- **兑换码运营**：在服务端通过 `redemption_codes` 表生成一次性兑换码（含面额 `granted_tokens`、过期时间与可用次数），
+  接口对 `invalid_redemption_code` / `redemption_code_expired` / `redemption_code_exhausted` 分别返回中文可读提示，核销与入账同一事务原子完成。
+- **上线开关（`TSW_*`）**：
+  - `TSW_AUTH_ENABLED=true`：开启 JWT 认证与 `owner_id` 跨用户隔离（默认 `false`，本地免登录）；生产环境必须同时配置 `TSW_AUTH_JWT_SECRET`。
+  - `TSW_WALLET_ENFORCE_BALANCE=true`：模型调用前强制预检钱包余额，余额不足返回 402 `quota_exceeded`；每次调用自动写 `usage_ledger` 并原子扣费。
+  - `TSW_RATE_LIMIT_ENABLED=true`：启用限流桶，`/draft/ai-assist` 与 LLM 调用命中 `"llm"` 桶，超限返回 429 `rate_limit_exceeded`。
+  - `TSW_ARTIFACT_GC_ENABLED=true`：开启过期产物自动 GC，并与僵尸作业回收协同清理磁盘。
+- **E2E 回归**：`apps/web` 下执行 `pnpm exec playwright install chromium`（首次）与 `pnpm test:e2e`，Playwright 会自动拉起
+  `TSW_APP_ENV=test TSW_MODEL_PROVIDER=mock` 的独立临时 SQLite 后端（`var/e2e/e2e.db`）与 Next.js 前端，不污染 `var/dev.db`；
+  设置 `TSW_E2E_REUSE_SERVERS=1` 可复用已启动服务。`pnpm test`（Vitest）已排除 `e2e/`，与 `pnpm test:e2e` 互不干扰。
 
 ## 批量处理论文库
 
@@ -850,6 +869,10 @@ manifest.json         每个文件的 sha256/大小、规则包版本、审计 c
 | `TSW_API_TOKEN` | 空 | 非 `local`/`test` 环境必填；用于校验 `Authorization: Bearer` |
 | `TSW_CORS_ORIGINS` | `localhost:3000` / `127.0.0.1:3000` | 允许的前端来源列表（JSON 数组） |
 | `TSW_MODEL_ALLOW_EXTERNAL` | `false` | 显式允许向外部模型发送内容的隐私闸门 |
+| `TSW_AUTH_ENABLED` | `false` | 开启个人账号 JWT 认证与跨用户隔离（生产环境建议 `true`） |
+| `TSW_WALLET_ENFORCE_BALANCE` | `false` | 模型调用前强制钱包余额预检，不足返回 402 `quota_exceeded` |
+| `TSW_RATE_LIMIT_ENABLED` | `false`（`test` 默认关） | 开启限流桶，LLM/`draft/ai-assist` 命中 `"llm"` 桶返回 429 |
+| `TSW_ARTIFACT_GC_ENABLED` | `false` | 开启过期产物自动清理，与僵尸作业回收协同回收磁盘 |
 
 拼错的 `TSW_*` 变量不会被 pydantic-settings 拒绝，因此应用启动时会扫描并记一条 warning。
 

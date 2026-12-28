@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { AuthDialog } from "@/components/common/AuthDialog";
 import { UsageSummaryDialog } from "@/components/common/UsageSummaryDialog";
 import { ExportModal } from "@/components/task/ExportModal";
 import { RulePackPanel } from "@/components/task/RulePackPanel";
@@ -14,6 +15,7 @@ import { useRules } from "@/hooks/useRules";
 import { useTaskEvents } from "@/hooks/useTaskEvents";
 import { useTaskLoader } from "@/hooks/useTaskLoader";
 import { pendingConfirmationsOf } from "@/lib/workspace/selectors";
+import { openWalletDialog } from "@/lib/workspace/walletDialogStore";
 import { useWorkspace, type WorkspaceStep } from "@/lib/workspace/workspaceStore";
 import { JobProgressBar } from "./JobProgressBar";
 import { ProposalInbox } from "./ProposalInbox";
@@ -66,6 +68,9 @@ export function WorkspaceShell() {
 
   const pendingCount = pendingConfirmationsOf(task, state.messages).length;
   const guide = state.conflictGuide;
+  const quotaExceeded = Boolean(
+    state.error && /(402|quota_exceeded|余额不足|额度不足|余额不够)/i.test(state.error),
+  );
   useEffect(() => {
     if (!guide || !guideRef.current) return;
     // 409 业务冲突需要显式引导：滚动到告警条并把焦点放到可操作按钮上。
@@ -96,9 +101,45 @@ export function WorkspaceShell() {
         onPickThesis={rules.pickThesis}
         onUpload={() => void rules.handleUpload()}
         onNewTask={() => void rules.handleNewTask()}
+        onCreateTask={() => void rules.handleCreateTask()}
         onSwitchTask={(taskId) => void rules.handleSwitchTask(taskId)}
-        headerExtra={<UsageSummaryDialog taskId={task?.task.id ?? null} />}
+        headerExtra={
+          <>
+            <AuthDialog
+              onAuthChange={async () => {
+                await loader.refreshTasks();
+                const currentTaskId = state.task?.task.id;
+                if (currentTaskId) {
+                  try {
+                    await loader.loadTask(currentTaskId);
+                  } catch {
+                    // 切换账号后原任务不可见时静默处理，由用户重新选择历史任务。
+                  }
+                }
+              }}
+            />
+            <UsageSummaryDialog taskId={task?.task.id ?? null} />
+          </>
+        }
       />
+
+      {quotaExceeded ? (
+        <div
+          role="alert"
+          data-testid="workspace-quota-alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
+        >
+          <span>{state.error}</span>
+          <button
+            type="button"
+            data-testid="workspace-open-wallet"
+            onClick={() => openWalletDialog({ focusRedeem: true, reason: "quota_exceeded" })}
+            className="rounded bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+          >
+            去兑换额度
+          </button>
+        </div>
+      ) : null}
 
       {state.error && AUTH_ERROR_PATTERN.test(state.error) ? (
         <div

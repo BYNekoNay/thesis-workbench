@@ -1,6 +1,42 @@
 # 更新日志（CHANGELOG）
 
-本项目遵循「可审计、可复核、只改副本」的原则，下面按里程碑记录从初始版本到 v1.2.0 的演进。
+本项目遵循「可审计、可复核、只改副本」的原则，下面按里程碑记录从初始版本到 v1.3.0 的演进。
+
+## [1.3.0]（2026-12-28）
+
+### M6-A C 端个人账号与点数钱包、兑换码底座及线上三大防线
+
+- 迁移 0023 新增 `users`、`user_wallets`、`wallet_transactions`、`redemption_codes` 与兑换码核销记录；个人账号支持注册/登录与 JWT 会话，
+  全部任务、草稿、规则包、Artifacts 与账本按 `owner_id` 严格隔离，跨用户访问返回 404。
+- 新增 `/api/v1/auth/register`、`/auth/login`、`/auth/me`、`/api/v1/wallet`、`/wallet/transactions`、`/wallet/redeem`；
+  注册自动赠送初始体验 Token（默认 50000），模型调用前执行钱包余额预检（不足返回 402 `quota_exceeded`），
+  调用后自动写入 `usage_ledger` 并原子扣减钱包余额；兑换码支持无效/已用完/已过期分类错误与一次性核销。
+- 线上三大防线：`/draft/ai-assist` 与 LLM 调用纳入 `"llm"` 限流桶（`TSW_RATE_LIMIT_ENABLED` 超限返回 429 `rate_limit_exceeded`）；
+  僵尸作业定时回收；`TSW_ARTIFACT_GC_ENABLED` 控制的过期产物自动清理。
+
+### M6-B 段落级 AI 辅助色差确认、自动保存体检与热区瘦身
+
+- 新增 `POST /api/v1/tasks/{task_id}/draft/ai-assist`（`polish` / `expand` / `condense` / `academic`），经统一 `model_gateway`
+  与 `draft_assist → rewrite` 路由执行计费与投递；不直接覆盖草稿，返回原文、改写结果与字符级红绿色差 `spans` 及 `degraded` 标记。
+- 前端 `useDraft` 增加 `dirty` 状态、2 秒防抖自动保存与自动体检、`409 draft_version_conflict` 暂停自动保存与刷新提示，以及
+  `beforeunload` 未保存离开提醒；新增 `DraftAiAssistModal` 重度红绿色差预览，学生点击「采纳改写」才写回段落，402 余额不足可一键引导至兑换码充值。
+- 热区大文件拆解与类型收敛：`StepWriteThesis.tsx` 拆为 `DraftOutlineTree` / `DraftBlockEditor` / `DraftComplianceSidebar` /
+  `DraftAiAssistModal` 并控制在 350 行以内；`workbench.ts` 按领域拆至 `lib/api/{client,auth,drafts,billing,tasks}.ts` 并保留聚合导出；
+  `types.ts` 复用 `api.generated.ts` 自动生成 DTO 消除双份手写漂移；`patches.py` 抽离 `object_guard.py` 保持公开符号与 100% 测试兼容。
+- 将 `test_text_diff.py` 的 200ms 压测阈值放宽至 500ms 消除慢机偶发抖动；新增 `/draft/ai-assist` 后端集成测试与前端 Vitest 回归。
+
+### M6-C 前端登录与兑换码充值闭环、Playwright 黄金路径 E2E 门禁
+
+- 新增 `hooks/useAuth.ts`（本地模式静默放行，线上 401 自动弹登录/注册）、`hooks/useWallet.ts`（余额、流水与兑换码核销联动刷新）、
+  `components/common/AuthDialog.tsx`（登录/注册双 Tab、用户名/邮箱校验与中文错误提示）及 `walletDialogStore` 全局充值引导状态。
+- 升级 `UsageSummaryDialog`：顶部余额卡片（剩余/累计获赠/累计消耗与本地免限额提示）、兑换码一键充值区、最近额度流水；
+  `WorkspaceShell` 与 `DraftAiAssistModal` 收到 402 `quota_exceeded` 时提供「去兑换额度」按钮直达充值面板并聚焦兑换码输入。
+- 引入 `@playwright/test` 真实 Chromium E2E（`playwright.config.ts` 自动拉起独立临时 SQLite 后端与 Next.js 前端）：
+  黄金路径 A 覆盖零上传创建任务 → 选内置规则包并确认 → 生成骨架、编辑保存、段落 AI 辅助重度色差并采纳 → 一键编译进入审稿；
+  黄金路径 B 覆盖上传测试论文 → 规则确认 → 体检生成 ChangeSet → 审批并应用 → 文字色差 Diff / 图片公式完整性盾牌 / 仅看改动与并排模式 →
+  顶栏额度账单钱包余额与兑换码输入框。Vitest 通过 `exclude: ["e2e/**"]` 与 Playwright 职责隔离，CI 新增 E2E Job。
+- 新增前端 `m6cAuthAndWallet` Vitest 测试；同步 `pyproject.toml` / `apps/api/app/__init__.py` 版本为 1.3.0 并刷新 OpenAPI `info.version`；
+  更新 README 商业化部署开关、兑换码运营说明与 `pnpm test:e2e` 运行方式。
 
 ## [1.2.0]（2026-12-28）
 

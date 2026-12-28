@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, quotaErrorText } from "@/lib/api/client";
 import { aiAssistDraft } from "@/lib/api/drafts";
 import type { DiffSpan, DraftAiAssistMode, DraftAiAssistOut } from "@/lib/types";
+import { openWalletDialog } from "@/lib/workspace/walletDialogStore";
 
 const MODE_LABEL: Record<DraftAiAssistMode, string> = {
   polish: "学术润色",
@@ -83,6 +84,7 @@ export function DraftAiAssistModal({
   const [result, setResult] = useState<DraftAiAssistOut | null>(initialResult);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quotaBlocked, setQuotaBlocked] = useState(false);
 
   const runAssist = useCallback(
     async (nextMode: DraftAiAssistMode, nextInstruction: string): Promise<void> => {
@@ -90,6 +92,7 @@ export function DraftAiAssistModal({
       setMode(nextMode);
       setLoading(true);
       setError(null);
+      setQuotaBlocked(false);
       try {
         const data = await aiAssistDraft(taskId, {
           text: originalText,
@@ -101,7 +104,8 @@ export function DraftAiAssistModal({
       } catch (err) {
         setResult(null);
         const detail = quotaErrorText(err);
-        if (err instanceof ApiError && err.status === 402) {
+        if (err instanceof ApiError && (err.status === 402 || err.code === "quota_exceeded")) {
+          setQuotaBlocked(true);
           setError(`余额不足，请先到钱包兑换充值 Token 后再试。${detail}`);
         } else {
           setError(detail);
@@ -220,9 +224,19 @@ export function DraftAiAssistModal({
             <div
               role="alert"
               data-testid="ai-assist-error"
-              className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800"
             >
-              {error}
+              <span>{error}</span>
+              {quotaBlocked ? (
+                <button
+                  type="button"
+                  data-testid="ai-assist-open-wallet"
+                  onClick={() => openWalletDialog({ focusRedeem: true, reason: "quota_exceeded" })}
+                  className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
+                >
+                  去兑换额度
+                </button>
+              ) : null}
             </div>
           ) : null}
 

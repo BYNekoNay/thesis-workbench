@@ -3,6 +3,7 @@
 import { useCallback, useEffect } from "react";
 import type { RulePack } from "@/lib/types";
 import { workbench } from "@/lib/workbench";
+import { createBlankTask } from "@/lib/workspace/blankTask";
 import { useWorkspace, useWorkspaceAct } from "@/lib/workspace/workspaceStore";
 import type { ChatController } from "./useChat";
 import type { TaskLoaderController } from "./useTaskLoader";
@@ -117,6 +118,16 @@ export function useRules(loader: RulesLoader, chat: RulesChat) {
     });
   }
 
+  async function handleCreateTask() {
+    await act("创建任务", async () => {
+      const patch = await createBlankTask(loader.resetTaskScopedState);
+      dispatch({ type: "patch", patch });
+      await loader.loadTask(patch.task?.task.id ?? "");
+      void loader.refreshTasks();
+      void reloadRules();
+    });
+  }
+
   async function handleSwitchTask(nextTaskId: string) {
     if (state.task?.task.id === nextTaskId) return;
     await act("切换任务", async () => {
@@ -173,6 +184,7 @@ export function useRules(loader: RulesLoader, chat: RulesChat) {
     pickTemplate,
     pickThesis,
     handleUpload,
+    handleCreateTask,
     handleSwitchTask,
     handleNewTask,
     handlePauseTask,

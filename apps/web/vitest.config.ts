@@ -11,5 +11,6 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    exclude: ["node_modules/**", ".next/**", "e2e/**", "test-results/**", "playwright-report/**"],
   },
 });

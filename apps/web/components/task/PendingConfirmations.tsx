@@ -76,7 +76,10 @@ function PendingCard({
   }
 
   return (
-    <div className="rounded-lg border border-amber-300 bg-amber-50 p-3">
+    <div
+      data-testid={`confirmation-card-${confirmation.kind}`}
+      className="rounded-lg border border-amber-300 bg-amber-50 p-3"
+    >
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-medium text-amber-900">{confirmation.title}</p>
         <span className="text-[11px] text-amber-700">
