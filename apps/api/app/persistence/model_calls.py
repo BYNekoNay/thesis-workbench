@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.agent import ModelCallRow
 from app.persistence.store import new_id, utcnow
+from app.services.billing import BillingConfig, record_usage_for_call
 from model_gateway.types import ModelCallRecord
 
 logger = logging.getLogger(__name__)
@@ -46,13 +47,20 @@ def _call_row(call: ModelCallRecord) -> ModelCallRow:
 
 
 class SqlModelCallRecorder:
-    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        billing_config: BillingConfig | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._billing_config = billing_config
 
     def record(self, call: ModelCallRecord) -> None:
         try:
             with self._session_factory() as session:
                 session.add(_call_row(call))
+                # 同一事务写入个人计费账本；失败整体回滚并由 warning 暴露。
+                record_usage_for_call(session, call, self._billing_config)
                 session.commit()
         except Exception as exc:
             logger.warning("model_call.persist_failed", extra={"check": type(exc).__name__})
@@ -65,11 +73,16 @@ class SessionModelCallRecorder:
     因此改用请求 session：审计记录与业务写、幂等记录同事务提交/回滚。
     """
 
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, billing_config: BillingConfig | None = None) -> None:
         self._session = session
+        self._billing_config = billing_config
 
     def record(self, call: ModelCallRecord) -> None:
         self._session.add(_call_row(call))
+        try:
+            record_usage_for_call(self._session, call, self._billing_config)
+        except Exception as exc:  # 账本异常不能阻断主流程，但必须有 warning
+            logger.warning("usage_ledger.persist_failed", extra={"check": type(exc).__name__})
         self._session.flush()
 
 

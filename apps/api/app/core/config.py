@@ -84,6 +84,12 @@ class Settings(BaseSettings):
     )
     # 非 local/test 环境启用 Bearer Token 鉴权；未配置时拒绝所有受保护请求。
     api_token: SecretStr | None = None
+    # 个人 Token 计费账本（M5-A）：单价表按模型配置，写入账本时快照锁死。
+    # 例：TSW_BILLING_PRICE_TABLE='{"mock-echo-1": {"input_per_1k": 0.5, "output_per_1k": 1.5}}'
+    billing_currency: str = "CNY"
+    billing_price_table: dict[str, dict[str, float]] = Field(default_factory=dict)
+    billing_default_input_per_1k: float = Field(default=0.0, ge=0)
+    billing_default_output_per_1k: float = Field(default=0.0, ge=0)
 
     # ---------------------------------------------------------------- 校验
 
@@ -115,6 +121,37 @@ class Settings(BaseSettings):
             msg = f"redis_url 仅支持 redis:// 或 rediss://，收到 {value!r}"
             raise ValueError(msg)
         return value
+
+    @field_validator("billing_currency")
+    @classmethod
+    def _check_billing_currency(cls, value: str) -> str:
+        cleaned = value.strip().upper()
+        if not cleaned or len(cleaned) > 8:
+            msg = "billing_currency 必须是非空的 1-8 位货币代码（如 CNY）"
+            raise ValueError(msg)
+        return cleaned
+
+    @field_validator("billing_price_table")
+    @classmethod
+    def _check_billing_price_table(
+        cls, value: dict[str, dict[str, float]]
+    ) -> dict[str, dict[str, float]]:
+        cleaned: dict[str, dict[str, float]] = {}
+        for model_key, entry in value.items():
+            if not str(model_key).strip():
+                msg = "billing_price_table 的模型键不能为空"
+                raise ValueError(msg)
+            normalized: dict[str, float] = {}
+            for field_name in ("input_per_1k", "output_per_1k"):
+                raw = entry.get(field_name)
+                if raw is None:
+                    continue
+                if raw < 0:
+                    msg = f"billing_price_table[{model_key!r}].{field_name} 不能为负数"
+                    raise ValueError(msg)
+                normalized[field_name] = float(raw)
+            cleaned[str(model_key).strip()] = normalized
+        return cleaned
 
     @field_validator("libreoffice_path", mode="before")
     @classmethod

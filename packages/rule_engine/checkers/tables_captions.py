@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from document_ir import NodeKind
+from document_ir.relations import is_inline_formula_figure
 from rule_engine.checkers.common import (
     AuditContext,
     _effective_alignment,
@@ -151,6 +152,9 @@ def run(ctx: AuditContext) -> None:
     figure_alignment_rule = rules.get("figures.alignment")
     fit_width_rule = rules.get("figures.fit_content_width")
     for node in ir.of_kind(NodeKind.figure):
+        if is_inline_formula_figure(node):
+            # 行内公式图不是插图：不检查插图对齐/版心宽度。
+            continue
         actual_alignment = node.meta.get("alignment")
         if figure_alignment_rule is not None and actual_alignment is not None:
             expected_alignment = str(figure_alignment_rule.value).lower()
@@ -190,6 +194,10 @@ def run(ctx: AuditContext) -> None:
     for index, node in enumerate(nodes):
         if node.kind is not NodeKind.paragraph or not node.meta.get("caption_candidate"):
             continue
+        text = (node.text or "").lstrip()
+        if text.startswith("式"):
+            # 公式题注（“式（4-1）…”）由 equations.caption.* 检查，不能按图/表题注误判。
+            continue
 
         # 按"最近的图/表对象"判定题注归属；只看 ±2 个节点，避免把相邻的另一个题注误判。
         nearest_kind: NodeKind | None = None
@@ -199,6 +207,8 @@ def run(ctx: AuditContext) -> None:
                 if not 0 <= candidate_index < len(nodes):
                     continue
                 candidate = nodes[candidate_index]
+                if is_inline_formula_figure(candidate):
+                    continue
                 if candidate.kind in scope_of_kind:
                     nearest_kind = candidate.kind
                     actual_position = "below" if candidate_index < index else "above"
@@ -211,7 +221,6 @@ def run(ctx: AuditContext) -> None:
         scope = scope_of_kind[nearest_kind]
         position_rule = rules.get(f"{scope}.caption.position")
         prefix_rule = rules.get(f"{scope}.caption.prefix")
-        text = (node.text or "").lstrip()
 
         if prefix_rule is not None and not text.startswith(str(prefix_rule.value)):
             add(

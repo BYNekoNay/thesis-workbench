@@ -729,6 +729,65 @@ export type UpdateRulesIn = {
   rules: Array<RuleOverrideIn>;
 };
 
+export type UsageFeatureBreakdownOut = {
+  calls: number;
+  completion_tokens: number;
+  cost_amount: number;
+  feature: string;
+  prompt_tokens: number;
+  total_tokens: number;
+};
+
+export type UsageLedgerItemOut = {
+  completion_tokens: number;
+  cost_amount: number;
+  created_at: string;
+  currency: string;
+  feature: string;
+  id: string;
+  model_name: string;
+  org_id?: string | null;
+  owner_id: string;
+  prompt_tokens: number;
+  provider: string;
+  task_id: string;
+  token_source: string;
+  total_tokens: number;
+  unit_price_input_per_1k: number;
+  unit_price_output_per_1k: number;
+};
+
+export type UsageLedgerPageOut = {
+  items: Array<UsageLedgerItemOut>;
+  limit: number;
+  offset: number;
+  total: number;
+};
+
+export type UsageModelBreakdownOut = {
+  calls: number;
+  completion_tokens: number;
+  cost_amount: number;
+  model_name: string;
+  prompt_tokens: number;
+  total_tokens: number;
+};
+
+export type UsageSummaryOut = {
+  by_feature: Array<UsageFeatureBreakdownOut>;
+  by_model: Array<UsageModelBreakdownOut>;
+  completion_tokens: number;
+  cost_amount: number;
+  currency?: string;
+  end?: string | null;
+  owner_id?: string | null;
+  prompt_tokens: number;
+  start?: string | null;
+  task_id?: string | null;
+  total_calls: number;
+  total_tokens: number;
+};
+
 export type ValidationError = {
   ctx?: Record<string, unknown>;
   input?: unknown;

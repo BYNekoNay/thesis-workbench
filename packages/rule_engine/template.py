@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from document_ir import DocumentIR, DocumentNode, NodeKind
+from document_ir.relations import is_inline_formula_figure
 from rule_engine.audit import heading_numbers
 from rule_engine.models import (
     PackStatus,
@@ -53,9 +54,13 @@ def _caption_position(ir: DocumentIR, prefix: str) -> str | None:
         if node.kind is not NodeKind.paragraph or not _is_caption(node, prefix):
             continue
         before = any(
-            candidate.kind is object_kind for candidate in nodes[max(0, index - 2) : index]
+            candidate.kind is object_kind and not is_inline_formula_figure(candidate)
+            for candidate in nodes[max(0, index - 2) : index]
         )
-        after = any(candidate.kind is object_kind for candidate in nodes[index + 1 : index + 3])
+        after = any(
+            candidate.kind is object_kind and not is_inline_formula_figure(candidate)
+            for candidate in nodes[index + 1 : index + 3]
+        )
         if before and not after:
             return "below"
         if after and not before:

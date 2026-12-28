@@ -400,34 +400,315 @@ def _in_mc_fallback(element: Any) -> bool:
     return False
 
 
+_VML_IMAGE_TAG = "{urn:schemas-microsoft-com:vml}imagedata"
+_VML_SHAPE_TAG = "{urn:schemas-microsoft-com:vml}shape"
+_OLE_OBJECT_TAG = "{urn:schemas-microsoft-com:office:office}OLEObject"
+_TXBX_TAG = qn("w:txbxContent")
+_ANCHOR_TAG = qn("wp:anchor")
+_INLINE_TAG = qn("wp:inline")
+_OBJECT_TAGS = (qn("pic:pic"), qn("w:pict"), qn("w:object"))
+
+# 行内公式图判定阈值（单位 pt）：高 ≤ 50、宽 ≤ 300 的小对象视为“公式型”对象；
+# MathType/WPS 常见的 OLE 对象与 .wmf/.emf 矢量预览同样按公式型处理。
+_FORMULA_MAX_HEIGHT_PT = 50.0
+_FORMULA_MAX_WIDTH_PT = 300.0
+_FORMULA_MEDIA_EXTS = {".wmf", ".emf"}
+_EQUATION_NUMBER_ONLY_RE = re.compile(r"^[（(]\s*\d+(?:\s*[-–—.]\s*\d+)*\s*[）)]$")
+_VML_LENGTH_RE = re.compile(
+    r"(?:^|;)\s*(width|height)\s*:\s*([\d.]+)\s*(pt|in|cm|mm|px|emu)?", re.I
+)
+_VML_PT_FACTOR = {
+    "pt": 1.0,
+    "in": 72.0,
+    "cm": 28.3465,
+    "mm": 2.83465,
+    "px": 0.75,
+    "emu": 1 / 12700.0,
+}
+
+
+def _run_position(run: Any) -> int | None:
+    """读取承载对象的 run 上的 ``w:rPr/w:position``（半磅，下沉为正/上浮为负）。"""
+    if run is None:
+        return None
+    r_pr = run.find(qn("w:rPr"))
+    if r_pr is None:
+        return None
+    node = r_pr.find(qn("w:position"))
+    if node is None:
+        return None
+    raw = node.get(qn("w:val"))
+    if raw is None:
+        return None
+    try:
+        return int(float(raw))
+    except ValueError:
+        return None
+
+
+def _vml_style_size(style: str | None) -> tuple[float | None, float | None]:
+    if not style:
+        return None, None
+    found: dict[str, float] = {}
+    for match in _VML_LENGTH_RE.finditer(style):
+        unit = (match.group(3) or "pt").lower()
+        try:
+            found[match.group(1).lower()] = float(match.group(2)) * _VML_PT_FACTOR[unit]
+        except (ValueError, KeyError):
+            continue
+    return found.get("width"), found.get("height")
+
+
+def _media_path(document: Any, rel_id: str | None) -> str | None:
+    if not rel_id:
+        return None
+    related = getattr(getattr(document, "part", None), "related_parts", None)
+    if related is None:
+        return None
+    part = related.get(rel_id)
+    if part is None:
+        return None
+    name = str(part.partname)
+    return name[len("/word/") :] if name.startswith("/word/") else name.lstrip("/")
+
+
+def _media_ext(source: str | None) -> str | None:
+    if not source:
+        return None
+    lowered = source.lower()
+    for ext in (
+        ".emf",
+        ".wmf",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".bmp",
+        ".tiff",
+        ".tif",
+        ".svg",
+        ".bin",
+    ):
+        if lowered.endswith(ext):
+            return ".jpg" if ext == ".jpeg" else ext
+    return None
+
+
+def _ancestor_tag(element: Any, tags: tuple[str, ...], stop: Any) -> Any | None:
+    parent = element.getparent()
+    while parent is not None and parent is not stop:
+        if parent.tag in tags:
+            return parent
+        parent = parent.getparent()
+    return None
+
+
+def _drawing_extent_pt(
+    element: Any, paragraph: Paragraph, in_textbox: bool
+) -> tuple[float | None, float | None]:
+    container = _ancestor_tag(element, (_ANCHOR_TAG, _INLINE_TAG), paragraph._p)
+    if in_textbox:
+        # 文本框内图片只认文本框内部自己的 inline/anchor，不继承外层文本框形状的尺寸。
+        parent = element.getparent()
+        txbx = _ancestor_tag(element, (_TXBX_TAG,), paragraph._p)
+        container = None
+        while parent is not None and parent is not paragraph._p and parent is not txbx:
+            if parent.tag in (_ANCHOR_TAG, _INLINE_TAG):
+                container = parent
+                break
+            parent = parent.getparent()
+    if container is not None:
+        extent = container.find(qn("wp:extent"))
+        if extent is not None:
+            cx, cy = extent.get("cx"), extent.get("cy")
+            if cx is not None or cy is not None:
+                width = float(cx) / 12700.0 if cx is not None else None
+                height = float(cy) / 12700.0 if cy is not None else None
+                return width, height
+    for ext_el in element.iter(qn("a:ext")):
+        cx, cy = ext_el.get("cx"), ext_el.get("cy")
+        if cx is not None and cy is not None:
+            return float(cx) / 12700.0, float(cy) / 12700.0
+    return None, None
+
+
+def _vml_size_near(element: Any, paragraph: Paragraph) -> tuple[float | None, float | None]:
+    shape: Any = None
+    if element.tag == _VML_SHAPE_TAG:
+        shape = element
+    else:
+        shape = next(element.iter(_VML_SHAPE_TAG), None)
+        if shape is None:
+            shape = _ancestor_tag(element, (_VML_SHAPE_TAG,), paragraph._p)
+    if shape is not None:
+        width, height = _vml_style_size(shape.get("style"))
+        if width is not None or height is not None:
+            return width, height
+    return None, None
+
+
+def _is_formula_like(
+    kind: str, ext: str | None, width_pt: float | None, height_pt: float | None
+) -> bool:
+    if kind == "ole" or (ext or "") in _FORMULA_MEDIA_EXTS:
+        return True
+    if height_pt is not None and height_pt <= _FORMULA_MAX_HEIGHT_PT:
+        return width_pt is None or width_pt <= _FORMULA_MAX_WIDTH_PT
+    return False
+
+
+def _classify_object_role(
+    *,
+    kind: str,
+    ext: str | None,
+    width_pt: float | None,
+    height_pt: float | None,
+    is_floating: bool,
+    in_textbox: bool,
+    paragraph_text: str,
+) -> str:
+    """按位置与尺寸把段落内图片对象分为 inline_formula / display_formula / figure。
+
+    - 文本框里的图、浮动的大图按普通插图处理；
+    - OLE 对象（老版 MathType/WPS）、.wmf/.emf 矢量预览或高 ≤50pt 且宽 ≤300pt 的小对象为“公式型”；
+    - 公式型对象夹在正文文字中（前后有正文而非只有式号）→ inline_formula；
+    - 公式型对象独行、仅带 ``(3-1)`` 式号，或独立成段的公式图 → display_formula；
+    - 其余（尺寸较大的普通插图）→ figure。
+    """
+    if in_textbox:
+        return "figure"
+    text = (paragraph_text or "").strip()
+    number_only = bool(_EQUATION_NUMBER_ONLY_RE.fullmatch(text))
+    has_surrounding_prose = bool(text) and not number_only
+    formula_like = _is_formula_like(kind, ext, width_pt, height_pt)
+    if is_floating:
+        # 浮动公式对象（少见）仍按公式处理，其余浮动图归普通插图。
+        return (
+            "display_formula"
+            if formula_like and text and (number_only or ext in _FORMULA_MEDIA_EXTS)
+            else "figure"
+        )
+    if formula_like:
+        if has_surrounding_prose:
+            return "inline_formula"
+        return "display_formula"
+    if number_only:
+        # 独行对象 + 仅有 (3-1) 式号的段落，按独立公式图处理。
+        return "display_formula"
+    return "figure"
+
+
+def _paragraph_image_objects(paragraph: Paragraph, document: Any) -> list[dict[str, Any]]:
+    """按 OOXML 顺序识别段落内全部图片类对象（wp:inline / wp:anchor / VML / OLE / 文本框内图）。
+
+    忽略 mc:Fallback 重复副本，避免 Word 兼容副本导致重复计数。
+    """
+    objects: list[dict[str, Any]] = []
+    paragraph_text = paragraph.text or ""
+    for element in paragraph._p.iter(*_OBJECT_TAGS):
+        if _in_mc_fallback(element):
+            continue
+        tag = element.tag
+        if tag == qn("pic:pic"):
+            if _ancestor_tag(element, (qn("w:pict"), qn("w:object")), paragraph._p) is not None:
+                continue
+            kind = "picture"
+        elif tag == qn("w:pict"):
+            if any(True for _ in element.iter(_OLE_OBJECT_TAG)):
+                # w:pict 包裹 OLE 时以 w:object 为准，避免重复计数。
+                continue
+            if _ancestor_tag(element, (qn("w:object"),), paragraph._p) is not None:
+                continue
+            kind = "vml"
+        else:
+            kind = "ole"
+
+        in_textbox = _ancestor_tag(element, (_TXBX_TAG,), paragraph._p) is not None
+        is_floating = in_textbox
+        if not is_floating:
+            if _ancestor_tag(element, (_ANCHOR_TAG,), paragraph._p) is not None:
+                is_floating = True
+            else:
+                for shape in element.iter(_VML_SHAPE_TAG):
+                    style = (shape.get("style") or "").replace(" ", "").lower()
+                    if "position:absolute" in style or "mso-position-horizontal" in style:
+                        is_floating = True
+                    break
+
+        source: str | None = None
+        prog_id: str | None = None
+        width_pt: float | None = None
+        height_pt: float | None = None
+        if kind == "picture":
+            blips = list(element.iter(qn("a:blip")))
+            embed = blips[0].get(qn("r:embed")) if blips else None
+            source = _media_path(document, embed)
+            width_pt, height_pt = _drawing_extent_pt(element, paragraph, in_textbox)
+        elif kind == "vml":
+            imagedata = list(element.iter(_VML_IMAGE_TAG))
+            embed = imagedata[0].get(qn("r:id")) if imagedata else None
+            source = _media_path(document, embed)
+            style = element.get("style") or ""
+            width_pt, height_pt = _vml_style_size(style)
+            if width_pt is None and height_pt is None:
+                width_pt, height_pt = _vml_size_near(element, paragraph)
+        else:
+            ole = next(element.iter(_OLE_OBJECT_TAG), None)
+            prog_id = ole.get("ProgID") if ole is not None else None
+            embed = ole.get(qn("r:id")) if ole is not None else None
+            source = _media_path(document, embed)
+            imagedata = list(element.iter(_VML_IMAGE_TAG))
+            preview = _media_path(document, imagedata[0].get(qn("r:id"))) if imagedata else None
+            width_pt, height_pt = _vml_size_near(element, paragraph)
+            if width_pt is None and height_pt is None:
+                width_pt, height_pt = _drawing_extent_pt(element, paragraph, in_textbox)
+            # 优先保留公式对象本身的嵌入指针（embeddings/...），preview 存于 image_preview。
+            if preview and source is None:
+                source = preview
+        run = _ancestor_tag(element, (qn("w:r"),), paragraph._p)
+        position_half_pt = _run_position(run)
+        ext = _media_ext(source)
+        if ext is None and kind == "ole":
+            ext = ".ole"
+        role = _classify_object_role(
+            kind=kind,
+            ext=ext,
+            width_pt=width_pt,
+            height_pt=height_pt,
+            is_floating=is_floating,
+            in_textbox=in_textbox,
+            paragraph_text=paragraph_text,
+        )
+        objects.append(
+            {
+                "kind": kind,
+                "source": source,
+                "ext": ext,
+                "prog_id": prog_id,
+                "width_pt": round(width_pt, 2) if width_pt is not None else None,
+                "height_pt": round(height_pt, 2) if height_pt is not None else None,
+                "width_mm": round(width_pt * 25.4 / 72.0, 2) if width_pt is not None else None,
+                "height_mm": round(height_pt * 25.4 / 72.0, 2) if height_pt is not None else None,
+                "is_floating": is_floating,
+                "in_textbox": in_textbox,
+                "position_half_pt": position_half_pt,
+                "role": role,
+            }
+        )
+    return objects
+
+
 def _paragraph_figure_sources(paragraph: Paragraph, document: Any) -> list[str | None]:
     """按 OOXML 顺序列段落内每张图（忽略 mc:Fallback 重复副本）。
 
-    返回包内路径（如 ``media/image1.png``）；VML ``w:pict`` 无 r:embed 时返回 None，
-    仍保留一张图占位，保证 parser 与预览计数一致。
+    返回包内路径（如 ``media/image1.png``）；VML/OLE 无预览图时可能为 None，
+    仍保留一个占位对象，保证 parser 与预览计数一致。
     """
-    sources: list[str | None] = []
-    for element in paragraph._p.iter(qn("pic:pic"), qn("w:pict")):
-        if _in_mc_fallback(element):
-            continue
-        source: str | None = None
-        if element.tag == qn("pic:pic"):
-            blips = list(element.iter(qn("a:blip")))
-            embed = blips[0].get(qn("r:embed")) if blips else None
-        else:
-            imagedata = list(element.iter("{urn:schemas-microsoft-com:vml}imagedata"))
-            embed = imagedata[0].get(qn("r:id")) if imagedata else None
-        if embed:
-            part = document.part.related_parts.get(embed)
-            if part is not None:
-                name = str(part.partname)
-                source = name[len("/word/") :] if name.startswith("/word/") else name.lstrip("/")
-        sources.append(source)
-    return sources
+    return [obj.get("source") for obj in _paragraph_image_objects(paragraph, document)]
 
 
 def _image_extents(paragraph: Paragraph) -> list[dict[str, float | None]]:
-    """段落里每张内联/浮动图片的显示尺寸（mm）。"""
+    """段落里每个图片对象的显示尺寸（mm）；无法读取尺寸时保留 None 占位。"""
     extents: list[dict[str, float | None]] = []
     for extent in paragraph._p.iter(qn("wp:extent")):
         if _in_mc_fallback(extent):
@@ -695,7 +976,8 @@ def _is_toc_paragraph(paragraph: Paragraph) -> bool:
 
 
 def _paragraph_facts(paragraph: Paragraph, document: Any) -> dict[str, Any]:
-    images = len(_paragraph_figure_sources(paragraph, document))
+    objects = _paragraph_image_objects(paragraph, document)
+    images = len(objects)
     equations = sum(
         1 for element in paragraph._p.iter(qn("m:oMath")) if not _in_mc_fallback(element)
     )
@@ -703,13 +985,19 @@ def _paragraph_facts(paragraph: Paragraph, document: Any) -> dict[str, Any]:
     numbered_list = _has_list_numbering(paragraph)
     facts: dict[str, Any] = {
         "images": images,
+        "image_objects": objects,
+        "image_extents": [
+            {"width_mm": obj.get("width_mm"), "height_mm": obj.get("height_mm")} for obj in objects
+        ],
+        "inline_formula_images": sum(1 for obj in objects if obj.get("role") == "inline_formula"),
+        "display_formula_images": sum(1 for obj in objects if obj.get("role") == "display_formula"),
+        "figure_images": sum(1 for obj in objects if obj.get("role") == "figure"),
         "equations": equations,
         "caption_candidate": _caption_candidate(paragraph.text or ""),
         "numbered_list": numbered_list,
         "is_toc": _is_toc_paragraph(paragraph),
         "runs": len(paragraph.runs),
         "typography": _paragraph_typography(paragraph),
-        "image_extents": _image_extents(paragraph),
         # 删除空标题/空段落前必须看的“不可删”事实：这些内容不属于正文文字，
         # 删掉会破坏分节、分页、域或浮动对象，且原稿不可恢复。
         "has_section_break": any(True for _ in paragraph._p.iter(qn("w:sectPr"))),
@@ -868,9 +1156,9 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
                 level=_heading_level(paragraph),
                 meta=facts,
             )
-            extents = list(facts["image_extents"])
-            for image_index in range(int(facts["images"])):
-                extent = extents[image_index] if image_index < len(extents) else {}
+            objects = list(facts["image_objects"])
+            for image_index, obj in enumerate(objects):
+                role = str(obj.get("role") or "figure")
                 add(
                     NodeKind.figure,
                     SourceLocator("docx", f"body/p[{paragraph_index}]/figure[{image_index}]"),
@@ -880,8 +1168,20 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
                         "caption_candidate": facts["caption_candidate"],
                         # OOXML 未设置段落对齐时默认左对齐。
                         "alignment": facts["typography"].get("alignment") or "left",
-                        "width_mm": extent.get("width_mm"),
-                        "height_mm": extent.get("height_mm"),
+                        "width_mm": obj.get("width_mm"),
+                        "height_mm": obj.get("height_mm"),
+                        "width_pt": obj.get("width_pt"),
+                        "height_pt": obj.get("height_pt"),
+                        "image_id": obj.get("source"),
+                        "ext": obj.get("ext"),
+                        "kind": obj.get("kind"),
+                        "prog_id": obj.get("prog_id"),
+                        "is_floating": bool(obj.get("is_floating")),
+                        "in_textbox": bool(obj.get("in_textbox")),
+                        "position_half_pt": obj.get("position_half_pt"),
+                        "object_role": role,
+                        "inline_formula": role == "inline_formula",
+                        "display_formula": role == "display_formula",
                     },
                 )
             for equation_index in range(int(facts["equations"])):
@@ -942,7 +1242,8 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
                                     meta={"omml": True, "table": table_index},
                                 )
                                 eq_index += 1
-                            for source in _paragraph_figure_sources(paragraph, document):
+                            for obj in _paragraph_image_objects(paragraph, document):
+                                role = str(obj.get("role") or "figure")
                                 add(
                                     NodeKind.figure,
                                     SourceLocator(
@@ -952,7 +1253,18 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
                                     text=(paragraph.text or "").strip()[:MAX_TEXT] or None,
                                     meta={
                                         "table": table_index,
-                                        "image_id": source,
+                                        "image_id": obj.get("source"),
+                                        "ext": obj.get("ext"),
+                                        "kind": obj.get("kind"),
+                                        "width_mm": obj.get("width_mm"),
+                                        "height_mm": obj.get("height_mm"),
+                                        "width_pt": obj.get("width_pt"),
+                                        "height_pt": obj.get("height_pt"),
+                                        "is_floating": bool(obj.get("is_floating")),
+                                        "position_half_pt": obj.get("position_half_pt"),
+                                        "object_role": role,
+                                        "inline_formula": role == "inline_formula",
+                                        "display_formula": role == "display_formula",
                                         "alignment": _paragraph_typography(paragraph).get(
                                             "alignment"
                                         )

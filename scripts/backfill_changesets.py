@@ -5,8 +5,9 @@
 - suggestion_plans -> ``cs_splan_<plan_id>``
 - edits 按 applied_artifact_id 聚合（未应用按 task 聚合）-> ``cs_edit_<sha256 前 16 位>``
 
-重复执行时按确定性主键跳过，不产生重复行、不报错。模块函数
-``backfill_changesets`` 同时供单测直接调用。
+重复执行时按确定性主键跳过，不产生重复行、不报错。迁移 0021 已删除两张历史废表后，
+脚本通过 ``inspect(...).has_table(...)`` 安全跳过旧表回填（返回 0），仅继续处理 edits。
+模块函数 ``backfill_changesets`` 同时供单测直接调用。
 """
 
 from __future__ import annotations
@@ -18,7 +19,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, select
+from sqlalchemy import (
+    JSON,
+    Column,
+    DateTime,
+    Engine,
+    MetaData,
+    String,
+    Table,
+    inspect,
+    select,
+    text,
+)
 from sqlalchemy.orm import Session
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,11 +43,44 @@ from app.models.agent import (  # noqa: E402
     ChangeSetItemRow,
     ChangeSetRow,
     EditRow,
-    PatchPlanRow,
-    SuggestionPlanRow,
-    TaskRow,
 )
 from app.persistence.store import new_id  # noqa: E402
+
+# 0021 之前的旧表已不在 ORM 中：用轻量只读 Table 反射列类型，缺失时安全跳过。
+_LEGACY_META = MetaData()
+_LEGACY_PATCH_PLANS = Table(
+    "patch_plans",
+    _LEGACY_META,
+    Column("id", String(40), primary_key=True),
+    Column("task_id", String(40)),
+    Column("status", String(16)),
+    Column("base_artifact_id", String(40)),
+    Column("base_sha256", String(64)),
+    Column("operations", JSON),
+    Column("skipped", JSON),
+    Column("applied_artifact_id", String(40)),
+    Column("result", JSON),
+    Column("created_at", DateTime(timezone=True)),
+    Column("confirmed_at", DateTime(timezone=True)),
+    Column("applied_at", DateTime(timezone=True)),
+)
+_LEGACY_SUGGESTION_PLANS = Table(
+    "suggestion_plans",
+    _LEGACY_META,
+    Column("id", String(40), primary_key=True),
+    Column("task_id", String(40)),
+    Column("status", String(16)),
+    Column("base_artifact_id", String(40)),
+    Column("base_sha256", String(64)),
+    Column("suggestion_ids", JSON),
+    Column("operations", JSON),
+    Column("skipped", JSON),
+    Column("applied_artifact_id", String(40)),
+    Column("result", JSON),
+    Column("created_at", DateTime(timezone=True)),
+    Column("confirmed_at", DateTime(timezone=True)),
+    Column("applied_at", DateTime(timezone=True)),
+)
 
 _STATUS_MAP = {
     "draft": "draft",
@@ -196,10 +241,14 @@ def _insert_changeset(
 
 def _backfill_patch_plans(session: Session) -> tuple[int, int]:
     created = skipped = 0
+    if not inspect(session.get_bind()).has_table("patch_plans"):
+        return 0, 0
     rows = list(
         session.execute(
-            select(PatchPlanRow).order_by(PatchPlanRow.created_at, PatchPlanRow.id)
-        ).scalars()
+            select(_LEGACY_PATCH_PLANS).order_by(
+                _LEGACY_PATCH_PLANS.c.created_at, _LEGACY_PATCH_PLANS.c.id
+            )
+        ).all()
     )
     for plan in rows:
         status = _STATUS_MAP.get(plan.status, "draft")
@@ -250,10 +299,14 @@ def _backfill_patch_plans(session: Session) -> tuple[int, int]:
 
 def _backfill_suggestion_plans(session: Session) -> tuple[int, int]:
     created = skipped = 0
+    if not inspect(session.get_bind()).has_table("suggestion_plans"):
+        return 0, 0
     rows = list(
         session.execute(
-            select(SuggestionPlanRow).order_by(SuggestionPlanRow.created_at, SuggestionPlanRow.id)
-        ).scalars()
+            select(_LEGACY_SUGGESTION_PLANS).order_by(
+                _LEGACY_SUGGESTION_PLANS.c.created_at, _LEGACY_SUGGESTION_PLANS.c.id
+            )
+        ).all()
     )
     for plan in rows:
         status = _STATUS_MAP.get(plan.status, "draft")
@@ -312,9 +365,14 @@ def _backfill_suggestion_plans(session: Session) -> tuple[int, int]:
 
 
 def _latest_task_artifact(session: Session, task_id: str) -> ArtifactRow | None:
-    task = session.get(TaskRow, task_id)
-    if task is not None and task.active_artifact_id:
-        active = session.get(ArtifactRow, task.active_artifact_id)
+    # 用原生 SQL 只取 active_artifact_id：脚本需兼容 0021 之前尚无 owner_id 列的 tasks 表。
+    task_row = session.execute(
+        text("SELECT active_artifact_id FROM tasks WHERE id = :task_id"),
+        {"task_id": task_id},
+    ).first()
+    active_id = task_row[0] if task_row is not None else None
+    if active_id:
+        active = session.get(ArtifactRow, active_id)
         if active is not None:
             return active
     rows = list(

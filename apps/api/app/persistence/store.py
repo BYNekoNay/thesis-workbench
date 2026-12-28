@@ -33,10 +33,8 @@ from app.models.agent import (
     EventRow,
     IdempotencyRow,
     MessageRow,
-    PatchPlanRow,
     RulePackRow,
     StepRow,
-    SuggestionPlanRow,
     SuggestionRow,
     TaskRow,
 )
@@ -582,69 +580,6 @@ class TaskStore:
             raise NotFoundError("规则包版本", f"{pack_id}@{version}")
         return row
 
-    # ---------------------------------------------------------------- 修复计划
-
-    def create_patch_plan(
-        self,
-        *,
-        task_id: str,
-        base_artifact_id: str,
-        base_sha256: str,
-        operations: list[dict[str, Any]],
-        skipped: list[dict[str, Any]],
-    ) -> PatchPlanRow:
-        row = PatchPlanRow(
-            id=new_id("plan"),
-            task_id=task_id,
-            status="draft",
-            base_artifact_id=base_artifact_id,
-            base_sha256=base_sha256,
-            operations=operations,
-            skipped=skipped,
-            created_at=utcnow(),
-        )
-        self.session.add(row)
-        self.session.flush()
-        return row
-
-    def get_patch_plan(self, plan_id: str) -> PatchPlanRow:
-        row = self.session.get(PatchPlanRow, plan_id)
-        if row is None:
-            raise NotFoundError("修复计划", plan_id)
-        return row
-
-    def patch_plans(self, task_id: str) -> list[PatchPlanRow]:
-        statement = (
-            select(PatchPlanRow)
-            .where(PatchPlanRow.task_id == task_id)
-            .order_by(PatchPlanRow.created_at, PatchPlanRow.id)
-        )
-        return list(self.session.execute(statement).scalars())
-
-    def confirm_patch_plan(self, plan_id: str) -> PatchPlanRow:
-        row = self.get_patch_plan(plan_id)
-        if row.status == "applied":
-            return row
-        row.status = "confirmed"
-        row.confirmed_at = utcnow()
-        self.session.flush()
-        return row
-
-    def mark_patch_plan_applied(
-        self,
-        plan_id: str,
-        *,
-        artifact_id: str,
-        result: dict[str, Any],
-    ) -> PatchPlanRow:
-        row = self.get_patch_plan(plan_id)
-        row.status = "applied"
-        row.applied_artifact_id = artifact_id
-        row.result = result
-        row.applied_at = utcnow()
-        self.session.flush()
-        return row
-
     # ---------------------------------------------------------------- 润色建议
 
     def save_suggestion(
@@ -715,72 +650,6 @@ class TaskStore:
             )
         row.status = decision
         row.decided_at = utcnow()
-        self.session.flush()
-        return row
-
-    # ------------------------------------------------------------ 润色应用计划
-
-    def create_suggestion_plan(
-        self,
-        *,
-        task_id: str,
-        base_artifact_id: str,
-        base_sha256: str,
-        suggestion_ids: list[str],
-        operations: list[dict[str, Any]],
-        skipped: list[dict[str, Any]],
-    ) -> SuggestionPlanRow:
-        row = SuggestionPlanRow(
-            id=new_id("splan"),
-            task_id=task_id,
-            status="draft",
-            base_artifact_id=base_artifact_id,
-            base_sha256=base_sha256,
-            suggestion_ids=suggestion_ids,
-            operations=operations,
-            skipped=skipped,
-            created_at=utcnow(),
-        )
-        self.session.add(row)
-        self.session.flush()
-        return row
-
-    def get_suggestion_plan(self, plan_id: str) -> SuggestionPlanRow:
-        row = self.session.get(SuggestionPlanRow, plan_id)
-        if row is None:
-            raise NotFoundError("润色应用计划", plan_id)
-        return row
-
-    def suggestion_plans(self, task_id: str) -> list[SuggestionPlanRow]:
-        statement = (
-            select(SuggestionPlanRow)
-            .where(SuggestionPlanRow.task_id == task_id)
-            .order_by(SuggestionPlanRow.created_at, SuggestionPlanRow.id)
-        )
-        return list(self.session.execute(statement).scalars())
-
-    def confirm_suggestion_plan(self, plan_id: str) -> SuggestionPlanRow:
-        row = self.get_suggestion_plan(plan_id)
-        if row.status == "applied":
-            return row
-        if row.status == "draft":
-            row.status = "confirmed"
-            row.confirmed_at = utcnow()
-            self.session.flush()
-        return row
-
-    def mark_suggestion_plan_applied(
-        self,
-        plan_id: str,
-        *,
-        artifact_id: str,
-        result: dict[str, Any],
-    ) -> SuggestionPlanRow:
-        row = self.get_suggestion_plan(plan_id)
-        row.status = "applied"
-        row.applied_artifact_id = artifact_id
-        row.result = result
-        row.applied_at = utcnow()
         self.session.flush()
         return row
 
@@ -881,9 +750,7 @@ class TaskStore:
 
 __all__ = [
     "EditRow",
-    "PatchPlanRow",
     "StepSpec",
-    "SuggestionPlanRow",
     "SuggestionRow",
     "TaskStore",
     "canonical_json",

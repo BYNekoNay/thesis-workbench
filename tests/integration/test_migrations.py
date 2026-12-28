@@ -225,7 +225,8 @@ def test_0019_changeset_migration_and_idempotent_backfill_roundtrip(tmp_path: Pa
                 )
             )
 
-        command.upgrade(config, "head")
+        # 0021 会删除旧表，因此 0019 回填路径在 0020 验证旧表可用性（最终 re-upgrade 仍到 head）。
+        command.upgrade(config, "0020_jobs_and_llm_budget")
         from scripts.backfill_changesets import backfill_changesets
 
         first = backfill_changesets(engine)
@@ -311,7 +312,7 @@ def test_0020_jobs_migration_roundtrip(tmp_path: Path) -> None:
             fks = conn.execute(text("PRAGMA foreign_key_list('background_jobs')")).all()
             assert any(row[2] == "tasks" and row[3] == "task_id" for row in fks)
 
-        command.downgrade(config, "-1")
+        command.downgrade(config, "0019_unified_changeset")
         with engine.connect() as conn:
             assert "background_jobs" not in inspect(conn).get_table_names()
             task_columns = {
@@ -326,6 +327,141 @@ def test_0020_jobs_migration_roundtrip(tmp_path: Path) -> None:
             assert "background_jobs" in inspect(conn).get_table_names()
             assert conn.execute(text("SELECT count(*) FROM tasks")).scalar_one() == 1
             assert conn.execute(text("SELECT count(*) FROM background_jobs")).scalar_one() == 0
+    finally:
+        engine.dispose()
+
+
+def test_0021_billing_ledger_and_legacy_drop_roundtrip(tmp_path: Path) -> None:
+    """M5-A：0020 -> seed -> 0021（归属字段 + 账本表 + 删废表）-> downgrade -1 -> upgrade head。"""
+    url = f"sqlite:///{(tmp_path / 'm5a-roundtrip.db').as_posix()}"
+    config = _config(url)
+
+    command.upgrade(config, "0020_jobs_and_llm_budget")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO tasks (id, status, goal, content_review, auto_apply_edits, "
+                    "created_at, updated_at) VALUES "
+                    "('t1', 'created', 'm5a migration', 0, 0, "
+                    "'2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO patch_plans (id, task_id, status, base_artifact_id, "
+                    "base_sha256, operations, skipped, created_at) VALUES "
+                    "('plan_1', 't1', 'draft', 'art_base', 'sha_base', '[]', '[]', "
+                    "'2026-01-01 00:00:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO suggestion_plans (id, task_id, status, base_artifact_id, "
+                    "base_sha256, suggestion_ids, operations, skipped, created_at) VALUES "
+                    "('splan_1', 't1', 'draft', 'art_base', 'sha_base', '[]', '[]', '[]', "
+                    "'2026-01-01 00:00:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO model_calls (id, task_id, provider, model, prompt_template, "
+                    "purpose, status, attempts, latency_ms, prompt_chars, response_chars, "
+                    "prompt_sha256, destination, created_at) VALUES "
+                    "('mc_1', 't1', 'mock', 'mock-echo-1', 'test', 'agent', 'succeeded', 1, "
+                    "1.0, 10, 10, 'abc', 'local', '2026-01-01 00:00:00')"
+                )
+            )
+
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            tables = set(inspect(conn).get_table_names())
+            assert "usage_ledger" in tables
+            assert "patch_plans" not in tables
+            assert "suggestion_plans" not in tables
+            # 活跃表建议与修改提案必须保留
+            assert "suggestions" in tables and "edits" in tables
+            task_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info('tasks')")).all()
+            }
+            assert {"owner_id", "org_id"} <= task_columns
+            call_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info('model_calls')")).all()
+            }
+            assert {"owner_id", "org_id"} <= call_columns
+            # 存量行靠 server_default 回填为 local-user
+            assert (
+                conn.execute(text("SELECT owner_id FROM tasks WHERE id='t1'")).scalar_one()
+                == "local-user"
+            )
+            assert (
+                conn.execute(text("SELECT owner_id FROM model_calls WHERE id='mc_1'")).scalar_one()
+                == "local-user"
+            )
+            ledger_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info('usage_ledger')")).all()
+            }
+            assert {
+                "id",
+                "owner_id",
+                "org_id",
+                "task_id",
+                "feature",
+                "provider",
+                "model_name",
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "token_source",
+                "unit_price_input_per_1k",
+                "unit_price_output_per_1k",
+                "cost_amount",
+                "currency",
+                "created_at",
+            } <= ledger_columns
+            fks = conn.execute(text("PRAGMA foreign_key_list('usage_ledger')")).all()
+            assert any(row[2] == "tasks" and row[3] == "task_id" for row in fks)
+            conn.execute(
+                text(
+                    "INSERT INTO usage_ledger (id, task_id, feature, provider, model_name, "
+                    "prompt_tokens, completion_tokens, total_tokens, token_source, "
+                    "unit_price_input_per_1k, unit_price_output_per_1k, cost_amount, "
+                    "created_at) VALUES "
+                    "('usage_1', 't1', 'chat', 'mock', 'mock-echo-1', 10, 5, 15, "
+                    "'reported', 1.0, 2.0, 0.02, '2026-01-01 00:00:00')"
+                )
+            )
+
+        command.downgrade(config, "-1")
+        with engine.connect() as conn:
+            tables = set(inspect(conn).get_table_names())
+            assert "usage_ledger" not in tables
+            assert "patch_plans" in tables and "suggestion_plans" in tables
+            task_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info('tasks')")).all()
+            }
+            assert "owner_id" not in task_columns and "org_id" not in task_columns
+            call_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info('model_calls')")).all()
+            }
+            assert "owner_id" not in call_columns and "org_id" not in call_columns
+            # 旧表结构完整恢复（含外键与索引）
+            assert conn.execute(text("SELECT count(*) FROM patch_plans")).scalar_one() == 0
+            assert conn.execute(text("SELECT count(*) FROM suggestion_plans")).scalar_one() == 0
+            for table in ("patch_plans", "suggestion_plans"):
+                fks = conn.execute(text(f"PRAGMA foreign_key_list('{table}')")).all()
+                assert any(row[2] == "tasks" and row[3] == "task_id" for row in fks)
+            assert conn.execute(text("SELECT count(*) FROM tasks")).scalar_one() == 1
+            assert conn.execute(text("SELECT count(*) FROM model_calls")).scalar_one() == 1
+
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            tables = set(inspect(conn).get_table_names())
+            assert "usage_ledger" in tables
+            assert "patch_plans" not in tables and "suggestion_plans" not in tables
+            assert conn.execute(text("SELECT count(*) FROM tasks")).scalar_one() == 1
+            assert conn.execute(text("SELECT count(*) FROM usage_ledger")).scalar_one() == 0
     finally:
         engine.dispose()
 

@@ -321,7 +321,10 @@ def _runtime(request: Request, session: Session) -> TaskRuntime:
     if isinstance(base_recorder, SqlModelCallRecorder):
         # 步骤流在请求事务内执行：模型调用审计复用请求 session，避免 SQLite 写锁互斥，
         # 也让业务写、审计与幂等记录保持同一事务。
-        gateway = gateway.with_recorder(SessionModelCallRecorder(session))
+        billing_config = getattr(request.app.state, "billing_config", None)
+        gateway = gateway.with_recorder(
+            SessionModelCallRecorder(session, billing_config=billing_config)
+        )
     return TaskRuntime(
         TaskStore(session),
         registry=build_tool_registry(lookup),

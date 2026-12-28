@@ -7,11 +7,11 @@ from app.models.agent import (
     EventRow,
     IdempotencyRow,
     ModelCallRow,
-    PatchPlanRow,
     RulePackRow,
     StepRow,
     SuggestionRow,
     TaskRow,
+    UsageLedgerRow,
 )
 
 __all__ = [
@@ -21,9 +21,9 @@ __all__ = [
     "EventRow",
     "IdempotencyRow",
     "ModelCallRow",
-    "PatchPlanRow",
     "RulePackRow",
     "StepRow",
     "SuggestionRow",
     "TaskRow",
+    "UsageLedgerRow",
 ]

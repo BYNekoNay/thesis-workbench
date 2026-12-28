@@ -7,6 +7,8 @@
 - ``rule_pack``：任务当时确认的规则包版本与规则内容；
 - ``confirmations``：所有确认单（决议、时间、条目）；
 - ``patch_plans`` / ``derived_artifacts``：修复计划、应用结果与逐条变更；
+  （``patch_plans`` / ``suggestion_plans`` 字段为向后兼容的 ChangeSet 投影视图，
+  原历史表已在迁移 0021 中下线，不再直接读取旧表）
 - ``model_calls``：只含元数据与哈希，不含提示词、正文或 Key；
 - ``suggestions``：润色建议与逐条决策；
 - ``events``：append-only 事件流（落库前已脱敏）。

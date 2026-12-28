@@ -40,6 +40,14 @@ OBJECT_KIND = {"figure": NodeKind.figure, "table": NodeKind.table, "equation": N
 SEVERITY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
 
+def is_inline_formula_figure(node: Any) -> bool:
+    """行内公式图（夹在正文文字里的小图/OLE）不是插图，不参与图题注/正文引用配对。"""
+    if node.kind is not NodeKind.figure:
+        return False
+    meta = node.meta or {}
+    return bool(meta.get("inline_formula")) or meta.get("object_role") == "inline_formula"
+
+
 @dataclass(frozen=True, slots=True)
 class SourceObject:
     kind: str
@@ -171,6 +179,8 @@ def _nearest_object(
             if not 0 <= candidate_index < len(ir.nodes):
                 continue
             node = ir.nodes[candidate_index]
+            if is_inline_formula_figure(node):
+                continue
             if claimed_ids and node.id in claimed_ids:
                 continue
             for kind, node_kind in OBJECT_KIND.items():
@@ -394,6 +404,9 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
 
         for kind, node_kind in OBJECT_KIND.items():
             if node.kind is node_kind:
+                # 行内公式图不是独立插图：不计入图表对象，不触发图题注/未引用告警。
+                if is_inline_formula_figure(node):
+                    break
                 objects.append(SourceObject(kind=kind, node_id=node.id, locator=node.locator.uri))
                 break
 
@@ -782,5 +795,6 @@ __all__ = [
     "SourceObject",
     "bare_caption",
     "build_relations",
+    "is_inline_formula_figure",
     "parse_caption",
 ]

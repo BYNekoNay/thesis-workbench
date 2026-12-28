@@ -34,6 +34,11 @@ class TaskRow(Base):
     __tablename__ = "tasks"
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    # 个人归属（M5-A）：默认单机本用户；org_id 为未来机构/团队扩展预留。
+    owner_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="local-user", server_default="local-user", index=True
+    )
+    org_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     goal: Mapped[str] = mapped_column(Text, nullable=False)
     current_step_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -169,6 +174,10 @@ class ModelCallRow(Base):
     __tablename__ = "model_calls"
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="local-user", server_default="local-user", index=True
+    )
+    org_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     task_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     step_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     provider: Mapped[str] = mapped_column(String(60), nullable=False)
@@ -209,27 +218,6 @@ class RulePackRow(Base):
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class PatchPlanRow(Base):
-    """待确认/已应用的修复计划。计划本身不可变，应用结果单独记录。"""
-
-    __tablename__ = "patch_plans"
-
-    id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    task_id: Mapped[str] = mapped_column(
-        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    status: Mapped[str] = mapped_column(String(16), nullable=False)
-    base_artifact_id: Mapped[str] = mapped_column(String(40), nullable=False)
-    base_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    operations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
-    skipped: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
-    applied_artifact_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
-    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
 class SuggestionRow(Base):
     """段落润色建议。建议本身不可变，只改 status（pending/needs_review/accepted/rejected）。"""
 
@@ -252,28 +240,6 @@ class SuggestionRow(Base):
     model_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
-class SuggestionPlanRow(Base):
-    """润色应用计划：操作快照不可变，确认后才允许 apply。"""
-
-    __tablename__ = "suggestion_plans"
-
-    id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    task_id: Mapped[str] = mapped_column(
-        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    status: Mapped[str] = mapped_column(String(16), nullable=False)
-    base_artifact_id: Mapped[str] = mapped_column(String(40), nullable=False)
-    base_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    suggestion_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
-    operations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
-    skipped: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
-    applied_artifact_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
-    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class EditRow(Base):
@@ -496,6 +462,45 @@ class BackgroundJobRow(Base):
     )
 
 
+class UsageLedgerRow(Base):
+    """个人 AI Token 计量与扣费账本（M5-A）。
+
+    一条记录对应一次真实获得模型响应的调用（succeeded / degraded）。
+    ``unit_price_*`` 与 ``cost_amount`` 在写入时按当时单价表快照锁死，
+    后续调价不会改写历史账单；``token_source`` 标记 Token 是模型上报还是按字符估算。
+    """
+
+    __tablename__ = "usage_ledger"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="local-user", server_default="local-user", index=True
+    )
+    org_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    feature: Mapped[str] = mapped_column(String(24), nullable=False)
+    provider: Mapped[str] = mapped_column(String(60), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    token_source: Mapped[str] = mapped_column(String(16), nullable=False, default="reported")
+    unit_price_input_per_1k: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    unit_price_output_per_1k: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    cost_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    currency: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="CNY", server_default="CNY"
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("ix_usage_ledger_owner_feature", "owner_id", "feature"),
+        Index("ix_usage_ledger_owner_created", "owner_id", "created_at"),
+    )
+
+
 __all__ = [
     "ArtifactRow",
     "BackgroundJobRow",
@@ -510,10 +515,9 @@ __all__ = [
     "IssueDecisionRow",
     "MessageRow",
     "ModelCallRow",
-    "PatchPlanRow",
     "RulePackRow",
     "StepRow",
-    "SuggestionPlanRow",
     "SuggestionRow",
     "TaskRow",
+    "UsageLedgerRow",
 ]

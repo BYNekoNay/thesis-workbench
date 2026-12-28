@@ -23,6 +23,7 @@ from app import __version__
 from app.api.analysis import router as analysis_router
 from app.api.artifacts import router as artifacts_router
 from app.api.audit_export import router as audit_export_router
+from app.api.billing import router as billing_router
 from app.api.catalog import router as catalog_router
 from app.api.changesets import router as changesets_router
 from app.api.conversations import router as conversations_router
@@ -42,6 +43,7 @@ from app.core.logging import configure_logging
 from app.core.tickets import authorize_ticket
 from app.persistence.db import create_engine_from_settings, make_session_factory
 from app.persistence.model_calls import SqlModelCallRecorder
+from app.services.billing import build_billing_config
 from app.services.jobs import JobDeps, build_job_runner
 from app.services.llm_budget import make_budget_guard
 from app.storage.local import LocalArtifactStore
@@ -117,8 +119,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = make_session_factory(app.state.engine)
     app.state.tool_registry = build_tool_registry()
     app.state.artifact_store = LocalArtifactStore(resolved.artifact_root)
+    app.state.billing_config = build_billing_config(resolved)
     app.state.model_gateway = build_model_gateway(
-        resolved, SqlModelCallRecorder(app.state.session_factory)
+        resolved,
+        SqlModelCallRecorder(app.state.session_factory, billing_config=app.state.billing_config),
     ).with_budget_guard(make_budget_guard(app.state.session_factory, resolved))
 
     # 异步作业：零 Redis 默认进程内线程执行器 + 持久化状态（M4-B）。
@@ -197,6 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(issues_router)
     app.include_router(changesets_router)
     app.include_router(jobs_router)
+    app.include_router(billing_router)
 
     @app.get("/", include_in_schema=False)
     def index() -> dict[str, str]:
