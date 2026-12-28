@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import sys
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +63,15 @@ def main(argv: list[str] | None = None) -> int:
                 "请运行 python scripts/export_openapi.py 后提交更新。",
                 file=sys.stderr,
             )
+            diff = difflib.unified_diff(
+                current.splitlines(keepends=True),
+                rendered.splitlines(keepends=True),
+                fromfile=str(target),
+                tofile="rendered-openapi.json",
+                n=3,
+            )
+            print("差异前 60 行：", file=sys.stderr)
+            print("".join(islice(diff, 60)), file=sys.stderr, end="")
             return 1
         print(f"OpenAPI 契约一致：{target}")
         return 0

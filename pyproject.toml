@@ -9,11 +9,11 @@ description = "论文规范工作台：把学校规范变成带证据的规则�
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.115,<1.0",
+    "fastapi==0.169.0",
     "uvicorn[standard]>=0.32,<1.0",
-    "pydantic>=2.9,<3",
+    "pydantic==2.14.4",
     "pydantic-settings>=2.6,<3",
-    "sqlalchemy>=2.0.36,<3",
+    "sqlalchemy==2.1.10",
     "alembic>=1.14,<2",
     "psycopg[binary]>=3.2,<4",
     "redis>=5.2,<7",

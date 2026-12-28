@@ -443,6 +443,7 @@
           "file": {
             "contentMediaType": "application/octet-stream",
             "description": "DOCX 或 PDF",
+            "format": "binary",
             "title": "File",
             "type": "string"
           },

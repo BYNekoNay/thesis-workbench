@@ -95,9 +95,13 @@ def check_database(engine: Engine, *, timeout_s: float = 5.0) -> CheckResult:
             timeout_ms = max(1, int(timeout_s * 1000))
             if dialect == "sqlite":
                 conn.execute(text(f"PRAGMA busy_timeout = {timeout_ms}"))
+                # SELECT 1 不读取数据库文件；查询 schema 表才会真正触发锁竞争与文件可达性校验。
+                conn.execute(text("SELECT 1 FROM sqlite_master LIMIT 1"))
             elif dialect.startswith("postgresql"):
                 conn.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
-            conn.execute(text("SELECT 1"))
+                conn.execute(text("SELECT 1"))
+            else:
+                conn.execute(text("SELECT 1"))
         version = "?"
         try:
             with engine.connect() as conn:
