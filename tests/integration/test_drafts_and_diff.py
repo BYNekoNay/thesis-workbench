@@ -360,7 +360,7 @@ def test_0022_migration_roundtrip_with_seed(tmp_path: Path) -> None:
                 == 1
             )
 
-        command.downgrade(config, "-1")
+        command.downgrade(config, "0021_billing_ledger_and_drop_legacy_tables")
         with engine.connect() as conn:
             tables = set(inspect(conn).get_table_names())
             assert "thesis_drafts" not in tables

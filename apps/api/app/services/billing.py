@@ -84,6 +84,7 @@ class BillingConfig:
     default_input_per_1k: float = 0.0
     default_output_per_1k: float = 0.0
     currency: str = DEFAULT_CURRENCY
+    wallet_enforce_balance: bool = False
 
     def price_for(self, provider: str, model_name: str) -> ModelPrice:
         candidates = (
@@ -135,6 +136,7 @@ def build_billing_config(settings: Any | None) -> BillingConfig:
             0.0, float(getattr(settings, "billing_default_output_per_1k", 0.0))
         ),
         currency=str(getattr(settings, "billing_currency", DEFAULT_CURRENCY) or DEFAULT_CURRENCY),
+        wallet_enforce_balance=bool(getattr(settings, "wallet_enforce_balance", False)),
     )
 
 
@@ -332,6 +334,19 @@ def record_usage_for_call(
         created_at=now or utcnow(),
     )
     session.add(row)
+    # M6-A：记账成功后同步扣减个人点数钱包（钱包存在或开启扣费限制时）。
+    from app.services.wallet import consume_wallet_tokens, wallet_exists
+
+    if cfg.wallet_enforce_balance or wallet_exists(session, owner_id):
+        consume_wallet_tokens(
+            session,
+            owner_id,
+            tokens.total_tokens,
+            ref_id=row.id,
+            note=f"{row.feature}:{provider}/{model_name}".strip("/"),
+            create_if_missing=cfg.wallet_enforce_balance,
+            now=row.created_at,
+        )
     return row
 
 

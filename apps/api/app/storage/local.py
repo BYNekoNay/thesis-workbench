@@ -322,6 +322,7 @@ class LocalArtifactStore:
         referenced_paths: AbstractSet[str],
         referenced_sha256: AbstractSet[str] = frozenset(),
         temp_max_age_seconds: int = DEFAULT_TEMP_MAX_AGE_SECONDS,
+        orphan_max_age_seconds: int = 0,
         execute: bool = False,
         now: float | None = None,
     ) -> ArtifactGcReport:
@@ -349,9 +350,10 @@ class LocalArtifactStore:
                 continue
             scanned_files += 1
             relative = path.relative_to(self.root).as_posix()
-            size = path.stat().st_size
+            stat = path.stat()
+            size = stat.st_size
             if relative.startswith("tmp/"):
-                if current - path.stat().st_mtime > temp_max_age_seconds:
+                if current - stat.st_mtime > temp_max_age_seconds:
                     expired_temp_paths.append(relative)
                     expired_temp_bytes += size
                 continue
@@ -359,6 +361,8 @@ class LocalArtifactStore:
             digest = stem if _SHA256_NAME_RE.fullmatch(stem) else _file_sha256(path)
             if relative in refs or digest in ref_shas:
                 referenced_files += 1
+                continue
+            if orphan_max_age_seconds > 0 and current - stat.st_mtime <= orphan_max_age_seconds:
                 continue
             orphan_paths.append(relative)
             orphan_bytes += size

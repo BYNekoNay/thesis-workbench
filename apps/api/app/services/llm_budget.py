@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
 from app.models.agent import ModelCallRow, TaskRow
+from app.services.wallet import check_wallet_balance
 from model_gateway.errors import BudgetExceeded
 
 _COUNTED_STATUSES = ("succeeded", "degraded")
@@ -54,7 +55,7 @@ def task_llm_limits(session: Session, task_id: str, settings: Settings) -> tuple
 
 
 def check_llm_budget(session: Session, task_id: str, settings: Settings) -> None:
-    """超限抛 ``BudgetExceeded``；未超限静默返回。"""
+    """超限抛 ``BudgetExceeded``；钱包余额不足抛 ``QuotaExceeded``；否则静默返回。"""
     used_calls, used_tokens = task_llm_usage(session, task_id)
     max_calls, max_tokens = task_llm_limits(session, task_id, settings)
     if used_calls >= max_calls or used_tokens >= max_tokens:
@@ -69,6 +70,10 @@ def check_llm_budget(session: Session, task_id: str, settings: Settings) -> None
                 "max_tokens": max_tokens,
             },
         )
+    if bool(getattr(settings, "wallet_enforce_balance", False)):
+        task = session.get(TaskRow, task_id)
+        owner_id = (getattr(task, "owner_id", None) if task is not None else None) or "local-user"
+        check_wallet_balance(session, owner_id, enforce=True)
 
 
 def make_budget_guard(

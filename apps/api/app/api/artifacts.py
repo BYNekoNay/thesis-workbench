@@ -253,6 +253,7 @@ def download_artifact(artifact_id: str, request: Request, session: SessionDep) -
     row = session.get(ArtifactRow, artifact_id)
     if row is None or row.storage_path is None:
         raise NotFoundError("文件 Artifact", artifact_id)
+    TaskStore(session).require_task(row.task_id)
 
     path = request.app.state.artifact_store.resolve(row.storage_path)
     return FileResponse(
@@ -273,6 +274,7 @@ def create_artifact_download_ticket(
     row = session.get(ArtifactRow, artifact_id)
     if row is None or row.storage_path is None:
         raise NotFoundError("文件 Artifact", artifact_id)
+    TaskStore(session).require_task(row.task_id)
     ticket, ttl = issue_for_settings(
         request.app.state.settings, scope="artifact_download", artifact_id=row.id
     )

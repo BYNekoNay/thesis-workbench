@@ -25,10 +25,11 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.agent.runtime import TaskRuntime, TaskView
+from app.core.auth_context import get_auth_context
 from app.core.errors import ApiError
 from app.core.tickets import TicketOut, issue_for_settings
 from app.domain.confirmation import Decision
-from app.domain.errors import DomainError, NotFoundError
+from app.domain.errors import DomainError
 from app.domain.events import Actor, EventType, PendingEvent
 from app.domain.task import TERMINAL_STATUSES
 from app.models.agent import ArtifactRow, EventRow, TaskRow
@@ -113,6 +114,7 @@ class TaskOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    owner_id: str = "local-user"
     status: str
     goal: str
     current_step_id: str | None = None
@@ -372,10 +374,12 @@ def list_tasks(
     session: SessionDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> TaskListOut:
+    statement = select(TaskRow)
+    context = get_auth_context()
+    if context is not None and context.enforce_ownership and not context.is_admin:
+        statement = statement.where(TaskRow.owner_id == context.owner_id)
     rows = (
-        session.execute(select(TaskRow).order_by(TaskRow.created_at.desc()).limit(limit))
-        .scalars()
-        .all()
+        session.execute(statement.order_by(TaskRow.created_at.desc()).limit(limit)).scalars().all()
     )
     return TaskListOut(tasks=[TaskOut.model_validate(row) for row in rows])
 
@@ -546,15 +550,12 @@ def create_task_events_ticket(task_id: str, request: Request, session: SessionDe
 
 def _require_task(factory: Any, task_id: str) -> None:
     with factory() as session:
-        if session.get(TaskRow, task_id) is None:
-            raise NotFoundError("任务", task_id)
+        TaskStore(session).require_task(task_id)
 
 
 def _poll_events(factory: Any, task_id: str, after_seq: int) -> tuple[list[dict[str, Any]], bool]:
     with factory() as session:
-        task = session.get(TaskRow, task_id)
-        if task is None:
-            raise NotFoundError("任务", task_id)
+        task = TaskStore(session).require_task(task_id)
         rows = (
             session.execute(
                 select(EventRow)

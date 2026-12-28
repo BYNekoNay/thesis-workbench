@@ -61,6 +61,13 @@ export type AuditRunOut = {
   warnings?: Array<string>;
 };
 
+export type AuthTokenOut = {
+  access_token: string;
+  expires_in: number;
+  token_type?: string;
+  user: UserOut;
+};
+
 export type AutoApplyIn = {
   enabled: boolean;
 };
@@ -437,6 +444,14 @@ export type ExtractRulesFromSpecOut = {
   warnings: Array<string>;
 };
 
+export type GenerateRedemptionCodesIn = {
+  count?: number;
+  expires_at?: string | null;
+  grant_tokens: number;
+  max_uses?: number;
+  note?: string | null;
+};
+
 export type HTTPValidationError = {
   detail?: Array<ValidationError>;
 };
@@ -506,6 +521,22 @@ export type LivenessOut = {
   version: string;
 };
 
+export type LoginIn = {
+  password: string;
+  username: string;
+};
+
+export type MeOut = {
+  auth_mode: string;
+  created_at?: string | null;
+  email?: string | null;
+  id: string;
+  is_active?: boolean;
+  role: string;
+  updated_at?: string | null;
+  username: string;
+};
+
 export type MediaIntegrity = {
   base_figures?: number;
   base_inline_formulas?: number;
@@ -568,6 +599,43 @@ export type ParagraphDiffItem = {
 export type PatchChangeSetItemsIn = {
   decisions?: Array<ChangeSetItemDecisionIn>;
   selected_item_ids?: Array<string> | null;
+};
+
+export type RedeemIn = {
+  code: string;
+};
+
+export type RedeemOut = {
+  code: string;
+  delta_tokens: number;
+  granted_tokens: number;
+  owner_id: string;
+  token_balance: number;
+  total_consumed_tokens: number;
+  total_granted_tokens: number;
+  transaction: WalletTransactionOut;
+};
+
+export type RedemptionCodeOut = {
+  code: string;
+  created_at: string;
+  expires_at?: string | null;
+  grant_tokens: number;
+  id: string;
+  is_active: boolean;
+  max_uses: number;
+  note?: string | null;
+  used_count: number;
+};
+
+export type RedemptionCodesOut = {
+  codes: Array<RedemptionCodeOut>;
+};
+
+export type RegisterIn = {
+  email?: string | null;
+  password: string;
+  username: string;
 };
 
 export type RelationsOut = {
@@ -822,6 +890,7 @@ export type TaskOut = {
   id: string;
   max_llm_calls?: number | null;
   max_llm_tokens?: number | null;
+  owner_id?: string;
   pause_reason?: string | null;
   source_artifact_ids?: Array<string>;
   status: string;
@@ -949,6 +1018,16 @@ export type UsageSummaryOut = {
   total_tokens: number;
 };
 
+export type UserOut = {
+  created_at: string;
+  email?: string | null;
+  id: string;
+  is_active: boolean;
+  role: string;
+  updated_at: string;
+  username: string;
+};
+
 export type ValidationError = {
   ctx?: Record<string, unknown>;
   input?: unknown;
@@ -968,4 +1047,31 @@ export type VisualDiffOut = {
   revised_pages: number;
   ticket?: string;
   ticket_expires_in?: number;
+};
+
+export type WalletOut = {
+  owner_id: string;
+  token_balance: number;
+  total_consumed_tokens: number;
+  total_granted_tokens: number;
+  updated_at: string;
+  wallet_enforce_balance: boolean;
+};
+
+export type WalletTransactionOut = {
+  balance_after: number;
+  created_at: string;
+  delta_tokens: number;
+  id: string;
+  kind: string;
+  note?: string | null;
+  owner_id: string;
+  ref_id?: string | null;
+};
+
+export type WalletTransactionsOut = {
+  items: Array<WalletTransactionOut>;
+  limit: number;
+  offset: number;
+  total: number;
 };

@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -22,6 +23,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -461,6 +463,14 @@ class BackgroundJobRow(Base):
         Index("ix_background_jobs_task_status", "task_id", "status"),
     )
 
+    @property
+    def error_code(self) -> str | None:
+        return self.error.get("code") if isinstance(self.error, dict) else None
+
+    @property
+    def error_message(self) -> str | None:
+        return self.error.get("message") if isinstance(self.error, dict) else None
+
 
 class UsageLedgerRow(Base):
     """个人 AI Token 计量与扣费账本（M5-A）。
@@ -523,6 +533,78 @@ class ThesisDraftRow(Base):
     __table_args__ = (UniqueConstraint("task_id", name="uq_thesis_drafts_task_id"),)
 
 
+class UserRow(Base):
+    """C 端个人账号（M6-A）：scrypt 密码摘要 + HS256 JWT 登录。"""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    email: Mapped[str | None] = mapped_column(String(120), nullable=True, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    role: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="user", server_default="user"
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class UserWalletRow(Base):
+    """个人点数钱包（M6-A）：每个 owner_id 一行，余额扣减最低归零。"""
+
+    __tablename__ = "user_wallets"
+
+    owner_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    token_balance: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    total_granted_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    total_consumed_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WalletTransactionRow(Base):
+    """钱包流水（M6-A）：赠送、兑换、消费等每一笔变动都留痕。"""
+
+    __tablename__ = "wallet_transactions"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    delta_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    balance_after: Mapped[int] = mapped_column(Integer, nullable=False)
+    ref_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_wallet_transactions_owner_created", "owner_id", "created_at"),)
+
+
+class RedemptionCodeRow(Base):
+    """点数兑换码（M6-A）：支持批量生成、次数上限与过期时间。"""
+
+    __tablename__ = "redemption_codes"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    grant_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_uses: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    used_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 __all__ = [
     "ArtifactRow",
     "BackgroundJobRow",
@@ -537,10 +619,14 @@ __all__ = [
     "IssueDecisionRow",
     "MessageRow",
     "ModelCallRow",
+    "RedemptionCodeRow",
     "RulePackRow",
     "StepRow",
     "SuggestionRow",
     "TaskRow",
     "ThesisDraftRow",
     "UsageLedgerRow",
+    "UserRow",
+    "UserWalletRow",
+    "WalletTransactionRow",
 ]

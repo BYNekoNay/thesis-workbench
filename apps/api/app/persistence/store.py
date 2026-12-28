@@ -21,6 +21,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.auth_context import current_owner_id, get_auth_context
 from app.domain.confirmation import ConfirmationKind, ConfirmationStatus
 from app.domain.errors import ConflictError, NotFoundError
 from app.domain.events import EVENT_SCHEMA_VERSION, PendingEvent
@@ -71,10 +72,19 @@ class TaskStore:
 
     # ------------------------------------------------------------------ 任务
 
-    def create_task(self, goal: str, *, content_review: bool = False) -> TaskRow:
+    def create_task(
+        self,
+        goal: str,
+        *,
+        content_review: bool = False,
+        owner_id: str | None = None,
+        org_id: str | None = None,
+    ) -> TaskRow:
         timestamp = utcnow()
         task = TaskRow(
             id=new_id("task"),
+            owner_id=owner_id or current_owner_id(),
+            org_id=org_id,
             status=TaskStatus.created.value,
             goal=goal,
             content_review=content_review,
@@ -88,6 +98,15 @@ class TaskStore:
     def require_task(self, task_id: str) -> TaskRow:
         task = self.session.get(TaskRow, task_id)
         if task is None:
+            raise NotFoundError("任务", task_id)
+        context = get_auth_context()
+        if (
+            context is not None
+            and context.enforce_ownership
+            and not context.is_admin
+            and (task.owner_id or "local-user") != context.owner_id
+        ):
+            # 跨用户访问按不存在处理，返回 404 防止越权探测。
             raise NotFoundError("任务", task_id)
         return task
 

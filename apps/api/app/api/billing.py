@@ -15,10 +15,13 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
 
 from app.api.tasks import NullableUtcDateTime, SessionDep, UtcDateTime
-from app.domain.errors import DomainError
+from app.core.auth_context import get_auth_context
+from app.domain.errors import DomainError, NotFoundError
 from app.models.agent import UsageLedgerRow
+from app.persistence.store import TaskStore
 from app.services.billing import (
     DEFAULT_CURRENCY,
     UsageBreakdown,
@@ -145,6 +148,22 @@ def _validate_range(start: datetime | None, end: datetime | None) -> None:
         )
 
 
+def _resolve_usage_scope(
+    session: Session,
+    owner_id: str | None,
+    task_id: str | None,
+) -> tuple[str | None, str | None]:
+    """登录用户强制按当前 owner 隔离；跨用户 task_id 返回 404，admin 保留全局过滤。"""
+    context = get_auth_context()
+    if context is None or not context.enforce_ownership or context.is_admin:
+        return owner_id, task_id
+    if task_id:
+        TaskStore(session).require_task(task_id)
+    if owner_id and owner_id != context.owner_id:
+        raise NotFoundError("用量账本", owner_id)
+    return context.owner_id, task_id
+
+
 def _iso_utc(value: datetime | None) -> str:
     if value is None:
         return ""
@@ -194,6 +213,7 @@ def usage_summary(
     end: datetime | None = None,
 ) -> UsageSummaryOut:
     _validate_range(start, end)
+    owner_id, task_id = _resolve_usage_scope(session, owner_id, task_id)
     summary = summarize_usage(session, owner_id=owner_id, task_id=task_id, start=start, end=end)
     currency = getattr(
         getattr(request.app.state, "billing_config", None), "currency", DEFAULT_CURRENCY
@@ -239,6 +259,7 @@ def usage_ledger(
     format: Literal["json", "csv"] = "json",
 ) -> UsageLedgerPageOut | Response:
     _validate_range(start, end)
+    owner_id, task_id = _resolve_usage_scope(session, owner_id, task_id)
     if format == "csv":
         rows = all_usage_rows(session, owner_id=owner_id, task_id=task_id, start=start, end=end)
         return Response(

@@ -90,8 +90,50 @@ class Settings(BaseSettings):
     billing_price_table: dict[str, dict[str, float]] = Field(default_factory=dict)
     billing_default_input_per_1k: float = Field(default=0.0, ge=0)
     billing_default_output_per_1k: float = Field(default=0.0, ge=0)
+    # ---- M6-A：C 端账号、点数钱包、限流与后台 GC --------------------------------
+    auth_enabled: bool = Field(
+        default=False,
+        description="启用 C 端账号认证；local/test 未显式开启时继续使用 local-user 零摩擦模式",
+    )
+    auth_jwt_secret: SecretStr | None = Field(
+        default=None,
+        description="HS256 JWT 签名密钥；未配置时可回退 api_token，非 local/test 两者皆空拒绝签发",
+    )
+    auth_jwt_ttl_seconds: int = Field(
+        default=7 * 24 * 60 * 60,
+        ge=300,
+        le=30 * 24 * 60 * 60,
+        description="访问令牌有效期（秒，5 分钟 ~ 30 天）",
+    )
+    wallet_enforce_balance: bool = Field(
+        default=False,
+        description="是否开启点数钱包余额扣费限制（关闭时仅记账不拦截调用）",
+    )
+    wallet_signup_bonus_tokens: int = Field(
+        default=50000,
+        ge=0,
+        description="新用户注册赠送体验 Token 数",
+    )
+    rate_limit_enabled: bool = Field(
+        default=True,
+        description="启用纯内存滑动窗口限流（app_env=test 未显式开启时默认关闭）",
+    )
+    artifact_gc_enabled: bool = Field(default=False, description="启用后台磁盘产物 GC 线程")
+    artifact_gc_retention_days: int = Field(
+        default=14, ge=1, le=365, description="孤儿/临时产物保留天数"
+    )
+    artifact_gc_interval_seconds: int = Field(
+        default=3600, ge=60, description="后台 GC 扫描间隔（秒）"
+    )
 
     # ---------------------------------------------------------------- 校验
+
+    @field_validator("auth_jwt_secret", mode="before")
+    @classmethod
+    def _blank_auth_jwt_secret_is_unset(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("database_url")
     @classmethod
@@ -195,6 +237,15 @@ class Settings(BaseSettings):
     @property
     def is_testing(self) -> bool:
         return self.app_env in {AppEnv.test, AppEnv.ci}
+
+    @property
+    def rate_limiting_active(self) -> bool:
+        """测试环境未显式开启时默认关闭限流；显式传 rate_limit_enabled=True 可验证 429。"""
+        if not self.rate_limit_enabled:
+            return False
+        return not (
+            self.app_env is AppEnv.test and "rate_limit_enabled" not in self.model_fields_set
+        )
 
     @property
     def resolved_database_url(self) -> str:

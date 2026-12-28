@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import AppEnv, Settings
 from app.domain.errors import ConflictError, DomainError
 from app.domain.events import Actor, EventType, PendingEvent
-from app.models.agent import BackgroundJobRow
+from app.models.agent import BackgroundJobRow, TaskRow
 from app.persistence.store import TaskStore, new_id, utcnow
 from app.storage.local import LocalArtifactStore
 
@@ -569,6 +569,53 @@ def build_job_runner(settings: Settings) -> JobRunner:
     )
 
 
+def recover_stale_jobs(session_factory: sessionmaker[Session]) -> int:
+    """启动时回收上一次进程遗留的 queued/running 僵尸作业。
+
+    返回被回收的作业数量。数据库不可达/尚未建表时由调用方捕获异常并不阻断启动。
+    """
+    now = utcnow()
+    message = "服务重启导致任务中断，请重新发起"
+    with session_factory() as session:
+        rows = list(
+            session.execute(
+                select(BackgroundJobRow).where(
+                    BackgroundJobRow.status.in_((JobStatus.queued.value, JobStatus.running.value))
+                )
+            ).scalars()
+        )
+        if not rows:
+            return 0
+        store = TaskStore(session)
+        for row in rows:
+            row.status = JobStatus.failed.value
+            row.stage = "failed"
+            row.message = message
+            row.error = {
+                "code": "server_restarted",
+                "message": message,
+                "details": {},
+            }
+            row.finished_at = now
+            if session.get(TaskRow, row.task_id) is not None:
+                store.append_event(
+                    row.task_id,
+                    PendingEvent(
+                        type=EventType.job_failed,
+                        payload={
+                            "job_id": row.id,
+                            "kind": row.kind,
+                            "status": JobStatus.failed.value,
+                            "error_code": "server_restarted",
+                            "error_message": message,
+                        },
+                        actor=Actor.system,
+                    ),
+                )
+        session.commit()
+        return len(rows)
+
+
 # ---------------------------------------------------------------- 作业 CRUD（请求事务内）
 
 
@@ -612,6 +659,8 @@ class JobService:
             from app.domain.errors import NotFoundError
 
             raise NotFoundError("作业", job_id)
+        # 跨用户访问按任务归属校验，越权统一 404 防探测（M6-A）。
+        self.store.require_task(row.task_id)
         return row
 
     def request_cancel(self, job_id: str) -> BackgroundJobRow:

@@ -1,7 +1,8 @@
 """产物磁盘垃圾回收（Storage GC）。
 
 默认 ``--dry-run`` 只扫描并输出可回收字节数；显式 ``--execute`` 才删除
-数据库中无引用的孤儿文件与超期临时文件。
+数据库中无引用的孤儿文件与超期临时文件。清理核心复用
+``app.services.artifact_gc.run_artifact_gc``，与后台 GC 线程共用同一套规则。
 
 用法::
 
@@ -48,35 +49,35 @@ def main(argv: list[str] | None = None) -> int:
 
     from sqlalchemy import create_engine
     from sqlalchemy.exc import SQLAlchemyError
-    from sqlalchemy.orm import Session
+    from sqlalchemy.orm import Session, sessionmaker
 
     from app.core.config import get_settings
-    from app.persistence.store import TaskStore
+    from app.services.artifact_gc import run_artifact_gc
     from app.storage.local import LocalArtifactStore
 
     settings = get_settings()
     database_url = args.database_url or settings.database_url
     artifact_root = args.artifact_root or settings.artifact_root
 
+    storage = LocalArtifactStore(artifact_root)
     engine = create_engine(database_url)
+    session_factory: sessionmaker[Session] = sessionmaker(
+        bind=engine, class_=Session, expire_on_commit=False, future=True
+    )
     try:
-        with Session(engine) as session:
-            store = TaskStore(session)
-            referenced_paths = store.referenced_storage_paths()
-            referenced_sha256 = store.referenced_storage_sha256()
+        report = run_artifact_gc(
+            session_factory,
+            storage,
+            retention_days=0,
+            execute=execute,
+            temp_max_age_seconds=max(0, int(args.temp_max_age_hours * 3600)),
+        )
     except SQLAlchemyError as exc:
         print(f"读取数据库引用失败：{exc}", file=sys.stderr)
         return 1
     finally:
         engine.dispose()
 
-    storage = LocalArtifactStore(artifact_root)
-    report = storage.collect_garbage(
-        referenced_paths=referenced_paths,
-        referenced_sha256=referenced_sha256,
-        temp_max_age_seconds=max(0, int(args.temp_max_age_hours * 3600)),
-        execute=execute,
-    )
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 

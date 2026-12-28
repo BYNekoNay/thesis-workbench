@@ -6,8 +6,8 @@
 
 from __future__ import annotations
 
-import hmac
 import logging
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -15,7 +15,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -23,6 +22,7 @@ from app import __version__
 from app.api.analysis import router as analysis_router
 from app.api.artifacts import router as artifacts_router
 from app.api.audit_export import router as audit_export_router
+from app.api.auth import router as auth_router
 from app.api.billing import router as billing_router
 from app.api.catalog import router as catalog_router
 from app.api.changesets import router as changesets_router
@@ -39,14 +39,17 @@ from app.api.relations import router as relations_router
 from app.api.rules import router as rules_router
 from app.api.suggestions import router as suggestions_router
 from app.api.tasks import router as tasks_router
+from app.api.wallet import router as wallet_router
+from app.core.auth_middleware import AuthContextMiddleware
 from app.core.config import Settings, get_settings, unknown_env_keys
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
-from app.core.tickets import authorize_ticket
+from app.core.rate_limit import RateLimitMiddleware, SlidingWindowRateLimiter
 from app.persistence.db import create_engine_from_settings, make_session_factory
 from app.persistence.model_calls import SqlModelCallRecorder
+from app.services.artifact_gc import start_artifact_gc_worker
 from app.services.billing import build_billing_config
-from app.services.jobs import JobDeps, build_job_runner
+from app.services.jobs import JobDeps, build_job_runner, recover_stale_jobs
 from app.services.llm_budget import make_budget_guard
 from app.storage.local import LocalArtifactStore
 from app.wiring import build_model_gateway, build_tool_registry
@@ -102,8 +105,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("app.startup", extra={"status": resolved.app_env.value})
         try:
+            recovered = recover_stale_jobs(app.state.session_factory)
+            if recovered:
+                logger.info("jobs.recovered_stale", extra={"count": recovered})
+        except Exception as exc:
+            logger.warning(
+                "jobs.recover_failed",
+                extra={"error": type(exc).__name__, "reason": str(exc)},
+            )
+        gc_stop = threading.Event()
+        gc_thread: threading.Thread | None = None
+        if resolved.artifact_gc_enabled:
+            gc_thread = start_artifact_gc_worker(
+                app.state.session_factory,
+                app.state.artifact_store,
+                retention_days=resolved.artifact_gc_retention_days,
+                interval_seconds=resolved.artifact_gc_interval_seconds,
+                stop_event=gc_stop,
+            )
+        try:
             yield
         finally:
+            if gc_thread is not None:
+                gc_stop.set()
+                gc_thread.join(timeout=2.0)
             runner = getattr(app.state, "job_runner", None)
             if runner is not None:
                 runner.shutdown()
@@ -137,39 +162,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         model_gateway=app.state.model_gateway,
     )
 
-    @app.middleware("http")
-    async def require_api_token(request: Request, call_next: object) -> Response:
-        # OPTIONS 预检与健康检查始终放行；local/test 保持单机零配置体验。
-        if (
-            resolved.app_env.value not in {"local", "test"}
-            and request.method != "OPTIONS"
-            and request.url.path.startswith("/api/v1/")
-            and not request.url.path.startswith("/api/v1/health")
-        ):
-            expected = resolved.api_token.get_secret_value() if resolved.api_token else ""
-            header = request.headers.get("authorization", "")
-            provided = header[7:] if header.lower().startswith("bearer ") else ""
-            bearer_ok = bool(expected) and hmac.compare_digest(provided, expected)
-            ticket = request.query_params.get("ticket", "")
-            # 短期票据只允许用于只读 GET 流/下载/图片，禁止携带 ticket 发起写请求。
-            ticket_ok = (
-                request.method == "GET"
-                and bool(expected)
-                and authorize_ticket(expected, request.url.path, ticket)
-            )
-            if not bearer_ok and not ticket_ok:
-                return JSONResponse(
-                    status_code=401,
-                    content={
-                        "error": {
-                            "code": "authentication_required",
-                            "message": "需要有效的 Bearer Token 或短期票据",
-                            "details": {},
-                        }
-                    },
-                )
-        return await call_next(request)  # type: ignore[operator]
-
+    app.add_middleware(
+        RateLimitMiddleware,
+        limiter=SlidingWindowRateLimiter(),
+        enabled=resolved.rate_limiting_active,
+    )
+    app.add_middleware(
+        AuthContextMiddleware,
+        settings=resolved,
+        session_factory=app.state.session_factory,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=resolved.cors_origins,
@@ -182,7 +184,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "idempotency-key",
             "last-event-id",
         ],
-        expose_headers=["x-request-id"],
+        expose_headers=["x-request-id", "Retry-After"],
     )
     app.add_middleware(RequestContextMiddleware)
     install_error_handlers(app)
@@ -206,6 +208,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(billing_router)
     app.include_router(drafts_router)
     app.include_router(diff_router)
+    app.include_router(auth_router)
+    app.include_router(wallet_router)
 
     @app.get("/", include_in_schema=False)
     def index() -> dict[str, str]:
