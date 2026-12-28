@@ -38,6 +38,7 @@ _PURPOSE_FEATURE_MAP = {
     "suggestion": "rewrite",
     "suggestions": "rewrite",
     "draft": "rewrite",
+    "draft_assist": "rewrite",
     "authoring": "rewrite",
     "writing": "rewrite",
     "thesis_draft": "rewrite",

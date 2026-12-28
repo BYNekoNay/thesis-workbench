@@ -1,6 +1,7 @@
-import type { DraftBlock, DraftSection_Output } from "@/lib/types";
+import type { DraftBlock, DraftSection_Output, ThesisDraftDocument_Output } from "@/lib/types";
 
 export type DraftSection = DraftSection_Output;
+export type DraftDocument = ThesisDraftDocument_Output;
 export type CreatedSection = DraftSection & { id: string };
 
 let sectionSeq = 0;
@@ -122,4 +123,22 @@ export function parseKeywords(text: string): string[] {
     .split(/[,，;；\n]/)
     .map((item) => item.trim())
     .filter(Boolean);
+}
+
+/** 仅当学生点击「采纳改写」时替换指定段落文本；返回新文档，不修改入参。 */
+export function adoptAiAssistRevision(
+  doc: DraftDocument,
+  sectionId: string,
+  blockIndex: number,
+  revisedText: string,
+): DraftDocument {
+  return {
+    ...doc,
+    sections: updateSection(doc.sections ?? [], sectionId, (section) => ({
+      ...section,
+      blocks: (section.blocks ?? []).map((block, index) =>
+        index === blockIndex ? { ...block, text: revisedText } : block,
+      ),
+    })),
+  };
 }

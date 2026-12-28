@@ -242,6 +242,11 @@ def _character_spans(base_text: str, revised_text: str) -> list[DiffSpan]:
     return spans
 
 
+def character_spans(base_text: str, revised_text: str) -> list[DiffSpan]:
+    """公开的字符级 diff 入口（M6-B：段落 AI 辅助红绿色差确认复用）。"""
+    return _character_spans(base_text, revised_text)
+
+
 def _append_span(spans: list[DiffSpan], op: SpanOp, text: str) -> None:
     if not text:
         return
@@ -518,6 +523,7 @@ __all__ = [
     "DocumentTextDiff",
     "MediaIntegrity",
     "ParagraphDiffItem",
+    "character_spans",
     "diff_document_ir",
     "diff_docx_bytes",
 ]

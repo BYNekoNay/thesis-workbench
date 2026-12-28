@@ -1,239 +1,250 @@
 "use client";
+
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  DraftCompileOut,
-  DraftOut,
-  DraftPreviewAuditOut,
-  DraftSaveIn,
-  ScaffoldIn,
-  ThesisDraftDocument_Input,
-  ThesisDraftDocument_Output,
-} from "@/lib/types";
-import { ApiError, quotaErrorText, workbench } from "@/lib/workbench";
-export type DraftDocument = ThesisDraftDocument_Output;
-export type DraftBusy = "scaffold" | "save" | "preview" | "compile" | null;
-export type DraftConflict = {
-  code: "draft_version_conflict";
-  message: string;
-  expectedVersion: number | null;
-  currentVersion: number | null;
-};
-export type DraftController = {
-  draft: DraftOut | null;
-  document: DraftDocument | null;
-  missing: boolean;
-  loading: boolean;
-  busy: DraftBusy;
-  error: string | null;
-  errorCode: string | null;
-  noRulePack: boolean;
-  conflict: DraftConflict | null;
-  preview: DraftPreviewAuditOut | null;
-  loadDraft: () => Promise<DraftOut | null>;
-  scaffoldDraft: (payload?: ScaffoldIn) => Promise<DraftOut | null>;
-  saveDraft: (document: DraftDocument) => Promise<DraftOut | null>;
-  previewAudit: () => Promise<DraftPreviewAuditOut | null>;
-  compileDraft: () => Promise<DraftCompileOut | null>;
-};
-function numericDetail(details: Record<string, unknown>, key: string): number | null {
-  const value = details[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-/** 解析 409 draft_version_conflict，供 UI 明确提示并展示“刷新最新版本”。 */
-export function parseDraftConflict(error: unknown): DraftConflict | null {
-  if (!(error instanceof ApiError) || error.status !== 409) return null;
-  if (error.code !== "draft_version_conflict") return null;
-  const details = error.details ?? {};
-  return {
-    code: "draft_version_conflict",
-    message: error.message,
-    expectedVersion: numericDetail(details, "expected_version"),
-    currentVersion: numericDetail(details, "current_version"),
-  };
-}
-export function draftErrorMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.status === 404) return "当前任务还没有结构化草稿，请点击「按当前规范生成论文骨架」。";
-    if (error.code === "no_rule_pack") {
-      return "任务尚未选择规则包：请先返回第 1 步选择并确认规范，再生成论文骨架。";
-    }
-    const conflict = parseDraftConflict(error);
-    if (conflict) {
-      const current = conflict.currentVersion ? `当前最新版本为 v${conflict.currentVersion}` : "";
-      return `草稿已被其他编辑更新（409 draft_version_conflict）${current ? `，${current}` : ""}，请点击「刷新最新版本」后再保存，系统不会静默覆盖。`;
-    }
-  }
-  return quotaErrorText(error);
-}
-/** PUT /draft 请求体：必须携带当前最新 version 作为 expected_version。 */
-export function draftSavePayload(draft: DraftOut, document: DraftDocument): DraftSaveIn {
-  return {
-    expected_version: draft.version,
-    draft: JSON.parse(JSON.stringify(document)) as ThesisDraftDocument_Input,
-  };
-}
-/** 编译并等待外部回调（刷新任务 Artifacts / 跳转审阅）。 */
-export async function runDraftCompile(
-  taskId: string,
-  onCompiled?: (out: DraftCompileOut) => void | Promise<void>,
-): Promise<DraftCompileOut> {
-  const out = await workbench.compileDraft(taskId);
-  if (onCompiled) await onCompiled(out);
-  return out;
-}
+import { useDraftAutoSave } from "@/hooks/useDraftAutoSave";
+import type { DraftCompileOut, DraftOut, DraftPreviewAuditOut, ScaffoldIn } from "@/lib/types";
+import { ApiError, workbench } from "@/lib/workbench";
+import {
+  cloneDocument,
+  type DraftBusy,
+  type DraftConflict,
+  type DraftController,
+  type DraftDocument,
+  type DraftPreviewOptions,
+  draftErrorMessage,
+  draftSavePayload,
+  parseDraftConflict,
+  runDraftCompile,
+} from "@/lib/workspace/draftController";
+
+export type { DraftBusy, DraftConflict, DraftController, DraftDocument, DraftPreviewOptions };
+export { draftErrorMessage, draftSavePayload, parseDraftConflict, runDraftCompile };
+
 export function useDraft(
   taskId: string | null | undefined,
   options: { onCompiled?: (out: DraftCompileOut) => void | Promise<void> } = {},
 ): DraftController {
-  const [draft, setDraft] = useState<DraftOut | null>(null);
-  const [missing, setMissing] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState<DraftBusy>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [conflict, setConflict] = useState<DraftConflict | null>(null);
-  const [preview, setPreview] = useState<DraftPreviewAuditOut | null>(null);
+  const [state, setState] = useState({
+    draft: null as DraftOut | null,
+    localDocument: null as DraftDocument | null,
+    missing: false,
+    loading: false,
+    busy: null as DraftBusy,
+    error: null as string | null,
+    errorCode: null as string | null,
+    conflict: null as DraftConflict | null,
+    preview: null as DraftPreviewAuditOut | null,
+    dirty: false,
+  });
   const seqRef = useRef(0);
+  const draftRef = useRef<DraftOut | null>(null);
+  const localDocRef = useRef<DraftDocument | null>(null);
+  const revisionRef = useRef(0);
+  const conflictRef = useRef<DraftConflict | null>(null);
+  const previewInFlightRef = useRef(false);
   const onCompiledRef = useRef(options.onCompiled);
   onCompiledRef.current = options.onCompiled;
-  const applyError = useCallback((err: unknown) => {
-    setError(draftErrorMessage(err));
-    setErrorCode(err instanceof ApiError ? (err.code ?? null) : null);
-    const parsed = parseDraftConflict(err);
-    if (parsed) setConflict(parsed);
+  conflictRef.current = state.conflict;
+  const patch = useCallback((partial: Partial<typeof state>) => {
+    setState((prev) => ({ ...prev, ...partial }));
   }, []);
-  const resetError = useCallback(() => {
-    setError(null);
-    setErrorCode(null);
-  }, []);
+  const applyDraft = useCallback(
+    (data: DraftOut) => {
+      const cloned = cloneDocument(data.draft);
+      draftRef.current = data;
+      localDocRef.current = cloned;
+      revisionRef.current = 0;
+      patch({ draft: data, localDocument: cloned, dirty: false });
+    },
+    [patch],
+  );
+  const clearDraft = useCallback(() => {
+    draftRef.current = null;
+    localDocRef.current = null;
+    revisionRef.current = 0;
+    patch({ draft: null, localDocument: null, dirty: false });
+  }, [patch]);
+  const applyError = useCallback(
+    (err: unknown) => {
+      const parsed = parseDraftConflict(err);
+      if (parsed) conflictRef.current = parsed;
+      patch({
+        error: draftErrorMessage(err),
+        errorCode: err instanceof ApiError ? (err.code ?? null) : null,
+        ...(parsed ? { conflict: parsed } : {}),
+      });
+    },
+    [patch],
+  );
+  const resetError = useCallback(() => patch({ error: null, errorCode: null }), [patch]);
   const loadDraft = useCallback(async (): Promise<DraftOut | null> => {
     if (!taskId) {
-      setDraft(null);
-      setMissing(false);
+      clearDraft();
+      patch({ missing: false });
       return null;
     }
     const seq = ++seqRef.current;
-    setLoading(true);
+    patch({ loading: true });
     try {
       const data = await workbench.getDraft(taskId);
       if (seq !== seqRef.current) return null;
-      setDraft(data);
-      setMissing(false);
-      setConflict(null);
+      applyDraft(data);
+      conflictRef.current = null;
+      patch({ missing: false, conflict: null });
       resetError();
       return data;
     } catch (err) {
       if (seq !== seqRef.current) return null;
       if (err instanceof ApiError && err.status === 404) {
-        setDraft(null);
-        setMissing(true);
-        setPreview(null);
-        setConflict(null);
+        clearDraft();
+        conflictRef.current = null;
+        patch({ missing: true, preview: null, conflict: null });
         resetError();
         return null;
       }
       applyError(err);
       return null;
     } finally {
-      if (seq === seqRef.current) setLoading(false);
+      if (seq === seqRef.current) patch({ loading: false });
     }
-  }, [applyError, resetError, taskId]);
-  useEffect(() => {
-    setDraft(null);
-    setMissing(false);
-    setConflict(null);
-    setPreview(null);
-    setBusy(null);
-    resetError();
-    void loadDraft();
-  }, [loadDraft, resetError]);
+  }, [applyDraft, applyError, clearDraft, patch, resetError, taskId]);
   const scaffoldDraft = useCallback(
     async (payload: ScaffoldIn = {}): Promise<DraftOut | null> => {
       if (!taskId) return null;
-      setBusy("scaffold");
+      conflictRef.current = null;
+      patch({ busy: "scaffold", conflict: null });
       resetError();
-      setConflict(null);
       try {
         const data = await workbench.scaffoldDraft(taskId, payload);
-        setDraft(data);
-        setMissing(false);
-        setPreview(null);
+        applyDraft(data);
+        patch({ missing: false, preview: null });
         return data;
       } catch (err) {
         applyError(err);
         return null;
       } finally {
-        setBusy(null);
+        patch({ busy: null });
       }
     },
-    [applyError, resetError, taskId],
+    [applyDraft, applyError, patch, resetError, taskId],
   );
   const saveDraft = useCallback(
-    async (document: DraftDocument): Promise<DraftOut | null> => {
-      if (!taskId || !draft) return null;
-      setBusy("save");
+    async (document?: DraftDocument): Promise<DraftOut | null> => {
+      const targetDoc = document ?? localDocRef.current;
+      const currentDraft = draftRef.current;
+      if (!taskId || !currentDraft || !targetDoc) return null;
+      const revision = revisionRef.current;
+      patch({ busy: "save" });
       resetError();
       try {
-        const data = await workbench.saveDraft(taskId, draftSavePayload(draft, document));
-        setDraft(data);
-        setConflict(null);
+        const data = await workbench.saveDraft(taskId, draftSavePayload(currentDraft, targetDoc));
+        draftRef.current = data;
+        conflictRef.current = null;
+        const clean = revisionRef.current === revision;
+        if (clean) revisionRef.current = 0;
+        patch({ draft: data, conflict: null, ...(clean ? { dirty: false } : {}) });
         return data;
       } catch (err) {
         applyError(err);
         return null;
       } finally {
-        setBusy(null);
+        patch({ busy: null });
       }
     },
-    [applyError, draft, resetError, taskId],
+    [applyError, patch, resetError, taskId],
   );
-  const previewAudit = useCallback(async (): Promise<DraftPreviewAuditOut | null> => {
-    if (!taskId) return null;
-    setBusy("preview");
-    resetError();
-    try {
-      const data = await workbench.previewDraftAudit(taskId);
-      setPreview(data);
-      return data;
-    } catch (err) {
-      applyError(err);
-      return null;
-    } finally {
-      setBusy(null);
-    }
-  }, [applyError, resetError, taskId]);
+  const previewAudit = useCallback(
+    async (previewOptions: DraftPreviewOptions = {}): Promise<DraftPreviewAuditOut | null> => {
+      if (!taskId) return null;
+      if (previewOptions.silent) {
+        if (previewInFlightRef.current) return null;
+        previewInFlightRef.current = true;
+        try {
+          const data = await workbench.previewDraftAudit(taskId);
+          patch({ preview: data });
+          return data;
+        } catch {
+          return null;
+        } finally {
+          previewInFlightRef.current = false;
+        }
+      }
+      patch({ busy: "preview" });
+      resetError();
+      try {
+        const data = await workbench.previewDraftAudit(taskId);
+        patch({ preview: data });
+        return data;
+      } catch (err) {
+        applyError(err);
+        return null;
+      } finally {
+        patch({ busy: null });
+      }
+    },
+    [applyError, patch, resetError, taskId],
+  );
   const compileDraft = useCallback(async (): Promise<DraftCompileOut | null> => {
     if (!taskId) return null;
-    setBusy("compile");
+    patch({ busy: "compile" });
     resetError();
     try {
       const out = await runDraftCompile(taskId, onCompiledRef.current);
-      setDraft((prev) =>
-        prev ? { ...prev, version: out.version, compiled_artifact_id: out.artifact_id } : prev,
-      );
+      setState((prev) => {
+        if (!prev.draft) return prev;
+        const next = { ...prev.draft, version: out.version, compiled_artifact_id: out.artifact_id };
+        draftRef.current = next;
+        return { ...prev, draft: next };
+      });
       return out;
     } catch (err) {
       applyError(err);
       return null;
     } finally {
-      setBusy(null);
+      patch({ busy: null });
     }
-  }, [applyError, resetError, taskId]);
+  }, [applyError, patch, resetError, taskId]);
+  const updateDocument = useCallback((updater: (document: DraftDocument) => DraftDocument) => {
+    const base = localDocRef.current;
+    if (!base) return;
+    const next = updater(cloneDocument(base));
+    localDocRef.current = next;
+    revisionRef.current += 1;
+    setState((prev) => ({ ...prev, localDocument: next, dirty: true }));
+  }, []);
+  const setDirty = useCallback((value: boolean) => patch({ dirty: value }), [patch]);
+  const markDirty = useCallback(() => {
+    if (localDocRef.current) patch({ dirty: true });
+  }, [patch]);
+  useEffect(() => {
+    seqRef.current += 1;
+    clearDraft();
+    conflictRef.current = null;
+    patch({ missing: false, conflict: null, preview: null, busy: null });
+    resetError();
+    void loadDraft();
+  }, [clearDraft, loadDraft, patch, resetError]);
+  useDraftAutoSave({
+    taskId,
+    conflict: state.conflict,
+    dirty: state.dirty,
+    localDocument: state.localDocument,
+    draft: state.draft,
+    busy: state.busy,
+    saveDraft,
+    previewAudit,
+  });
   return {
-    draft,
-    document: draft?.draft ?? null,
-    missing,
-    loading,
-    busy,
-    error,
-    errorCode,
-    noRulePack: errorCode === "no_rule_pack",
-    conflict,
-    preview,
+    ...state,
+    document: state.draft?.draft ?? null,
+    noRulePack: state.errorCode === "no_rule_pack",
     loadDraft,
     scaffoldDraft,
     saveDraft,
     previewAudit,
     compileDraft,
+    updateDocument,
+    setDirty,
+    markDirty,
   };
 }

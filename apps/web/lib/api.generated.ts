@@ -278,6 +278,22 @@ export type DiffSummary = {
   unchanged_count?: number;
 };
 
+export type DraftAiAssistIn = {
+  instruction?: string | null;
+  mode: "academic" | "condense" | "expand" | "polish";
+  section_title?: string | null;
+  text: string;
+};
+
+export type DraftAiAssistOut = {
+  degraded?: boolean;
+  mode: "academic" | "condense" | "expand" | "polish";
+  note?: string;
+  original_text: string;
+  revised_text: string;
+  spans?: Array<DiffSpan>;
+};
+
 export type DraftBlock = {
   caption?: string | null;
   formula?: string | null;

@@ -1,58 +1,87 @@
+import type {
+  ArtifactOut,
+  AuditOut,
+  AutoApplyOut,
+  ChangeSetApplyOut,
+  ChangeSetConfirmOut,
+  ChangeSetItemDecisionIn,
+  ChangeSetItemIn,
+  ChangeSetItemOut,
+  ChangeSetOut,
+  ChangeSetRenderOut,
+  ChangeSetVerifyOut,
+  CheckOut,
+  ConfirmationOut,
+  ConversationOut,
+  CreateChangeSetIn,
+  DiffSpan,
+  DraftAiAssistIn,
+  EditListOut,
+  EditOut,
+  EventOut,
+  ExportBundleOut,
+  ExportPreviewOut,
+  ExportRequestOut,
+  ExtractRulesFromSpecIn,
+  ExtractRulesFromSpecOut,
+  HealthCapabilitiesOut,
+  HealthOut,
+  IssueListOut,
+  IssueOut,
+  MessageOut,
+  PatchChangeSetItemsIn,
+  RelationsOut,
+  ResolveExportRequestOut,
+  RuleCompareOut,
+  RuleOut,
+  RulePackCatalogItemOut,
+  RulePackCatalogOut,
+  RulePackExportOut,
+  RulePackOut,
+  RuleSourceOut,
+  RuleVersionOut,
+  RuleVersionsOut,
+  SendMessageOut,
+  SpecEvidenceOut,
+  StepOut,
+  SuggestionBatchOut,
+  SuggestionListOut,
+  SuggestionOut,
+  TaskDetailOut,
+  TaskOut,
+} from "./api.generated";
+
 /**
- * 共享类型定义：供工作台前端 API 客户端与页面组件使用。
- *
- * M4-A：后端 OpenAPI components.schemas 由 scripts/gen_ts_types.py 确定性生成到
- * ./api.generated.ts（CI 以 --check 做漂移门禁）。此处统一重导出这些权威请求/响应
- * Schema 类型（*In/*Out），作为前后端契约的唯一事实来源；下方保留前端视图模型别名
- * （如把 ChangeSetOut 收紧为 items 必选的 ChangeSet），不再手工双写后端字段。
+ * 前端共享类型：后端 DTO 全部直接来自 api.generated.ts（唯一事实来源），
+ * 本文件只保留前端视图语义别名与少量 UI 状态类型，不再手写重复 DTO。
  */
 export type * from "./api.generated";
 
-export type HealthCheck = {
-  status: "ok" | "unavailable" | "disabled" | "error";
-  detail: string;
-  required: boolean;
-  latency_ms: number | null;
-};
-
-export type HealthCapabilities = {
-  render_pdf: boolean;
-};
-
-export type HealthReport = {
-  status: "ok" | "degraded" | "unavailable";
-  version: string;
-  app_env: string;
-  checked_at: string;
-  checks: Record<string, HealthCheck>;
-  capabilities?: HealthCapabilities;
-};
-
-export type Step = {
-  id: string;
-  seq: number;
-  name: string;
-  kind: string;
-  status: string;
-  started_at: string | null;
-  completed_at: string | null;
-  output: Record<string, unknown> | null;
-};
-
-export type Artifact = {
-  id: string;
-  kind: string;
-  name: string;
-  sha256: string;
-  size_bytes: number;
-  confirmed: boolean;
-  created_at: string;
-  role: string | null;
-  filename: string | null;
-  media_type: string | null;
-  origin: string;
-  parent_artifact_id: string | null;
-  download_path: string | null;
+export type HealthCheck = CheckOut;
+export type HealthCapabilities = HealthCapabilitiesOut;
+export type HealthReport = HealthOut;
+export type Step = StepOut;
+export type Artifact = ArtifactOut;
+export type AutoApplyResult = AutoApplyOut;
+export type Task = Omit<
+  TaskOut,
+  | "active_artifact_id"
+  | "auto_apply_edits"
+  | "content_review"
+  | "current_step_id"
+  | "failure_reason"
+  | "owner_id"
+  | "pause_reason"
+  | "source_artifact_ids"
+> & {
+  active_artifact_id: string | null;
+  auto_apply_edits: boolean;
+  content_review: boolean;
+  current_step_id: string | null;
+  failure_reason: string | null;
+  owner_id: string;
+  pause_reason: string | null;
+  source_artifact_ids: string[];
 };
 
 export type ConfirmationItem = {
@@ -63,84 +92,24 @@ export type ConfirmationItem = {
   [key: string]: unknown;
 };
 
-export type Confirmation = {
-  id: string;
-  kind: string;
-  status: string;
-  title: string;
-  summary: string | null;
+export type Confirmation = Omit<ConfirmationOut, "items"> & {
   items: ConfirmationItem[];
-  payload: Record<string, unknown> | null;
-  result: Record<string, unknown> | null;
-  requested_at: string;
-  resolved_at: string | null;
-  resolved_by: string | null;
-  decision_note: string | null;
 };
 
-export type Task = {
-  id: string;
-  status: string;
-  goal: string;
-  current_step_id: string | null;
-  pause_reason: string | null;
-  failure_reason: string | null;
-  source_artifact_ids: string[];
-  active_artifact_id: string | null;
-  content_review: boolean;
-  auto_apply_edits: boolean;
-  created_at: string;
-  updated_at: string;
-};
-
-export type AutoApplyResult = {
-  task_id: string;
-  auto_apply_edits: boolean;
-  actions: string[];
-};
-
-export type TaskDetail = {
+export type TaskDetail = Omit<TaskDetailOut, "task" | "confirmations" | "pending_confirmation"> & {
   task: Task;
-  steps: Step[];
-  artifacts: Artifact[];
   confirmations: Confirmation[];
   pending_confirmation: Confirmation | null;
 };
 
-export type DiffSegment = { op: "equal" | "insert" | "delete" | string; text: string };
+export type DiffSegment = DiffSpan;
 
-export type Suggestion = {
-  id: string;
-  task_id: string;
-  paragraph_node_id: string;
-  locator: string;
-  original: string;
-  suggested: string;
-  reason: string;
-  risk: string;
-  status: string;
-  violations: string[];
-  diff: DiffSegment[];
-  model_provider: string | null;
-  model_name: string | null;
-  created_at: string;
-  decided_at: string | null;
-};
-
-export type SuggestionList = {
-  task_id: string;
+export type Suggestion = Omit<SuggestionOut, "diff"> & { diff: DiffSegment[] };
+export type SuggestionList = Omit<SuggestionListOut, "suggestions"> & {
   suggestions: Suggestion[];
-  counts: Record<string, number>;
 };
-
-export type GenerateSuggestions = {
+export type GenerateSuggestions = Omit<SuggestionBatchOut, "suggestions"> & {
   suggestions: Suggestion[];
-  pending: number;
-  needs_review: number;
-  skipped: Record<string, unknown>[];
-  warnings: string[];
-  sending_scope: { destination: string; external: boolean; paragraphs: string[] };
-  degraded: boolean;
 };
 
 export type Finding = {
@@ -155,7 +124,10 @@ export type Finding = {
   fixable?: boolean;
 };
 
-export type AuditReport = {
+export type AuditReport = Omit<
+  AuditOut,
+  "task_id" | "counts" | "findings" | "checksum" | "rule_pack"
+> & {
   counts: Record<string, number>;
   findings: Finding[];
   checksum: string | null;
@@ -171,63 +143,13 @@ export type RelationIssue = {
   details?: Record<string, unknown>;
 };
 
-export type RelationsReport = {
-  counts: Record<string, number>;
-  issues: RelationIssue[];
-  checksum: string;
-};
+export type RelationsReport = Omit<RelationsOut, "issues"> & { issues: RelationIssue[] };
 
 export type ApplyResult = {
   artifact: Artifact;
   changes: { locator: string; op: string; old: unknown; new: unknown }[];
   applied_suggestion_ids: string[];
   reused: boolean;
-};
-
-export type EditProposal = {
-  id: string;
-  task_id: string;
-  paragraph_node_id: string;
-  locator: string;
-  operation: string;
-  original: string;
-  suggested: string;
-  reason: string;
-  status: string;
-  applied_artifact_id: string | null;
-  created_at: string;
-  decided_at: string | null;
-  applied_at: string | null;
-};
-
-export type EditList = {
-  task_id: string;
-  edits: EditProposal[];
-  counts: Record<string, number>;
-};
-
-export type ManualItem = {
-  id: string;
-  task_id: string;
-  fingerprint: string;
-  category: string | null;
-  code: string;
-  severity: string | null;
-  locator: string | null;
-  message: string;
-  current: unknown;
-  expected: unknown;
-  suggested_action: string | null;
-  status: string;
-  note: string | null;
-  created_at: string;
-  updated_at: string;
-};
-
-export type ManualItemList = {
-  task_id: string;
-  issues: ManualItem[];
-  counts: Record<string, number>;
 };
 
 export type ApplyEditsResult = {
@@ -239,6 +161,11 @@ export type ApplyEditsResult = {
   reused: boolean;
   applied_locators: string[];
 };
+
+export type EditProposal = EditOut;
+export type EditList = EditListOut;
+export type ManualItem = IssueOut;
+export type ManualItemList = IssueListOut;
 
 export type RedlineDiffInfo = {
   included: boolean;
@@ -255,52 +182,23 @@ export type RedlineDiffInfo = {
   result_type?: string;
 };
 
-export type ExportPreview = {
-  task_id: string;
-  audit_checksum: string;
-  audit_counts: Record<string, number> | null;
-  rule_pack: Record<string, unknown> | null;
-  source: Record<string, unknown> | null;
-  derived: Record<string, unknown> | null;
+export type ExportPreview = Omit<ExportPreviewOut, "pending_confirmation" | "redline_diff"> & {
   pending_confirmation: { id: string; kind: string; title: string } | null;
-  pending_suggestions: number;
-  requires_acknowledgement: boolean;
-  warnings: string[];
   redline_diff?: RedlineDiffInfo | null;
 };
 
-export type ExportBundle = {
-  artifact: Artifact;
-  manifest: Record<string, unknown>;
-  warnings: string[];
-};
-
-export type ExportRequest = {
-  id: string;
-  task_id: string;
-  kind: string;
-  status: string;
-  include_pdf: boolean;
-  artifact_id: string | null;
-  created_at: string;
-  resolved_at: string | null;
-};
-
-export type ExportRequestResult = {
-  request: ExportRequest;
+export type ExportBundle = ExportBundleOut;
+export type ExportRequest = ExportRequestOut;
+export type ExportRequestResult = Omit<
+  ResolveExportRequestOut,
+  "artifact" | "manifest" | "warnings"
+> & {
   artifact: Artifact | null;
   manifest: Record<string, unknown> | null;
   warnings: string[];
 };
 
-export type TimelineEvent = {
-  id: string;
-  seq: number;
-  type: string;
-  occurred_at: string;
-  actor: string;
-  payload: Record<string, unknown>;
-};
+export type TimelineEvent = EventOut;
 
 export type PreviewCell = {
   text: string;
@@ -338,78 +236,24 @@ export type ToolTrace = {
   detail: string;
 };
 
-export type ChatMessage = {
-  id: string;
-  seq: number;
-  role: string;
-  content: string;
+export type ChatMessage = Omit<MessageOut, "tool_traces"> & {
   tool_traces: ToolTrace[] | null;
-  stopped_reason: string | null;
-  created_at: string;
 };
 
-export type Conversation = {
-  conversation_id: string;
-  task_id: string;
+export type Conversation = Omit<ConversationOut, "messages"> & {
   messages: ChatMessage[];
 };
 
-export type SendMessageResult = {
-  conversation_id: string;
+export type SendMessageResult = Omit<SendMessageOut, "user_message" | "reply"> & {
   user_message: ChatMessage;
   reply: ChatMessage;
-  stopped_reason: string;
-  pending_tool: string | null;
-  pending_confirmation_id: string | null;
 };
 
-export type RuleSource = {
-  kind: string;
-  file: string | null;
-  page: number | null;
-  style_name: string | null;
-  quote: string | null;
-  confidence: number;
-};
-
-export type Rule = {
-  path: string;
-  value: unknown;
-  status: string;
-  scope: string;
-  exceptions: string[];
-  source: RuleSource;
-};
-
-export type RulePack = {
-  pack_id: string;
-  version: number;
-  status: string;
-  school: string;
-  college: string | null;
-  degree: string | null;
-  year: number | null;
-  document_type: string;
-  checksum: string;
-  parent_version: number | null;
-  created_at: string;
-  rules: Rule[];
-  conflicts: Record<string, Rule[]>;
-};
-
-export type RuleVersion = {
-  version: number;
-  status: string;
-  checksum: string;
-  rule_count: number;
-  created_at: string;
-  confirmed_at: string | null;
-};
-
-export type RuleVersions = {
-  pack_id: string;
-  versions: RuleVersion[];
-};
+export type RuleSource = RuleSourceOut;
+export type Rule = RuleOut;
+export type RulePack = RulePackOut;
+export type RuleVersion = RuleVersionOut;
+export type RuleVersions = RuleVersionsOut;
 
 export type RuleChange = {
   path: string;
@@ -425,68 +269,16 @@ export type RuleDiff = {
   modified: RuleChange[];
 };
 
-export type RuleCompare = {
-  pack_id: string;
-  from_version: number;
-  to_version: number;
-  diff: RuleDiff;
-};
+export type RuleCompare = Omit<RuleCompareOut, "diff"> & { diff: RuleDiff };
 
-export type RulePackExport = {
-  schema_version: string;
-  pack_id: string;
-  version: number;
-  status: string;
-  checksum: string;
-  exported_at: string;
-  pack: RulePack;
-};
+export type RulePackExport = Omit<RulePackExportOut, "pack"> & { pack: RulePack };
+export type RulePackCatalogItem = RulePackCatalogItemOut;
+export type RulePackCatalog = RulePackCatalogOut;
+export type ExtractRulesFromSpecInput = ExtractRulesFromSpecIn;
+export type SpecEvidence = SpecEvidenceOut;
+export type ExtractRulesFromSpecResult = ExtractRulesFromSpecOut;
 
-export type RulePackCatalogItem = {
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  rule_count: number;
-  document_type: string;
-};
-
-export type RulePackCatalog = {
-  packs: RulePackCatalogItem[];
-};
-
-export type ExtractRulesFromSpecInput = {
-  spec_text?: string;
-  spec_artifact_id?: string;
-  filename?: string;
-  school?: string;
-  use_llm?: boolean;
-};
-
-export type SpecEvidence = {
-  path: string;
-  value: unknown;
-  evidence: string;
-  confidence: number;
-  line: number | null;
-  page: number | null;
-};
-
-export type ExtractRulesFromSpecResult = {
-  pack: RulePack;
-  extracted_count: number;
-  evidence: SpecEvidence[];
-  unresolved_clauses: string[];
-  warnings: string[];
-  used_llm: boolean;
-};
-
-// ---------------------------------------------------------------------------
-// M2-B 统一 ChangeSet 契约（与 apps/api/app/api/changesets.py 对齐）
-// ---------------------------------------------------------------------------
-
-export type ChangeSetKind = "layout" | "rewrite" | "edit" | "mixed";
-
+export type ChangeSetKind = NonNullable<CreateChangeSetIn["kind"]>;
 export type ChangeSetStatus =
   | "draft"
   | "pending_review"
@@ -495,7 +287,6 @@ export type ChangeSetStatus =
   | "applied"
   | "stale"
   | "superseded";
-
 export type ChangeSetItemStatus =
   | "proposed"
   | "accepted"
@@ -503,94 +294,15 @@ export type ChangeSetItemStatus =
   | "skipped"
   | "applied"
   | "conflict";
-
-export type ChangeSetItemSource = "audit_rule" | "layout_fix" | "suggestion" | "edit" | "manual";
-
-export type ChangeSetItem = {
-  id: string;
-  changeset_id: string;
-  task_id: string;
-  locator: string;
-  node_id: string | null;
-  operation: string;
-  target: Record<string, unknown>;
-  before: unknown;
-  after: unknown;
-  reason: string;
-  source: string;
-  source_ref: string;
-  severity: string | null;
-  risk: string;
-  status: string;
-  diff: unknown;
-  order_no: number;
-  created_at: string;
-  decided_at: string | null;
-};
-
-export type ChangeSet = {
-  id: string;
-  task_id: string;
-  kind: string;
-  title: string;
-  summary: string | null;
-  base_artifact_id: string;
-  base_sha256: string;
-  status: string;
-  approval_id: string | null;
-  applied_artifact_id: string | null;
-  result: Record<string, unknown> | null;
-  source_refs: Record<string, unknown> | null;
-  created_at: string;
-  updated_at: string;
-  approved_at: string | null;
-  applied_at: string | null;
-  items: ChangeSetItem[];
-};
-
-export type CreateChangeSetItemInput = {
-  locator: string;
-  node_id?: string | null;
-  operation: string;
-  target?: Record<string, unknown>;
-  before?: unknown;
-  after?: unknown;
-  reason?: string;
-  source?: ChangeSetItemSource;
-  source_ref?: string;
-  severity?: string | null;
-  risk?: "low" | "medium" | "high";
-  status?: "proposed" | "accepted" | "rejected";
-  diff?: unknown;
-  order_no?: number;
-};
-
-export type CreateChangeSetInput = {
-  kind?: ChangeSetKind;
-  title?: string;
-  summary?: string;
-  rule_paths?: string[];
-  suggestion_ids?: string[];
-  edit_ids?: string[];
-  items?: CreateChangeSetItemInput[];
-  base_artifact_id?: string;
-  source_refs?: Record<string, unknown>;
-};
-
-export type ChangeSetItemDecision = {
-  item_id: string;
-  decision: "accepted" | "rejected" | "proposed";
-};
-
-export type PatchChangeSetItemsInput = {
-  decisions?: ChangeSetItemDecision[];
-  selected_item_ids?: string[];
-};
-
-export type ChangeSetConfirmResult = {
+export type ChangeSetItemSource = NonNullable<ChangeSetItemIn["source"]>;
+export type ChangeSetItem = ChangeSetItemOut;
+export type ChangeSet = Omit<ChangeSetOut, "items"> & { items: ChangeSetItem[] };
+export type CreateChangeSetItemInput = ChangeSetItemIn;
+export type CreateChangeSetInput = CreateChangeSetIn;
+export type ChangeSetItemDecision = ChangeSetItemDecisionIn;
+export type PatchChangeSetItemsInput = PatchChangeSetItemsIn;
+export type ChangeSetConfirmResult = Omit<ChangeSetConfirmOut, "changeset"> & {
   changeset: ChangeSet;
-  confirmation_id: string;
-  confirmation_status: string;
 };
 
 export type ChangeSetChange = {
@@ -606,28 +318,12 @@ export type ChangeSetSkipped = {
   [key: string]: unknown;
 };
 
-export type ChangeSetApplyResult = {
+export type ChangeSetApplyResult = Omit<ChangeSetApplyOut, "changeset" | "changes" | "skipped"> & {
   changeset: ChangeSet;
-  artifact: Artifact;
   changes: ChangeSetChange[];
   skipped: ChangeSetSkipped[];
-  applied_item_ids: string[];
-  applied_suggestion_ids: string[];
-  applied_edit_ids: string[];
-  reused: boolean;
 };
 
-export type ChangeSetVerifyResult = {
-  changeset_id: string;
-  resolved: Array<Record<string, unknown>>;
-  remaining: Array<Record<string, unknown>>;
-  needs_review: Array<Record<string, unknown>>;
-  counts: Record<string, number>;
-  checksum: string;
-};
-
-export type ChangeSetRenderResult = {
-  changeset_id: string;
-  artifact: Artifact;
-  page_count: number;
-};
+export type ChangeSetVerifyResult = ChangeSetVerifyOut;
+export type ChangeSetRenderResult = ChangeSetRenderOut;
+export type DraftAiAssistMode = DraftAiAssistIn["mode"];

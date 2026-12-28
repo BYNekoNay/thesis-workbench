@@ -1646,6 +1646,106 @@
         "title": "DiffSummary",
         "type": "object"
       },
+      "DraftAiAssistIn": {
+        "properties": {
+          "instruction": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "可选额外指令",
+            "title": "Instruction"
+          },
+          "mode": {
+            "description": "润色 / 扩写 / 压缩 / 学术化",
+            "enum": [
+              "polish",
+              "expand",
+              "condense",
+              "academic"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "section_title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "可选章节上下文",
+            "title": "Section Title"
+          },
+          "text": {
+            "description": "待改写的段落原文",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "mode"
+        ],
+        "title": "DraftAiAssistIn",
+        "type": "object"
+      },
+      "DraftAiAssistOut": {
+        "properties": {
+          "degraded": {
+            "default": false,
+            "title": "Degraded",
+            "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "polish",
+              "expand",
+              "condense",
+              "academic"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          },
+          "original_text": {
+            "title": "Original Text",
+            "type": "string"
+          },
+          "revised_text": {
+            "title": "Revised Text",
+            "type": "string"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/DiffSpan"
+            },
+            "title": "Spans",
+            "type": "array"
+          }
+        },
+        "required": [
+          "original_text",
+          "revised_text",
+          "mode"
+        ],
+        "title": "DraftAiAssistOut",
+        "type": "object"
+      },
       "DraftBlock": {
         "description": "章节内的一个内容块：段落 / 表格 / 图题占位 / 公式。",
         "properties": {
@@ -7958,6 +8058,58 @@
           }
         },
         "summary": "保存结构化草稿（乐观锁 expected_version）",
+        "tags": [
+          "draft"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/draft/ai-assist": {
+      "post": {
+        "operationId": "draft_ai_assist_api_v1_tasks__task_id__draft_ai_assist_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftAiAssistIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftAiAssistOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "段落级 AI 辅助改写（润色/扩写/压缩/学术化，返回字符级色差，不覆盖草稿）",
         "tags": [
           "draft"
         ]

@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from model_gateway.errors import ModelGatewayError
+from model_gateway.prompt_guard import THESIS_DATA_BEGIN, THESIS_DATA_END
 from model_gateway.types import ModelRequest, ModelResponse, ToolCall, Usage
 
 MOCK_MODEL = "mock-echo-1"
@@ -60,6 +61,39 @@ def _rewrite_payload(request: ModelRequest) -> dict[str, Any] | None:
             )
         if suggestions:
             return {"suggestions": suggestions}
+    return None
+
+
+def _draft_assist_payload(request: ModelRequest) -> dict[str, Any] | None:
+    """离线演示用：按模式在原段落末尾追加占位改写，供 M6-B 红绿色差确认流程跑通。"""
+    if request.purpose != "draft_assist":
+        return None
+    labels = {
+        "polish": "模拟润色",
+        "expand": "模拟扩写",
+        "condense": "模拟压缩",
+        "academic": "模拟学术化",
+    }
+    for message in reversed(request.messages):
+        if message.role != "user":
+            continue
+        content = message.content
+        start = content.find(THESIS_DATA_BEGIN)
+        end = content.rfind(THESIS_DATA_END)
+        if start < 0 or end <= start:
+            continue
+        original = content[start + len(THESIS_DATA_BEGIN) : end].strip("\n")
+        if not original.strip():
+            continue
+        mode = "polish"
+        for candidate in labels:
+            if f"改写模式：{candidate}" in content:
+                mode = candidate
+                break
+        return {
+            "revised_text": f"{original}（{labels[mode]}）",
+            "note": "离线 mock 占位改写，请确认后采纳",
+        }
     return None
 
 
@@ -155,7 +189,11 @@ class MockProvider:
                 data = (
                     self._payload
                     if self._payload is not None
-                    else (_rewrite_payload(request) or build_placeholder(request.response_schema))
+                    else (
+                        _draft_assist_payload(request)
+                        or _rewrite_payload(request)
+                        or build_placeholder(request.response_schema)
+                    )
                 )
                 text = json.dumps(data, ensure_ascii=False)
         else:

@@ -185,7 +185,7 @@ export function useConfirmations(loader: ProposalLoader, changesetCtl: Changeset
         async () => {
           const current =
             state.changeset?.id === id ? state.changeset : await workbench.getChangeset(id);
-          if (current.status === "draft" && current.items.length > 0) {
+          if (current && current.status === "draft" && current.items.length > 0) {
             const accepted = current.items.filter((i) => i.status === "accepted").map((i) => i.id);
             const patched = await workbench.patchChangesetItems(id, {
               selected_item_ids: accepted,
