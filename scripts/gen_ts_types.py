@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,8 +30,16 @@ _HEADER = """// 本文件由 scripts/gen_ts_types.py 从 packages/contracts/open
 """
 
 
+def _ts_name(name: str) -> str:
+    """把 OpenAPI schema 名称转换为合法且稳定的 TypeScript 标识符。"""
+    cleaned = re.sub(r"[^0-9A-Za-z_$]", "_", name)
+    if not cleaned or cleaned[0].isdigit():
+        cleaned = f"_{cleaned}"
+    return cleaned
+
+
 def _ref_name(ref: str) -> str:
-    return ref.rsplit("/", 1)[-1]
+    return _ts_name(ref.rsplit("/", 1)[-1])
 
 
 def _literal(value: Any) -> str:
@@ -138,7 +147,7 @@ def render_types(contract: dict[str, Any]) -> str:
     chunks: list[str] = [_HEADER]
     for name in sorted(schemas):
         rendered = render_schema(schemas[name], 0)
-        chunks.append(f"export type {name} = {rendered};\n")
+        chunks.append(f"export type {_ts_name(name)} = {rendered};\n")
     return "\n".join(chunks)
 
 

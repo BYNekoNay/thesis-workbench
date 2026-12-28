@@ -27,6 +27,8 @@ from app.api.billing import router as billing_router
 from app.api.catalog import router as catalog_router
 from app.api.changesets import router as changesets_router
 from app.api.conversations import router as conversations_router
+from app.api.diff import router as diff_router
+from app.api.drafts import router as drafts_router
 from app.api.edits import router as edits_router
 from app.api.exports import router as exports_router
 from app.api.health import router as health_router
@@ -202,6 +204,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(changesets_router)
     app.include_router(jobs_router)
     app.include_router(billing_router)
+    app.include_router(drafts_router)
+    app.include_router(diff_router)
 
     @app.get("/", include_in_schema=False)
     def index() -> dict[str, str]:

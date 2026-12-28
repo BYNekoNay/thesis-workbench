@@ -139,7 +139,7 @@ def _read_artifact_bytes(storage: LocalArtifactStore, row: ArtifactRow) -> bytes
 
 
 def _source_artifact(artifacts: list[ArtifactRow]) -> ArtifactRow | None:
-    # 与 load_task_ir 共用同一基准稿选择：最新上传的论文原稿。
+    # 与 load_task_ir 共用同一基准稿选择：最新上传或在线编译生成的论文原稿（upload/authored 平权）。
     return latest_thesis_artifact(artifacts, require_storage=True)
 
 

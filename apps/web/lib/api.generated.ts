@@ -253,6 +253,98 @@ export type DecideSuggestionIn = {
 
 export type Decision = "approved" | "edited" | "rejected";
 
+export type DiffSpan = {
+  op: "delete" | "equal" | "insert";
+  text: string;
+};
+
+export type DiffSummary = {
+  danger_count?: number;
+  deleted_count?: number;
+  format_only_count?: number;
+  inserted_count?: number;
+  media_integrity?: MediaIntegrity;
+  modified_count?: number;
+  total_deleted_chars?: number;
+  total_inserted_chars?: number;
+  total_paragraphs?: number;
+  unchanged_count?: number;
+};
+
+export type DraftBlock = {
+  caption?: string | null;
+  formula?: string | null;
+  headers?: Array<string>;
+  kind?: "equation" | "figure" | "paragraph" | "table";
+  rows?: Array<Array<string>>;
+  text?: string;
+};
+
+export type DraftCompileOut = {
+  artifact_id: string;
+  filename: string;
+  paragraph_count: number;
+  reused?: boolean;
+  rule_pack_id?: string | null;
+  sha256: string;
+  task_id: string;
+  version: number;
+};
+
+export type DraftMeta = {
+  advisor?: string;
+  author?: string;
+  college?: string;
+  date?: string;
+  major?: string;
+  student_id?: string;
+  title_en?: string;
+  title_zh?: string;
+};
+
+export type DraftOut = {
+  compiled_artifact_id?: string | null;
+  created_at: string;
+  draft: ThesisDraftDocument_Output;
+  rule_pack_id?: string | null;
+  task_id: string;
+  updated_at: string;
+  version: number;
+};
+
+export type DraftPreviewAuditOut = {
+  compliant?: boolean;
+  counts?: Record<string, number>;
+  findings?: Array<Record<string, unknown>>;
+  fixable_count?: number;
+  paragraph_count: number;
+  rule_pack_id?: string | null;
+  rule_pack_version?: number | null;
+  task_id: string;
+  total?: number;
+};
+
+export type DraftSaveIn = {
+  draft: ThesisDraftDocument_Input;
+  expected_version: number;
+};
+
+export type DraftSection_Input = {
+  blocks?: Array<DraftBlock>;
+  children?: Array<DraftSection_Input>;
+  id?: string;
+  level?: number;
+  title?: string;
+};
+
+export type DraftSection_Output = {
+  blocks?: Array<DraftBlock>;
+  children?: Array<DraftSection_Output>;
+  id?: string;
+  level?: number;
+  title?: string;
+};
+
 export type EditListOut = {
   counts: Record<string, number>;
   edits: Array<EditOut>;
@@ -414,6 +506,19 @@ export type LivenessOut = {
   version: string;
 };
 
+export type MediaIntegrity = {
+  base_figures?: number;
+  base_inline_formulas?: number;
+  base_ole_objects?: number;
+  base_omml_formulas?: number;
+  intact?: boolean;
+  lost_objects_count?: number;
+  revised_figures?: number;
+  revised_inline_formulas?: number;
+  revised_ole_objects?: number;
+  revised_omml_formulas?: number;
+};
+
 export type MessageOut = {
   content: string;
   created_at: string;
@@ -444,6 +549,20 @@ export type PageDiffOut = {
   revised_image_url?: string | null;
   revised_page?: number | null;
   status: "added" | "modified" | "removed" | "unchanged";
+};
+
+export type ParagraphDiffItem = {
+  base_paragraph_id?: string | null;
+  base_text?: string;
+  danger_flags?: Array<string>;
+  format_changes?: Array<string>;
+  heading_title?: string | null;
+  index: number;
+  revised_paragraph_id?: string | null;
+  revised_text?: string;
+  section_path?: Array<string>;
+  spans?: Array<DiffSpan>;
+  status: "deleted" | "inserted" | "modified" | "unchanged";
 };
 
 export type PatchChangeSetItemsIn = {
@@ -592,6 +711,12 @@ export type RuleVersionsOut = {
   versions: Array<RuleVersionOut>;
 };
 
+export type ScaffoldIn = {
+  rule_pack_id?: string | null;
+  template_id?: string | null;
+  title?: string | null;
+};
+
 export type SchoolPackIn = {
   preset?: string;
 };
@@ -701,6 +826,42 @@ export type TaskOut = {
   source_artifact_ids?: Array<string>;
   status: string;
   updated_at: string;
+};
+
+export type TaskTextDiffOut = {
+  base_artifact_id?: string | null;
+  base_sha256?: string | null;
+  has_revisions?: boolean;
+  only_changes?: boolean;
+  paragraphs?: Array<ParagraphDiffItem>;
+  revised_artifact_id?: string | null;
+  revised_sha256?: string | null;
+  summary: DiffSummary;
+  task_id: string;
+};
+
+export type ThesisDraftDocument_Input = {
+  abstract_en?: string;
+  abstract_zh?: string;
+  acknowledgement?: string;
+  keywords_en?: Array<string>;
+  keywords_zh?: Array<string>;
+  meta?: DraftMeta;
+  references?: Array<string>;
+  sections?: Array<DraftSection_Input>;
+  template_id?: string | null;
+};
+
+export type ThesisDraftDocument_Output = {
+  abstract_en?: string;
+  abstract_zh?: string;
+  acknowledgement?: string;
+  keywords_en?: Array<string>;
+  keywords_zh?: Array<string>;
+  meta?: DraftMeta;
+  references?: Array<string>;
+  sections?: Array<DraftSection_Output>;
+  template_id?: string | null;
 };
 
 export type TicketOut = {

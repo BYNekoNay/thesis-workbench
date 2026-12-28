@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.domain.errors import DomainError
+from app.services.billing import QuotaExceeded
 from model_gateway.errors import ModelGatewayError
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,30 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=_envelope(exc.code, exc.message, exc.details),
+        )
+
+    @app.exception_handler(QuotaExceeded)
+    async def _handle_quota_exceeded(request: Request, exc: QuotaExceeded) -> JSONResponse:
+        # 统一把个人 Token 额度超限映射为 402 Payment Required（契约固定）。
+        logger.info(
+            "quota.exceeded",
+            extra={
+                "status": 402,
+                "owner_id": exc.owner_id,
+                "request_id": getattr(request.state, "request_id", ""),
+            },
+        )
+        return JSONResponse(
+            status_code=402,
+            content=_envelope(
+                "quota_exceeded",
+                str(exc),
+                {
+                    "owner_id": exc.owner_id,
+                    "used_tokens": exc.used_tokens,
+                    "limit_tokens": exc.limit_tokens,
+                },
+            ),
         )
 
     @app.exception_handler(Exception)

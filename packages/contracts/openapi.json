@@ -1542,6 +1542,460 @@
         "title": "Decision",
         "type": "string"
       },
+      "DiffSpan": {
+        "properties": {
+          "op": {
+            "enum": [
+              "equal",
+              "delete",
+              "insert"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "text"
+        ],
+        "title": "DiffSpan",
+        "type": "object"
+      },
+      "DiffSummary": {
+        "properties": {
+          "danger_count": {
+            "default": 0,
+            "title": "Danger Count",
+            "type": "integer"
+          },
+          "deleted_count": {
+            "default": 0,
+            "title": "Deleted Count",
+            "type": "integer"
+          },
+          "format_only_count": {
+            "default": 0,
+            "title": "Format Only Count",
+            "type": "integer"
+          },
+          "inserted_count": {
+            "default": 0,
+            "title": "Inserted Count",
+            "type": "integer"
+          },
+          "media_integrity": {
+            "$ref": "#/components/schemas/MediaIntegrity"
+          },
+          "modified_count": {
+            "default": 0,
+            "title": "Modified Count",
+            "type": "integer"
+          },
+          "total_deleted_chars": {
+            "default": 0,
+            "title": "Total Deleted Chars",
+            "type": "integer"
+          },
+          "total_inserted_chars": {
+            "default": 0,
+            "title": "Total Inserted Chars",
+            "type": "integer"
+          },
+          "total_paragraphs": {
+            "default": 0,
+            "title": "Total Paragraphs",
+            "type": "integer"
+          },
+          "unchanged_count": {
+            "default": 0,
+            "title": "Unchanged Count",
+            "type": "integer"
+          }
+        },
+        "title": "DiffSummary",
+        "type": "object"
+      },
+      "DraftBlock": {
+        "description": "章节内的一个内容块：段落 / 表格 / 图题占位 / 公式。",
+        "properties": {
+          "caption": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caption"
+          },
+          "formula": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formula"
+          },
+          "headers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Headers",
+            "type": "array"
+          },
+          "kind": {
+            "default": "paragraph",
+            "enum": [
+              "paragraph",
+              "table",
+              "figure",
+              "equation"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "title": "DraftBlock",
+        "type": "object"
+      },
+      "DraftCompileOut": {
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "paragraph_count": {
+            "title": "Paragraph Count",
+            "type": "integer"
+          },
+          "reused": {
+            "default": false,
+            "title": "Reused",
+            "type": "boolean"
+          },
+          "rule_pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Pack Id"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task_id",
+          "artifact_id",
+          "sha256",
+          "filename",
+          "paragraph_count",
+          "version"
+        ],
+        "title": "DraftCompileOut",
+        "type": "object"
+      },
+      "DraftMeta": {
+        "description": "论文封面元信息。",
+        "properties": {
+          "advisor": {
+            "default": "指导教师",
+            "title": "Advisor",
+            "type": "string"
+          },
+          "author": {
+            "default": "作者姓名",
+            "title": "Author",
+            "type": "string"
+          },
+          "college": {
+            "default": "计算机学院",
+            "title": "College",
+            "type": "string"
+          },
+          "date": {
+            "default": "二〇二六年十二月",
+            "title": "Date",
+            "type": "string"
+          },
+          "major": {
+            "default": "软件工程",
+            "title": "Major",
+            "type": "string"
+          },
+          "student_id": {
+            "default": "2023000001",
+            "title": "Student Id",
+            "type": "string"
+          },
+          "title_en": {
+            "default": "Design and Implementation of a Rule-Based Thesis Format Auditing System",
+            "title": "Title En",
+            "type": "string"
+          },
+          "title_zh": {
+            "default": "基于规则引擎的论文格式自动审查系统设计与实现",
+            "title": "Title Zh",
+            "type": "string"
+          }
+        },
+        "title": "DraftMeta",
+        "type": "object"
+      },
+      "DraftOut": {
+        "properties": {
+          "compiled_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiled Artifact Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/ThesisDraftDocument-Output"
+          },
+          "rule_pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Pack Id"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task_id",
+          "version",
+          "draft",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "DraftOut",
+        "type": "object"
+      },
+      "DraftPreviewAuditOut": {
+        "properties": {
+          "compliant": {
+            "default": true,
+            "title": "Compliant",
+            "type": "boolean"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "findings": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "fixable_count": {
+            "default": 0,
+            "title": "Fixable Count",
+            "type": "integer"
+          },
+          "paragraph_count": {
+            "title": "Paragraph Count",
+            "type": "integer"
+          },
+          "rule_pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Pack Id"
+          },
+          "rule_pack_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Pack Version"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task_id",
+          "paragraph_count"
+        ],
+        "title": "DraftPreviewAuditOut",
+        "type": "object"
+      },
+      "DraftSaveIn": {
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/ThesisDraftDocument-Input"
+          },
+          "expected_version": {
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_version",
+          "draft"
+        ],
+        "title": "DraftSaveIn",
+        "type": "object"
+      },
+      "DraftSection-Input": {
+        "description": "章节树（1~3 级），标题只存纯标题，编号由编译引擎按规则包自动生成。",
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/DraftBlock"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/DraftSection-Input"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "id": {
+            "default": "",
+            "title": "Id",
+            "type": "string"
+          },
+          "level": {
+            "default": 1,
+            "title": "Level",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "DraftSection",
+        "type": "object"
+      },
+      "DraftSection-Output": {
+        "description": "章节树（1~3 级），标题只存纯标题，编号由编译引擎按规则包自动生成。",
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/DraftBlock"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/DraftSection-Output"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "id": {
+            "default": "",
+            "title": "Id",
+            "type": "string"
+          },
+          "level": {
+            "default": 1,
+            "title": "Level",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "DraftSection",
+        "type": "object"
+      },
       "EditListOut": {
         "properties": {
           "counts": {
@@ -2424,6 +2878,62 @@
         "title": "LivenessOut",
         "type": "object"
       },
+      "MediaIntegrity": {
+        "properties": {
+          "base_figures": {
+            "default": 0,
+            "title": "Base Figures",
+            "type": "integer"
+          },
+          "base_inline_formulas": {
+            "default": 0,
+            "title": "Base Inline Formulas",
+            "type": "integer"
+          },
+          "base_ole_objects": {
+            "default": 0,
+            "title": "Base Ole Objects",
+            "type": "integer"
+          },
+          "base_omml_formulas": {
+            "default": 0,
+            "title": "Base Omml Formulas",
+            "type": "integer"
+          },
+          "intact": {
+            "default": true,
+            "title": "Intact",
+            "type": "boolean"
+          },
+          "lost_objects_count": {
+            "default": 0,
+            "title": "Lost Objects Count",
+            "type": "integer"
+          },
+          "revised_figures": {
+            "default": 0,
+            "title": "Revised Figures",
+            "type": "integer"
+          },
+          "revised_inline_formulas": {
+            "default": 0,
+            "title": "Revised Inline Formulas",
+            "type": "integer"
+          },
+          "revised_ole_objects": {
+            "default": 0,
+            "title": "Revised Ole Objects",
+            "type": "integer"
+          },
+          "revised_omml_formulas": {
+            "default": 0,
+            "title": "Revised Omml Formulas",
+            "type": "integer"
+          }
+        },
+        "title": "MediaIntegrity",
+        "type": "object"
+      },
       "MessageOut": {
         "properties": {
           "content": {
@@ -2626,6 +3136,101 @@
           "diff_ratio"
         ],
         "title": "PageDiffOut",
+        "type": "object"
+      },
+      "ParagraphDiffItem": {
+        "properties": {
+          "base_paragraph_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Paragraph Id"
+          },
+          "base_text": {
+            "default": "",
+            "title": "Base Text",
+            "type": "string"
+          },
+          "danger_flags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Danger Flags",
+            "type": "array"
+          },
+          "format_changes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Format Changes",
+            "type": "array"
+          },
+          "heading_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading Title"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "revised_paragraph_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revised Paragraph Id"
+          },
+          "revised_text": {
+            "default": "",
+            "title": "Revised Text",
+            "type": "string"
+          },
+          "section_path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Section Path",
+            "type": "array"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/DiffSpan"
+            },
+            "title": "Spans",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "unchanged",
+              "modified",
+              "deleted",
+              "inserted"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status"
+        ],
+        "title": "ParagraphDiffItem",
         "type": "object"
       },
       "PatchChangeSetItemsIn": {
@@ -3420,6 +4025,45 @@
         "title": "RuleVersionsOut",
         "type": "object"
       },
+      "ScaffoldIn": {
+        "properties": {
+          "rule_pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Pack Id"
+          },
+          "template_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "ScaffoldIn",
+        "type": "object"
+      },
       "SchoolPackIn": {
         "properties": {
           "preset": {
@@ -4032,6 +4676,212 @@
           "updated_at"
         ],
         "title": "TaskOut",
+        "type": "object"
+      },
+      "TaskTextDiffOut": {
+        "properties": {
+          "base_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Artifact Id"
+          },
+          "base_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Sha256"
+          },
+          "has_revisions": {
+            "default": false,
+            "title": "Has Revisions",
+            "type": "boolean"
+          },
+          "only_changes": {
+            "default": false,
+            "title": "Only Changes",
+            "type": "boolean"
+          },
+          "paragraphs": {
+            "items": {
+              "$ref": "#/components/schemas/ParagraphDiffItem"
+            },
+            "title": "Paragraphs",
+            "type": "array"
+          },
+          "revised_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revised Artifact Id"
+          },
+          "revised_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revised Sha256"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DiffSummary"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "task_id"
+        ],
+        "title": "TaskTextDiffOut",
+        "type": "object"
+      },
+      "ThesisDraftDocument-Input": {
+        "description": "可编辑、可持久化的结构化论文草稿。",
+        "properties": {
+          "abstract_en": {
+            "default": "This thesis designs and implements a rule-based automatic format auditing system for university graduation theses. Formatting requirements are extracted from official specification documents into structured rule packs with source evidence, and a unified document intermediate representation is used to parse paragraphs, headings, page setup, captions, tables and references. Deterministic checkers locate violations with traceable locators and repair safe layout issues while preserving text and embedded objects. Experimental results show that the approach improves consistency and reproducibility.",
+            "title": "Abstract En",
+            "type": "string"
+          },
+          "abstract_zh": {
+            "default": "本文围绕高校毕业论文格式审查依赖人工、标准难以统一的问题，设计并实现了一套基于规则引擎的论文格式自动审查系统。系统首先将学校规范文档中的版式要求抽取为带原文证据的结构化规则包，并通过文档中间表示统一解析段落、标题、页面设置、图表题注与参考文献等要素；随后由确定性检查器逐项定位违规位置，生成可追溯的问题清单，并在保证原文内容与公式对象完整性的前提下自动修复可处理的排版问题。实验结果表明，该方法能够有效降低人工核对成本，提升论文格式审查的一致性与可复现性，为在线写作与修订对比提供可靠基础。系统同时保留了文档中的图片、公式与表格等非文字对象，避免自动修复破坏原文信息。",
+            "title": "Abstract Zh",
+            "type": "string"
+          },
+          "acknowledgement": {
+            "default": "感谢指导教师在选题、系统设计与论文写作过程中给予的悉心指导，感谢同学与家人的支持与帮助。",
+            "title": "Acknowledgement",
+            "type": "string"
+          },
+          "keywords_en": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keywords En",
+            "type": "array"
+          },
+          "keywords_zh": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keywords Zh",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/DraftMeta"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/DraftSection-Input"
+            },
+            "title": "Sections",
+            "type": "array"
+          },
+          "template_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Id"
+          }
+        },
+        "title": "ThesisDraftDocument",
+        "type": "object"
+      },
+      "ThesisDraftDocument-Output": {
+        "description": "可编辑、可持久化的结构化论文草稿。",
+        "properties": {
+          "abstract_en": {
+            "default": "This thesis designs and implements a rule-based automatic format auditing system for university graduation theses. Formatting requirements are extracted from official specification documents into structured rule packs with source evidence, and a unified document intermediate representation is used to parse paragraphs, headings, page setup, captions, tables and references. Deterministic checkers locate violations with traceable locators and repair safe layout issues while preserving text and embedded objects. Experimental results show that the approach improves consistency and reproducibility.",
+            "title": "Abstract En",
+            "type": "string"
+          },
+          "abstract_zh": {
+            "default": "本文围绕高校毕业论文格式审查依赖人工、标准难以统一的问题，设计并实现了一套基于规则引擎的论文格式自动审查系统。系统首先将学校规范文档中的版式要求抽取为带原文证据的结构化规则包，并通过文档中间表示统一解析段落、标题、页面设置、图表题注与参考文献等要素；随后由确定性检查器逐项定位违规位置，生成可追溯的问题清单，并在保证原文内容与公式对象完整性的前提下自动修复可处理的排版问题。实验结果表明，该方法能够有效降低人工核对成本，提升论文格式审查的一致性与可复现性，为在线写作与修订对比提供可靠基础。系统同时保留了文档中的图片、公式与表格等非文字对象，避免自动修复破坏原文信息。",
+            "title": "Abstract Zh",
+            "type": "string"
+          },
+          "acknowledgement": {
+            "default": "感谢指导教师在选题、系统设计与论文写作过程中给予的悉心指导，感谢同学与家人的支持与帮助。",
+            "title": "Acknowledgement",
+            "type": "string"
+          },
+          "keywords_en": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keywords En",
+            "type": "array"
+          },
+          "keywords_zh": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keywords Zh",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/DraftMeta"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/DraftSection-Output"
+            },
+            "title": "Sections",
+            "type": "array"
+          },
+          "template_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Id"
+          }
+        },
+        "title": "ThesisDraftDocument",
         "type": "object"
       },
       "TicketOut": {
@@ -6258,6 +7108,325 @@
         "summary": "提交确认（批准 / 拒绝 / 修改）",
         "tags": [
           "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/diff": {
+      "get": {
+        "operationId": "task_text_diff_api_v1_tasks__task_id__diff_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "base_artifact_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Base Artifact Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revised_artifact_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revised Artifact Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "only_changes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Only Changes",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskTextDiffOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "全稿结构化色差 Diff（段落对齐 + 字符级 span + 格式变化 + 高危告警）",
+        "tags": [
+          "diff"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/draft": {
+      "get": {
+        "operationId": "get_draft_api_v1_tasks__task_id__draft_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "读取当前任务结构化草稿",
+        "tags": [
+          "draft"
+        ]
+      },
+      "put": {
+        "operationId": "save_draft_api_v1_tasks__task_id__draft_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftSaveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "保存结构化草稿（乐观锁 expected_version）",
+        "tags": [
+          "draft"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/draft/compile": {
+      "post": {
+        "operationId": "compile_draft_api_v1_tasks__task_id__draft_compile_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftCompileOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "编译结构化草稿为 origin=authored 的论文原稿",
+        "tags": [
+          "draft"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/draft/preview-audit": {
+      "post": {
+        "operationId": "preview_draft_audit_api_v1_tasks__task_id__draft_preview_audit_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftPreviewAuditOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "内存编译当前草稿并返回合规预览（不覆盖已保存编译产物）",
+        "tags": [
+          "draft"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/draft/scaffold": {
+      "post": {
+        "operationId": "scaffold_draft_api_v1_tasks__task_id__draft_scaffold_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ScaffoldIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "按规则集初始化/重置结构化论文草稿",
+        "tags": [
+          "draft"
         ]
       }
     },

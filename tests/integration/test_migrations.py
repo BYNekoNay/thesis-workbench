@@ -374,7 +374,7 @@ def test_0021_billing_ledger_and_legacy_drop_roundtrip(tmp_path: Path) -> None:
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0021_billing_ledger_and_drop_legacy_tables")
         with engine.connect() as conn:
             tables = set(inspect(conn).get_table_names())
             assert "usage_ledger" in tables

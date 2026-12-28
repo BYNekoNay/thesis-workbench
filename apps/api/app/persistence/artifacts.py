@@ -20,8 +20,9 @@ from docx_engine import parse_docx
 def make_artifact_lookup(session: Session, storage: LocalArtifactStore) -> ArtifactLookup:
     """把 ``artifact_id`` 解析成工具可用的文件引用。
 
-    只有 ``origin=upload`` 且带 storage_path 的 Artifact 才能被解析；
-    其余（内联 JSON 产物）会得到明确的 not_found，而不是拿空内容糊弄过去。
+    凡带 ``storage_path`` 的文件型 Artifact 都可被解析（上传 ``upload`` 与
+    在线写作编译 ``authored`` 平权）；其余（内联 JSON 产物）会得到明确的
+    not_found，而不是拿空内容糊弄过去。
     """
 
     def lookup(artifact_id: str) -> ArtifactFile:
@@ -57,7 +58,7 @@ def _created_at_key(row: ArtifactRow) -> tuple[float, str]:
 def latest_thesis_artifact(
     artifacts: Iterable[ArtifactRow], *, require_storage: bool = False
 ) -> ArtifactRow | None:
-    """统一的基准稿选择：最新上传/创建的论文原稿。"""
+    """统一的基准稿选择：最新上传或在线编译生成的论文原稿（``upload``/``authored`` 平权）。"""
     candidates = [
         item
         for item in artifacts
@@ -108,6 +109,19 @@ def load_task_ir(session: Session, task_id: str) -> DocumentIR:
     return DocumentIR.from_dict(ir_row.content)
 
 
+def _cached_ir_for(store: TaskStore, row: ArtifactRow) -> DocumentIR | None:
+    expected_name = ir_artifact_name(row.filename or row.name, row.sha256)
+    ir_row = next(
+        (
+            item
+            for item in reversed(store.artifacts(row.task_id))
+            if item.kind == "document_ir" and item.name == expected_name
+        ),
+        None,
+    )
+    return DocumentIR.from_dict(ir_row.content) if ir_row is not None else None
+
+
 def load_active_ir(
     session: Session,
     task_id: str,
@@ -119,7 +133,8 @@ def load_active_ir(
 
     应用修改前要用基稿自己的段落文本核对 ``original``；拿原稿 IR 去核对
     active 副本会把已经改过的段落判成“原文已变”。指定 ``artifact_id`` 时解析该版本，
-    并强制校验它属于当前任务，防止跨任务越权解析。
+    并强制校验它属于当前任务，防止跨任务越权解析。在线写作编译出的
+    ``origin="authored"`` 论文原稿与上传原稿同样可作为合法基线。
     """
     store = TaskStore(session)
     explicit: ArtifactRow | None = None
@@ -127,6 +142,12 @@ def load_active_ir(
         explicit = store.session.get(ArtifactRow, artifact_id)
         if explicit is not None and explicit.task_id != task_id:
             raise NotFoundError("Artifact", artifact_id)
+        # 指定了论文原稿（upload/authored）时优先取该 Artifact 精确绑定的 IR，
+        # 避免任务后续又上传/编译了更新原稿时误拿最新那份。
+        if explicit is not None and explicit.role == "thesis" and explicit.storage_path:
+            cached = _cached_ir_for(store, explicit)
+            if cached is not None:
+                return cached
     if storage is None:
         return load_task_ir(session, task_id)
     active = explicit if artifact_id is not None else store.active_artifact(task_id)
@@ -137,6 +158,13 @@ def load_active_ir(
         or active.kind == "source_file"
         or not active.storage_path
     ):
+        if explicit is not None and explicit.role == "thesis" and explicit.storage_path:
+            return parse_docx(
+                storage.resolve(explicit.storage_path),
+                filename=explicit.filename or explicit.name,
+                sha256=explicit.sha256,
+                size_bytes=explicit.size_bytes,
+            )
         return load_task_ir(session, task_id)
     path = storage.resolve(active.storage_path)
     return parse_docx(

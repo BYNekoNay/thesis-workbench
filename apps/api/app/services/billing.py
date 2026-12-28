@@ -37,6 +37,10 @@ _PURPOSE_FEATURE_MAP = {
     "rewrite": "rewrite",
     "suggestion": "rewrite",
     "suggestions": "rewrite",
+    "draft": "rewrite",
+    "authoring": "rewrite",
+    "writing": "rewrite",
+    "thesis_draft": "rewrite",
     "rules_from_spec": "spec_extract",
     "spec_extract": "spec_extract",
     "specification_extract": "spec_extract",
@@ -52,7 +56,14 @@ def feature_for_purpose(purpose: str) -> str:
         return _PURPOSE_FEATURE_MAP[key]
     if "spec" in key:
         return "spec_extract"
-    if "rewrite" in key or "suggest" in key or "polish" in key:
+    if (
+        "rewrite" in key
+        or "suggest" in key
+        or "polish" in key
+        or "draft" in key
+        or "author" in key
+        or "writing" in key
+    ):
         return "rewrite"
     if "audit" in key:
         return "audit"

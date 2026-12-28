@@ -501,6 +501,28 @@ class UsageLedgerRow(Base):
     )
 
 
+class ThesisDraftRow(Base):
+    """在线结构化论文草稿（M5-B）：一个任务一份活跃草稿，PUT 以 version 做乐观锁。"""
+
+    __tablename__ = "thesis_drafts"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    owner_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="local-user", server_default="local-user", index=True
+    )
+    rule_pack_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    draft_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    compiled_artifact_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (UniqueConstraint("task_id", name="uq_thesis_drafts_task_id"),)
+
+
 __all__ = [
     "ArtifactRow",
     "BackgroundJobRow",
@@ -519,5 +541,6 @@ __all__ = [
     "StepRow",
     "SuggestionRow",
     "TaskRow",
+    "ThesisDraftRow",
     "UsageLedgerRow",
 ]
