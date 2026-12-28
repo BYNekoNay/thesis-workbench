@@ -359,7 +359,7 @@ export function StepAuditFix({
                 onClick={() => dispatch({ type: "setStep", step: "export" })}
                 className="rounded border border-emerald-300 px-2.5 py-1.5 text-xs text-emerald-700 hover:bg-emerald-50"
               >
-                去第三步对比导出 →
+                去第 4 步对比导出 →
               </button>
             </>
           ) : null}
@@ -383,7 +383,7 @@ export function StepAuditFix({
         state.conflictGuide.changesetId === cs.id ? (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-800">
             当前环境未启用 LibreOffice 渲染（409 render_unavailable），已降级为 DOCX
-            块级预览与下载；可在第三步下载派生稿。
+            块级预览与下载；可在第 4 步下载派生稿。
           </div>
         ) : null}
 
@@ -399,7 +399,7 @@ export function StepAuditFix({
       <div className="space-y-3">
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">2. 体检勾选修复</h2>
+            <h2 className="text-sm font-semibold text-slate-900">3. 体检勾选修复</h2>
             <div className="flex gap-2">
               <button
                 type="button"

@@ -7,8 +7,9 @@
 - 落地计划（0.1–0.5）：[论文规范工作台-Agent-0.1-0.5-实施计划.md](docs/plans/论文规范工作台-Agent-0.1-0.5-实施计划.md)
 - 版本演进记录：[CHANGELOG.md](CHANGELOG.md)
 
-> 当前版本：**v1.0.0**。已打通「上传论文与规范 → 选择/抽取规则包 → 审计定位 → 确认 ChangeSet →
-> 只改副本并复核 → 对比预览与导出（含 Word 原生修订对比稿）」的完整闭环。
+> 当前版本：**v1.2.0**（M5 收口）。在 v1.1 基础上新增「在线写论文 → 编译标准 Word → 体检修复 → 文字/版面双 Diff 对比导出」四步工作台、
+> 个人 AI Token 计量与计费看板、工科行内公式图专项加固与历史废表清理；全稿文字与格式色差 Diff 无需 LibreOffice 即可查看，
+> 图片公式完整性盾牌与高危删改警示默认开启。
 > 核心链路默认使用本地 SQLite + mock 模型，**无外部依赖、零配置可跑**；LibreOffice 仅用于可选的
 > PDF/截图渲染，缺失时自动降级为 DOCX 预览与 `redline-diff.docx` 交付。
 > 历史细节见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/issue-tracking.md](docs/issue-tracking.md)。
@@ -38,7 +39,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke.ps1
 ```
 
-- 打开 <http://127.0.0.1:3000> 进入三步工作台；<http://127.0.0.1:8000/docs> 是 Swagger API 文档。
+- 打开 <http://127.0.0.1:3000> 进入四步工作台（1 选规范 → 2 写论文 → 3 体检勾选修复 → 4 对比导出）；<http://127.0.0.1:8000/docs> 是 Swagger API 文档。
 - 装了 PowerShell 7 可把 `powershell -NoProfile -ExecutionPolicy Bypass` 换成 `pwsh`；
   装了 `make` 也可用 `make bootstrap` / `make dev` / `make test` / `make smoke`。
 - 未安装 LibreOffice 时，`GET /api/v1/health` 会返回 `capabilities.render_pdf = false`，页面会直接提示
@@ -131,6 +132,39 @@ docker compose -f docker-compose.full.yml down
   差异高亮页），支持页码跳转与「仅看变化页」筛选；`render_pdf = false` 时优雅降级，提示用
   `docker-compose.full.yml` 解锁，当前继续使用 DOCX 块级预览与 `redline-diff.docx` 修订对比稿。
 - 相关配置：`TSW_MAX_RENDER_CONCURRENCY`（默认 1，渲染并发隔离）、`TSW_LIBREOFFICE_PATH`（可选，指定 soffice 路径）。
+
+## 四步工作台、文字级色差 Diff 与 Token 看板（v1.2.0 / M5）
+
+### 在线写论文与 4 步工作台
+
+- 工作台升级为四步：**1 选规范 → 2 写论文 → 3 体检勾选修复 → 4 对比导出**。已有论文原稿的用户在第 1 步确认规则包后
+  可直接进入第 3 步体检；未上传原稿或主动选择「在线写论文」时进入第 2 步，不强迫老用户绕路。
+- 第 2 步「写论文」为三栏响应式编辑器（章节大纲树 / 结构化编辑区 / 实时合规检查）：支持封面元信息、中英文摘要与关键词、
+  1~3 级递归章节、正文段落、三线表、图题、公式、参考文献与致谢；支持 `GET/PUT /api/v1/tasks/{task_id}/draft` 乐观锁
+  `expected_version`（冲突 409 `draft_version_conflict` 提示刷新最新版本，绝不静默覆盖）、`POST .../draft/scaffold` 生成合规骨架、
+  `POST .../draft/preview-audit` 内存即时体检、`POST .../draft/compile` 按当前规则包编译为 `authored-thesis.docx`
+  并自动刷新任务 Artifacts、跳转第 3 步审阅。未选规则包（409 `no_rule_pack`）会引导返回第 1 步。
+- 编译引擎位于 `packages/docx_engine/authoring.py`，5 套内置规则包的「脚手架 → 编译 → 审计」矩阵均为 0 违规、0 自动修复项。
+
+### 全稿结构化文字与格式色差 Diff
+
+- 第 4 步「对比导出」提供双 Tab：**文字与格式色差 Diff（默认）** 与 **PDF 版面视觉 Diff**（原 `VisualDiffPanel` 保留）。
+- 文字 Diff 调用 `GET /api/v1/tasks/{task_id}/diff`（支持 `base_artifact_id` / `revised_artifact_id` / `only_changes`）：
+  行内红绿 / 并排对照双阅读模式，仅看改动开关；对整段删除、大幅删减（≥15 字且占比 ≥30%）、对象数量变化展示红色高危警示条；
+  顶部展示修改/删增字数/仅格式变动/高危告警汇总，以及图片公式完整性盾牌（行内公式图、插图、OLE、OMML 与丢失计数）。
+  409 `no_thesis_artifact` 给友好引导而不会崩溃，无修订稿时展示原稿自对比提示。
+- 预览图片统一 `loading="lazy"`、`decoding="async"`；WMF/EMF（按扩展名或 MIME）与加载失败的图片 fallback 为
+  「Word 矢量公式/图元，导出 Word 时原样保留」占位提示。
+
+### 个人 AI Token 计量、计费看板与视觉回归
+
+- 迁移 0021 新增 `usage_ledger` 账本，记录每次真实模型调用的 feature / provider / model / prompt & completion tokens /
+  token_source（reported 实测 / estimated 估算）/ 单价快照与 cost_amount；模型未返回 tokens 时按字符数估算兜底。
+  `GET /api/v1/usage/summary` 与 `GET /api/v1/usage/ledger?format=json|csv` 支持 owner_id / task_id / 时间范围过滤与 CSV 导出。
+- 顶栏新增轻量 Token 徽标 + 详情弹层：紧凑展示当前任务与个人累计 Token，弹层展示总 Token、输入/输出 Token、调用次数、预估费用、
+  5 类功能拆分明细与实测/估算说明，并一键下载 CSV 明细；全局错误处理将 402 `quota_exceeded` 转为包含已用/上限 Token 的友好中文提示。
+- 视觉回归门禁：除既有 5 套规则包「脚手架 → 编译 → 审计」0 自动修复违规矩阵与 763+ 后端测试外，新增 M5-C 前端三组
+  Vitest 断言（在线写作/草稿冲突与编译回调、Diff 渲染与盾牌/高危警示、WMF/EMF 占位与 Token 看板/402 提示）。
 
 ## 批量处理论文库
 

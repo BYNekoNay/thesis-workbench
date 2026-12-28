@@ -1,0 +1,497 @@
+"use client";
+
+import type { ReactNode } from "react";
+import { useMemo, useState } from "react";
+import { useTextDiff } from "@/hooks/useTextDiff";
+import type { DiffSpan, ParagraphDiffItem, TaskTextDiffOut } from "@/lib/types";
+
+export type ReadingMode = "inline" | "side";
+
+const STATUS_LABEL: Record<string, string> = {
+  unchanged: "未变化",
+  modified: "已修改",
+  deleted: "整段删除",
+  inserted: "新增段落",
+};
+
+const STATUS_TONE: Record<string, string> = {
+  unchanged: "bg-slate-100 text-slate-600",
+  modified: "bg-amber-100 text-amber-800",
+  deleted: "bg-red-100 text-red-800",
+  inserted: "bg-emerald-100 text-emerald-800",
+};
+
+const DANGER_LABEL: Record<string, string> = {
+  whole_paragraph_deleted: "整段被删除",
+  large_deletion: "大幅删减（删除 ≥15 字且占比 ≥30%）",
+  object_count_changed: "内嵌图片/公式对象数量变化",
+};
+
+const FORMAT_PREFIX: Array<[string, string]> = [
+  ["font_latin:", "西文字体:"],
+  ["font:", "字体:"],
+  ["font_size:", "字号:"],
+  ["line_spacing:", "行距:"],
+  ["alignment:", "对齐:"],
+  ["style:", "样式:"],
+  ["indent:", "缩进:"],
+  ["spacing:", "段距:"],
+  ["bold:", "加粗:"],
+  ["keep_with_next:", "与下段同页:"],
+];
+
+/** 把后端 format_changes 的机器前缀转成中文可读标签（例如 line_spacing → 行距）。 */
+export function formatChangeLabel(change: string): string {
+  for (const [prefix, label] of FORMAT_PREFIX) {
+    if (change.startsWith(prefix)) return `${label}${change.slice(prefix.length)}`;
+  }
+  return change;
+}
+
+/** 仅看改动时的前端兜底过滤（后端 only_changes=true 已过滤，前端再防御一次）。 */
+export function visibleDiffParagraphs(
+  paragraphs: ParagraphDiffItem[],
+  onlyChanges: boolean,
+): ParagraphDiffItem[] {
+  if (!onlyChanges) return paragraphs;
+  return paragraphs.filter(
+    (item) =>
+      item.status !== "unchanged" ||
+      (item.format_changes?.length ?? 0) > 0 ||
+      (item.danger_flags?.length ?? 0) > 0,
+  );
+}
+
+const DELETE_CLASS = "bg-red-100 text-red-900 line-through decoration-red-600 decoration-2";
+const INSERT_CLASS =
+  "bg-emerald-100 text-emerald-900 underline decoration-emerald-600 decoration-2";
+
+function keyedSpans(spans: DiffSpan[]): Array<{ key: string; span: DiffSpan }> {
+  let cursor = 0;
+  return spans.map((span) => {
+    const key = `${span.op}:${cursor}`;
+    cursor += span.text.length + 1;
+    return { key, span };
+  });
+}
+
+function InlineSpans({ spans }: { spans: DiffSpan[] }) {
+  return (
+    <>
+      {keyedSpans(spans).map(({ span, key }) => {
+        if (span.op === "delete") {
+          return (
+            <span
+              key={key}
+              data-testid="diff-delete"
+              className={`${DELETE_CLASS} rounded-sm px-0.5`}
+            >
+              {span.text}
+            </span>
+          );
+        }
+        if (span.op === "insert") {
+          return (
+            <span
+              key={key}
+              data-testid="diff-insert"
+              className={`${INSERT_CLASS} rounded-sm px-0.5`}
+            >
+              {span.text}
+            </span>
+          );
+        }
+        return <span key={key}>{span.text}</span>;
+      })}
+    </>
+  );
+}
+
+function SideSpans({ spans, side }: { spans: DiffSpan[]; side: "base" | "revised" }) {
+  return (
+    <>
+      {keyedSpans(spans).map(({ key, span }) => {
+        if (span.op === "equal") {
+          return <span key={key}>{span.text}</span>;
+        }
+        if (side === "base" && span.op === "delete") {
+          return (
+            <span
+              key={key}
+              data-testid="diff-delete"
+              className={`${DELETE_CLASS} rounded-sm px-0.5`}
+            >
+              {span.text}
+            </span>
+          );
+        }
+        if (side === "revised" && span.op === "insert") {
+          return (
+            <span
+              key={key}
+              data-testid="diff-insert"
+              className={`${INSERT_CLASS} rounded-sm px-0.5`}
+            >
+              {span.text}
+            </span>
+          );
+        }
+        return null;
+      })}
+    </>
+  );
+}
+
+function ParagraphBody({ item }: { item: ParagraphDiffItem }) {
+  const spans = item.spans ?? [];
+  if (spans.length > 0) return <InlineSpans spans={spans} />;
+  if (item.status === "deleted") {
+    return (
+      <span data-testid="diff-delete" className={`${DELETE_CLASS} rounded-sm px-0.5`}>
+        {item.base_text ?? ""}
+      </span>
+    );
+  }
+  if (item.status === "inserted") {
+    return (
+      <span data-testid="diff-insert" className={`${INSERT_CLASS} rounded-sm px-0.5`}>
+        {item.revised_text ?? ""}
+      </span>
+    );
+  }
+  return <span>{item.revised_text || item.base_text || ""}</span>;
+}
+
+function SideColumn({
+  label,
+  side,
+  item,
+}: {
+  label: string;
+  side: "base" | "revised";
+  item: ParagraphDiffItem;
+}) {
+  const spans = item.spans ?? [];
+  let body: ReactNode;
+  if (item.status === "deleted" && side === "revised") {
+    body = <span className="text-slate-400">（成稿无对应段落）</span>;
+  } else if (item.status === "inserted" && side === "base") {
+    body = <span className="text-slate-400">（原稿无对应段落）</span>;
+  } else if (spans.length > 0) {
+    body = <SideSpans spans={spans} side={side} />;
+  } else if (item.status === "deleted") {
+    body = (
+      <span data-testid="diff-delete" className={`${DELETE_CLASS} rounded-sm px-0.5`}>
+        {item.base_text ?? ""}
+      </span>
+    );
+  } else if (item.status === "inserted") {
+    body = (
+      <span data-testid="diff-insert" className={`${INSERT_CLASS} rounded-sm px-0.5`}>
+        {item.revised_text ?? ""}
+      </span>
+    );
+  } else {
+    body = <span>{side === "base" ? (item.base_text ?? "") : (item.revised_text ?? "")}</span>;
+  }
+  return (
+    <div
+      data-testid={side === "base" ? "diff-side-base" : "diff-side-revised"}
+      className="min-w-0 rounded-lg border border-slate-200 bg-slate-50/50 p-2"
+    >
+      <div className="mb-1 text-[10px] font-medium text-slate-500">{label}</div>
+      <p className="whitespace-pre-wrap break-words text-xs leading-6 text-slate-800">{body}</p>
+    </div>
+  );
+}
+
+function DiffParagraphCard({ item, mode }: { item: ParagraphDiffItem; mode: ReadingMode }) {
+  const dangerFlags = item.danger_flags ?? [];
+  const danger = dangerFlags.length > 0;
+  const formatChanges = item.format_changes ?? [];
+  const path = (item.section_path ?? []).join(" / ");
+  return (
+    <article
+      data-testid="diff-paragraph"
+      data-diff-status={item.status}
+      data-diff-danger={danger ? "true" : "false"}
+      className={`rounded-xl border bg-white p-3 shadow-sm ${
+        danger
+          ? "border-l-4 border-l-red-600 border-red-200 bg-red-50/60"
+          : item.status === "modified"
+            ? "border-slate-200"
+            : "border-slate-100"
+      }`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold text-slate-800">段落 {item.index + 1}</span>
+        <span
+          data-testid="diff-status-badge"
+          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+            STATUS_TONE[item.status] ?? "bg-slate-100 text-slate-600"
+          }`}
+        >
+          {STATUS_LABEL[item.status] ?? item.status}
+        </span>
+        {path || item.heading_title ? (
+          <span className="truncate text-[11px] text-slate-500">
+            {[path, item.heading_title].filter(Boolean).join(" · ")}
+          </span>
+        ) : null}
+        {item.status === "unchanged" && formatChanges.length === 0 && dangerFlags.length === 0 ? (
+          <span className="text-[10px] text-slate-400">内容一致</span>
+        ) : null}
+      </div>
+
+      {danger ? (
+        <div
+          data-testid="diff-danger-alert"
+          role="alert"
+          className="mt-2 rounded-lg border border-red-400 bg-red-100 px-2.5 py-1.5 text-[11px] font-semibold leading-5 text-red-900"
+        >
+          ⚠ 高风险删改警示：{dangerFlags.map((flag) => DANGER_LABEL[flag] ?? flag).join("；")}
+        </div>
+      ) : null}
+
+      {formatChanges.length > 0 ? (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {formatChanges.map((change) => (
+            <span
+              key={change}
+              data-testid="format-change-badge"
+              className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800"
+            >
+              {formatChangeLabel(change)}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {mode === "side" ? (
+        <div data-testid="diff-side-by-side" className="mt-2 grid gap-2 md:grid-cols-2">
+          <SideColumn label="左：原稿" side="base" item={item} />
+          <SideColumn label="右：成稿" side="revised" item={item} />
+        </div>
+      ) : (
+        <p
+          data-testid="diff-inline-body"
+          className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-50/70 px-2.5 py-2 text-xs leading-6 text-slate-800"
+        >
+          <ParagraphBody item={item} />
+        </p>
+      )}
+    </article>
+  );
+}
+
+export function TextDiffViewer({
+  taskId,
+  initialDiff = null,
+  initialOnlyChanges = false,
+  initialReadingMode = "inline",
+  autoLoad = true,
+}: {
+  taskId: string;
+  initialDiff?: TaskTextDiffOut | null;
+  initialOnlyChanges?: boolean;
+  initialReadingMode?: ReadingMode;
+  autoLoad?: boolean;
+}) {
+  const controller = useTextDiff(taskId, {
+    initialDiff,
+    initialOnlyChanges,
+    autoLoad,
+  });
+  const [readingMode, setReadingMode] = useState<ReadingMode>(initialReadingMode);
+  const diff = controller.diff;
+  const summary = diff?.summary;
+  const media = summary?.media_integrity;
+  const paragraphs = useMemo(
+    () => visibleDiffParagraphs(diff?.paragraphs ?? [], controller.onlyChanges),
+    [controller.onlyChanges, diff?.paragraphs],
+  );
+
+  const jumpToDanger = () => {
+    if (typeof document === "undefined") return;
+    const node = document.querySelector("[data-diff-danger='true']");
+    if (node && "scrollIntoView" in node && typeof node.scrollIntoView === "function") {
+      node.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
+  return (
+    <section data-testid="text-diff-viewer" className="space-y-3">
+      {controller.error ? (
+        <div
+          role="alert"
+          data-testid="diff-error"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-800"
+        >
+          <span>{controller.error}</span>
+          <button
+            type="button"
+            onClick={() => void controller.refresh()}
+            className="rounded border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
+
+      {controller.noThesisArtifact ? (
+        <div
+          data-testid="diff-no-thesis"
+          className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-6 text-center text-xs leading-6 text-slate-500"
+        >
+          尚无论文原稿（409 no_thesis_artifact）：请先上传论文，或在第 2
+          步在线写论文并编译后再查看全稿色差 Diff。
+        </div>
+      ) : null}
+
+      {diff ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+            <button
+              type="button"
+              data-testid="diff-refresh"
+              disabled={controller.loading}
+              onClick={() => void controller.refresh()}
+              className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {controller.loading ? "对比中…" : "刷新差异"}
+            </button>
+            <button
+              type="button"
+              data-testid="diff-only-changes-toggle"
+              aria-pressed={controller.onlyChanges}
+              onClick={() => controller.setOnlyChanges(!controller.onlyChanges)}
+              className={`rounded border px-2.5 py-1 text-xs ${
+                controller.onlyChanges
+                  ? "border-slate-900 bg-slate-900 text-white"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {controller.onlyChanges ? "仅看改动：开（点击看全文）" : "仅看有改动"}
+            </button>
+            <button
+              type="button"
+              data-testid="diff-reading-mode"
+              onClick={() => setReadingMode((mode) => (mode === "inline" ? "side" : "inline"))}
+              className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50"
+            >
+              {readingMode === "inline"
+                ? "当前：行内红绿（切换并排模式）"
+                : "当前：并排对照（切换行内模式）"}
+            </button>
+            <span className="ml-auto text-[11px] text-slate-500">
+              共 {summary?.total_paragraphs ?? paragraphs.length} 段 · 展示 {paragraphs.length} 段
+            </span>
+          </div>
+
+          {!diff.has_revisions ? (
+            <p
+              data-testid="diff-no-revisions"
+              className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs leading-5 text-sky-800"
+            >
+              暂无修订稿（has_revisions=false）：当前展示原稿自对比，应用 ChangeSet
+              修改后会显示红绿差异。
+            </p>
+          ) : null}
+
+          <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+            <div className="grid gap-2 sm:grid-cols-5">
+              {[
+                [
+                  "修改段落",
+                  summary?.modified_count ?? 0,
+                  "text-amber-800 bg-amber-50 border-amber-200",
+                ],
+                [
+                  "删除字数",
+                  summary?.total_deleted_chars ?? 0,
+                  "text-red-800 bg-red-50 border-red-200",
+                ],
+                [
+                  "新增字数",
+                  summary?.total_inserted_chars ?? 0,
+                  "text-emerald-800 bg-emerald-50 border-emerald-200",
+                ],
+                [
+                  "仅格式变动",
+                  summary?.format_only_count ?? 0,
+                  "text-sky-800 bg-sky-50 border-sky-200",
+                ],
+                ["高危告警", summary?.danger_count ?? 0, "text-red-900 bg-red-100 border-red-300"],
+              ].map(([label, value, tone]) => (
+                <div
+                  key={String(label)}
+                  className={`rounded-lg border px-2.5 py-2 ${String(tone)}`}
+                >
+                  <div className="text-[10px] opacity-80">{String(label)}</div>
+                  <div className="mt-0.5 font-mono text-lg font-semibold">{String(value)}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              {media ? (
+                <div
+                  data-testid={
+                    media.intact === false ? "media-integrity-bad" : "media-integrity-ok"
+                  }
+                  className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-[11px] font-medium ${
+                    media.intact === false
+                      ? "border-red-400 bg-red-100 text-red-900"
+                      : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                  }`}
+                >
+                  <span>{media.intact === false ? "🛑" : "🛡"}</span>
+                  <span>
+                    {media.intact === false
+                      ? `检测到 ${media.lost_objects_count ?? 0} 个图片/公式对象丢失`
+                      : "图片与公式 100% 完整（0 丢失）"}
+                  </span>
+                  <span className="font-mono text-[10px] opacity-80">
+                    行内公式图 {media.revised_inline_formulas ?? 0} · 插图{" "}
+                    {media.revised_figures ?? 0} · OLE {media.revised_ole_objects ?? 0} · OMML{" "}
+                    {media.revised_omml_formulas ?? 0} · 丢失 {media.lost_objects_count ?? 0}
+                  </span>
+                </div>
+              ) : null}
+              {(summary?.danger_count ?? 0) > 0 ? (
+                <button
+                  type="button"
+                  data-testid="diff-danger-jump"
+                  onClick={jumpToDanger}
+                  className="rounded-lg border border-red-400 bg-red-100 px-3 py-1.5 text-[11px] font-semibold text-red-900 hover:bg-red-200"
+                >
+                  定位首个高危段落（{summary?.danger_count ?? 0} 处）
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {paragraphs.length === 0 ? (
+            <p className="rounded-xl border border-slate-200 bg-white px-3 py-6 text-center text-xs text-slate-500">
+              {controller.onlyChanges
+                ? "当前没有有改动的段落，关闭「仅看改动」可查看全文。"
+                : "暂无可展示的段落。"}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {paragraphs.map((item) => (
+                <DiffParagraphCard key={item.index} item={item} mode={readingMode} />
+              ))}
+            </div>
+          )}
+        </>
+      ) : null}
+
+      {controller.loading && !diff ? (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-8 text-center text-xs text-slate-500">
+          正在计算全稿文字与格式色差 Diff…
+        </div>
+      ) : null}
+    </section>
+  );
+}

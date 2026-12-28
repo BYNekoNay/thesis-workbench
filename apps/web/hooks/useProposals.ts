@@ -10,7 +10,7 @@ import { workbench } from "@/lib/workbench";
 import { useWorkspace } from "@/lib/workspace/workspaceStore";
 
 /**
- * 三步工作台「提案/变更」门面（M4-A 拆解）。
+ * 四步工作台「提案/变更」门面（M4-A 拆解，M5-C 扩展为四步）。
  *
  * 原 780 行单体 hook 已拆为 4 个高内聚小 hook：
  * - useChangeset：ChangeSet 创建/勾选/确认/应用/校验/渲染与 409 引导；

@@ -2,6 +2,44 @@ import { useEffect, useState } from "react";
 import type { PreviewBlock } from "@/lib/types";
 import { apiToken, workbench } from "@/lib/workbench";
 
+const VECTOR_FORMULA_PATTERN = /\.(wmf|emf)(?:$|[?#])/i;
+const VECTOR_MIME_PATTERN = /^image\/(?:x-)?(?:wmf|emf)(?:\+xml)?$/i;
+
+function vectorMeta(block: PreviewBlock): { mime: string; isVector: boolean } {
+  const extra = block as PreviewBlock & {
+    mime_type?: string;
+    mime?: string;
+    content_type?: string;
+    image_mime?: string;
+  };
+  const mime = extra.mime_type ?? extra.image_mime ?? extra.mime ?? extra.content_type ?? "";
+  const imageId = block.image_id ?? "";
+  return {
+    mime,
+    isVector: VECTOR_MIME_PATTERN.test(mime.trim()) || VECTOR_FORMULA_PATTERN.test(imageId),
+  };
+}
+
+function VectorPlaceholder({ caption }: { caption?: string | null }) {
+  return (
+    <div
+      data-testid="vector-image-placeholder"
+      role="img"
+      aria-label={caption ?? "Word 矢量公式或图元"}
+      className="mx-auto my-3 flex max-w-xl flex-col items-center gap-1.5 rounded-xl border border-dashed border-amber-300 bg-amber-50 px-4 py-5 text-center"
+    >
+      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+        Word 矢量公式/图元（WMF/EMF）
+      </span>
+      <span className="text-xs font-medium text-slate-700">{caption ?? "论文插图"}</span>
+      <span className="text-[11px] leading-5 text-slate-500">
+        浏览器无法直接渲染该矢量格式，已保留原始公式/图元数据，导出 Word 时原样保留；可下载 DOCX
+        查看。
+      </span>
+    </div>
+  );
+}
+
 function PreviewFigure({
   block,
   taskId,
@@ -13,10 +51,12 @@ function PreviewFigure({
 }) {
   const [ticket, setTicket] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const needsTicket = Boolean(apiToken());
+  const vector = vectorMeta(block);
 
   useEffect(() => {
-    if (!needsTicket) return;
+    if (!needsTicket || vector.isVector) return;
     let cancelled = false;
     void workbench
       .imageTicket(taskId, artifactId)
@@ -32,13 +72,19 @@ function PreviewFigure({
     return () => {
       cancelled = true;
     };
-  }, [artifactId, needsTicket, taskId]);
+  }, [artifactId, needsTicket, taskId, vector.isVector]);
 
+  if (vector.isVector) {
+    return <VectorPlaceholder caption={block.caption} />;
+  }
   if (!block.image_id) {
     return <p className="my-2 text-xs text-slate-400">（此处有图，但未取到图像数据）</p>;
   }
   if (failed) {
     return <p className="my-2 text-xs text-rose-600">（图片加载失败：{failed}）</p>;
+  }
+  if (loadFailed) {
+    return <VectorPlaceholder caption={block.caption} />;
   }
   if (needsTicket && !ticket) {
     return <p className="my-2 text-xs text-slate-400">（正在加载图片…）</p>;
@@ -50,6 +96,9 @@ function PreviewFigure({
       <img
         src={workbench.previewImageUrl(taskId, artifactId, encodedId, ticket ?? undefined)}
         alt={block.caption ?? "论文插图"}
+        loading="lazy"
+        decoding="async"
+        onError={() => setLoadFailed(true)}
         className="mx-auto max-h-80 max-w-full border border-slate-200"
       />
     </div>

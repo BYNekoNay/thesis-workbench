@@ -101,10 +101,15 @@ export function StepSelectRules({
   if (!task) {
     return (
       <section className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm leading-6 text-slate-500">
-        选好模板或论文后点顶部「上传并解析」。解析完成后先在这里确认规则包，再进入第二步体检勾选修复。
+        选好模板或论文后点顶部「上传并解析」。解析完成后先在这里确认规则包，再进入第 2
+        步在线写论文或第 3 步体检勾选修复。
       </section>
     );
   }
+
+  const hasThesis = task.artifacts.some(
+    (artifact) => artifact.kind === "source_file" && artifact.role === "thesis",
+  );
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -147,20 +152,37 @@ export function StepSelectRules({
             )}
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
+            {hasThesis ? (
+              <button
+                type="button"
+                disabled={state.busy !== null}
+                onClick={() => void audit.handleAudit()}
+                className="rounded border border-slate-300 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                确认规则后先跑一次体检
+              </button>
+            ) : null}
+            {hasThesis ? (
+              <button
+                type="button"
+                data-testid="go-audit-step"
+                onClick={() => dispatch({ type: "setStep", step: "audit" })}
+                className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                进入第 3 步：体检勾选修复 →
+              </button>
+            ) : null}
             <button
               type="button"
-              disabled={state.busy !== null}
-              onClick={() => void audit.handleAudit()}
-              className="rounded border border-slate-300 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              data-testid="go-write-step"
+              onClick={() => dispatch({ type: "setStep", step: "write" })}
+              className={`rounded px-2.5 py-1 text-xs ${
+                hasThesis
+                  ? "border border-slate-300 text-slate-700 hover:bg-slate-50"
+                  : "bg-slate-900 font-medium text-white hover:bg-slate-800"
+              }`}
             >
-              确认规则后先跑一次体检
-            </button>
-            <button
-              type="button"
-              onClick={() => dispatch({ type: "setStep", step: "audit" })}
-              className="rounded border border-slate-300 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50"
-            >
-              进入第二步：体检勾选修复 →
+              在线写论文 →
             </button>
           </div>
           {pack?.status !== "confirmed" ? (
@@ -220,14 +242,14 @@ export function StepSelectRules({
           <h2 className="text-sm font-semibold text-slate-900">涉及变更集的确认单</h2>
           <p className="mt-1 text-xs leading-5 text-slate-600">
             当生产环境要求审批时，确认卡会出现在这里。变更集卡（kind=changeset_review）展示关联
-            changeset_id 与变更摘要，批准后自动刷新 ChangeSet 状态，可到第二步一键继续应用。
+            changeset_id 与变更摘要，批准后自动刷新 ChangeSet 状态，可到第 3 步一键继续应用。
           </p>
           <button
             type="button"
             onClick={() => dispatch({ type: "setStep", step: "audit" })}
             className="mt-2 rounded border border-emerald-300 px-2.5 py-1 text-xs text-emerald-700 hover:bg-emerald-50"
           >
-            查看当前 ChangeSet（第二步）
+            查看当前 ChangeSet（第 3 步）
           </button>
         </section>
       </div>

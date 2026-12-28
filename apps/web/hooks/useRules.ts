@@ -105,7 +105,7 @@ export function useRules(loader: RulesLoader, chat: RulesChat) {
           patch: {
             notice: isPdf
               ? "PDF 已上传：仅支持文本与结构核查，不支持样式/版式审计，请下载原文件人工核对。"
-              : "论文已上传并解析完成，可直接进入第二步体检，或在右侧向 AI 提问。",
+              : "论文已上传并解析完成，可直接进入第 3 步体检，或切换到第 2 步在线写论文，或在右侧向 AI 提问。",
           },
         });
       } else {

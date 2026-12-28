@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { HealthReport, Task, TaskDetail } from "@/lib/types";
 import { apiBaseUrl } from "@/lib/workbench";
 import { FileField } from "../common/FileField";
@@ -17,6 +18,7 @@ export function TaskHeader({
   onUpload,
   onNewTask,
   onSwitchTask,
+  headerExtra,
 }: {
   health: HealthReport | null;
   task: TaskDetail | null;
@@ -32,6 +34,7 @@ export function TaskHeader({
   onUpload: () => void;
   onNewTask: () => void;
   onSwitchTask: (taskId: string) => void;
+  headerExtra?: ReactNode;
 }) {
   return (
     <>
@@ -47,7 +50,8 @@ export function TaskHeader({
             后端 {apiBaseUrl()}；AI 自己调用工具查证，需要外发或写文件时会停下来等你授权。
           </p>
         </div>
-        <div className="flex items-center gap-3 text-sm">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          {headerExtra}
           <span
             className={`h-2.5 w-2.5 rounded-full ${
               health?.status === "ok"

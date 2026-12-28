@@ -17,6 +17,10 @@ import type {
   Confirmation,
   Conversation,
   CreateChangeSetInput,
+  DraftCompileOut,
+  DraftOut,
+  DraftPreviewAuditOut,
+  DraftSaveIn,
   EditList,
   EditProposal,
   ExportPreview,
@@ -37,12 +41,16 @@ import type {
   RulePackCatalog,
   RulePackExport,
   RuleVersions,
+  ScaffoldIn,
   SendMessageResult,
   Suggestion,
   SuggestionList,
   Task,
   TaskDetail,
+  TaskTextDiffOut,
   TimelineEvent,
+  UsageLedgerPageOut,
+  UsageSummaryOut,
   VisualDiffOut,
 } from "./types";
 
@@ -68,6 +76,10 @@ export type {
   CreateChangeSetInput,
   CreateChangeSetItemInput,
   DiffSegment,
+  DraftCompileOut,
+  DraftOut,
+  DraftPreviewAuditOut,
+  DraftSaveIn,
   EditList,
   EditProposal,
   ExportBundle,
@@ -95,6 +107,7 @@ export type {
   RulePackCatalogItem,
   RulePackExport,
   RuleVersions,
+  ScaffoldIn,
   SendMessageResult,
   SpecEvidence,
   Step,
@@ -102,8 +115,14 @@ export type {
   SuggestionList,
   Task,
   TaskDetail,
+  TaskTextDiffOut,
   TimelineEvent,
   ToolTrace,
+  UsageFeatureBreakdownOut,
+  UsageLedgerItemOut,
+  UsageLedgerPageOut,
+  UsageModelBreakdownOut,
+  UsageSummaryOut,
   VisualDiffOut,
 } from "./types";
 
@@ -304,10 +323,62 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // 非 JSON 错误体：保留 HTTP 状态即可
     }
+    if (response.status === 402 || code === "quota_exceeded") {
+      const used = details.used_tokens ?? "—";
+      const limit = details.limit_tokens ?? "—";
+      message = `AI 调用配额已用尽（quota_exceeded）：已用 ${String(used)} / 上限 ${String(limit)} Token，请提升配额或等待额度刷新后重试。`;
+      code = "quota_exceeded";
+    }
     throw new ApiError(message, response.status, code, details);
   }
   return (await response.json()) as T;
 }
+
+/** 兼容未来其他页面的配额提示：把 402/quota_exceeded 统一转成可读中文。 */
+export function quotaErrorText(error: unknown): string {
+  if (error instanceof ApiError && (error.status === 402 || error.code === "quota_exceeded")) {
+    const used = error.details.used_tokens ?? "—";
+    const limit = error.details.limit_tokens ?? "—";
+    return `AI 调用配额已用尽：已用 ${String(used)} / 上限 ${String(limit)} Token，请提升配额或等待额度刷新后重试。`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+function queryString(params: Record<string, string | number | boolean | undefined | null>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : "";
+}
+
+export function fetchTaskTextDiff(
+  taskId: string,
+  options: {
+    baseArtifactId?: string | null;
+    revisedArtifactId?: string | null;
+    onlyChanges?: boolean;
+  } = {},
+) {
+  return request<TaskTextDiffOut>(
+    `/api/v1/tasks/${taskId}/diff${queryString({
+      base_artifact_id: options.baseArtifactId,
+      revised_artifact_id: options.revisedArtifactId,
+      only_changes: options.onlyChanges ? true : undefined,
+    })}`,
+  );
+}
+
+export type UsageFilter = {
+  ownerId?: string;
+  taskId?: string;
+  start?: string;
+  end?: string;
+  limit?: number;
+  offset?: number;
+};
 
 export const workbench = {
   health: () => request<HealthReport>("/api/v1/health"),
@@ -577,4 +648,64 @@ export const workbench = {
   /** M4-C：视觉对比图片地址；prod 环境需附带后端签发的短期票据。 */
   visualDiffImageUrl: (path: string, ticket?: string) =>
     `${API_BASE}${path}${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ""}`,
+
+  // -------------------------------------------------------------------------
+  // M5-B/M5-C：在线结构化草稿、全稿 Diff 与个人 Token 用量
+  // -------------------------------------------------------------------------
+
+  getDraft: (taskId: string) => request<DraftOut>(`/api/v1/tasks/${taskId}/draft`),
+
+  scaffoldDraft: (taskId: string, payload: ScaffoldIn = {}) =>
+    request<DraftOut>(`/api/v1/tasks/${taskId}/draft/scaffold`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  saveDraft: (taskId: string, payload: DraftSaveIn) =>
+    request<DraftOut>(`/api/v1/tasks/${taskId}/draft`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  compileDraft: (taskId: string) =>
+    request<DraftCompileOut>(`/api/v1/tasks/${taskId}/draft/compile`, { method: "POST" }),
+
+  previewDraftAudit: (taskId: string) =>
+    request<DraftPreviewAuditOut>(`/api/v1/tasks/${taskId}/draft/preview-audit`, {
+      method: "POST",
+    }),
+
+  fetchTaskTextDiff,
+
+  usageSummary: (filter: UsageFilter = {}) =>
+    request<UsageSummaryOut>(
+      `/api/v1/usage/summary${queryString({
+        owner_id: filter.ownerId,
+        task_id: filter.taskId,
+        start: filter.start,
+        end: filter.end,
+      })}`,
+    ),
+
+  usageLedger: (filter: UsageFilter = {}) =>
+    request<UsageLedgerPageOut>(
+      `/api/v1/usage/ledger${queryString({
+        owner_id: filter.ownerId,
+        task_id: filter.taskId,
+        start: filter.start,
+        end: filter.end,
+        limit: filter.limit,
+        offset: filter.offset,
+        format: "json",
+      })}`,
+    ),
+
+  usageLedgerCsvUrl: (filter: UsageFilter = {}) =>
+    `${API_BASE}/api/v1/usage/ledger${queryString({
+      format: "csv",
+      owner_id: filter.ownerId,
+      task_id: filter.taskId,
+      start: filter.start,
+      end: filter.end,
+    })}`,
 };

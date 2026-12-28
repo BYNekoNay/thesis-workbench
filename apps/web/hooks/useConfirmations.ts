@@ -85,7 +85,7 @@ export function useConfirmations(loader: ProposalLoader, changesetCtl: Changeset
             type: "patch",
             patch: {
               notice: exportArtifact
-                ? "导出包已生成，可在第三步「对比导出」下载。"
+                ? "导出包已生成，可在第 4 步「对比导出」下载。"
                 : "导出确认已批准。",
             },
           });

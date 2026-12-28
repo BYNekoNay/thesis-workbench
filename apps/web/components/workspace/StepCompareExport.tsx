@@ -1,10 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import { LocatorChip } from "@/components/common/LocatorChip";
 import { Pill } from "@/components/common/Pill";
 import { RedlineSummary } from "@/components/common/RedlineSummary";
 import { DocumentPreview } from "@/components/preview/DocumentPreview";
 import { TaskSidebar } from "@/components/task/TaskSidebar";
+import { TextDiffViewer } from "@/components/workspace/TextDiffViewer";
 import { VisualDiffPanel } from "@/components/workspace/VisualDiffPanel";
 import type { AuditController } from "@/hooks/useAudit";
 import type { ExportController } from "@/hooks/useExport";
@@ -55,6 +57,7 @@ export function StepCompareExport({
   highlight: LocatorHighlightController;
 }) {
   const { state } = useWorkspace();
+  const [compareTab, setCompareTab] = useState<"text" | "visual">("text");
   const task = state.task;
   if (!task) {
     return (
@@ -96,7 +99,7 @@ export function StepCompareExport({
       <div className="space-y-3">
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">3. 对比导出</h2>
+            <h2 className="text-sm font-semibold text-slate-900">4. 对比导出</h2>
             <span className="text-[11px] text-slate-500">
               版本 {versionArtifactsOf(task).length} 个 · 当前版本{" "}
               {active ? `${active.name}（${active.kind}）` : "未切换"}
@@ -149,9 +152,9 @@ export function StepCompareExport({
                   ) : (
                     <p className="text-[11px] text-slate-500">
                       {changeset.status === "draft"
-                        ? "草稿尚未提交确认：请到第二步核对勾选并提交 changeset_review 确认单。"
+                        ? "草稿尚未提交确认：请到第 3 步核对勾选并提交 changeset_review 确认单。"
                         : changeset.status === "pending_review"
-                          ? "等待批准确认单：批准后状态会自动刷新，可在第二步一键继续应用。"
+                          ? "等待批准确认单：批准后状态会自动刷新，可在第 3 步一键继续应用。"
                           : changeset.status === "approved"
                             ? "已批准待应用：点击下方按钮继续应用到派生稿。"
                             : changeset.status === "stale"
@@ -209,7 +212,7 @@ export function StepCompareExport({
                 </div>
               ) : (
                 <p className="mt-2 text-[11px] leading-5 text-slate-500">
-                  本次还没有 ChangeSet 记录。可回到第二步勾选体检项生成草稿并应用。
+                  本次还没有 ChangeSet 记录。可回到第 3 步勾选体检项生成草稿并应用。
                 </p>
               )}
             </div>
@@ -236,7 +239,7 @@ export function StepCompareExport({
               </div>
               <p className="mt-2 text-[11px] leading-5 text-slate-500">
                 审计计数：P0 {counts.P0} / P1 {counts.P1} / P2 {counts.P2} / P3 {counts.P3}；
-                导出前建议先在第二步复核残余问题。
+                导出前建议先在第 3 步复核残余问题。
               </p>
               <RedlineSummary redline={previewRedline} testId="export-preview-redline" />
               {pendingExport ? (
@@ -309,12 +312,71 @@ export function StepCompareExport({
             </div>
           </div>
 
-          <VisualDiffPanel
-            key={changeset?.status === "applied" ? `vd-${changeset.id}` : "vd-none"}
-            changesetId={changeset?.status === "applied" ? changeset.id : null}
-            renderAvailable={renderPdfAvailable}
-            busy={busy}
-          />
+          <div className="mt-4">
+            <div
+              role="tablist"
+              aria-label="对比视图切换"
+              className="flex flex-wrap gap-1 border-b border-slate-200"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={compareTab === "text"}
+                data-testid="compare-tab-text"
+                onClick={() => setCompareTab("text")}
+                className={`rounded-t-lg px-3 py-2 text-xs font-medium ${
+                  compareTab === "text"
+                    ? "border-b-2 border-slate-900 text-slate-900"
+                    : "text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+                }`}
+              >
+                文字与格式色差 Diff
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={compareTab === "visual"}
+                data-testid="compare-tab-visual"
+                onClick={() => setCompareTab("visual")}
+                className={`rounded-t-lg px-3 py-2 text-xs font-medium ${
+                  compareTab === "visual"
+                    ? "border-b-2 border-slate-900 text-slate-900"
+                    : "text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+                }`}
+              >
+                PDF 版面视觉 Diff
+              </button>
+            </div>
+
+            <div className="mt-3" role="tabpanel">
+              {compareTab === "text" ? (
+                <div
+                  className="max-h-[640px] space-y-2 overflow-auto rounded-xl border border-slate-200 bg-slate-50/40 p-3"
+                  data-testid="compare-tab-text-panel"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-semibold text-slate-800">
+                        全稿结构化文字与格式色差 Diff
+                      </h3>
+                      <p className="mt-0.5 text-[11px] leading-5 text-slate-500">
+                        无需 LibreOffice 即可查看：支持行内红绿 /
+                        并排对照、仅看改动、高危删改警示与图片公式完整性盾牌。
+                      </p>
+                    </div>
+                  </div>
+                  <TextDiffViewer key={task.task.id} taskId={task.task.id} />
+                </div>
+              ) : (
+                <VisualDiffPanel
+                  key={changeset?.status === "applied" ? `vd-${changeset.id}` : "vd-none"}
+                  changesetId={changeset?.status === "applied" ? changeset.id : null}
+                  renderAvailable={renderPdfAvailable}
+                  busy={busy}
+                />
+              )}
+            </div>
+          </div>
         </section>
 
         <div className="min-h-[360px] lg:max-h-[calc(100vh-16rem)]">

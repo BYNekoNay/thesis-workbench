@@ -27,9 +27,9 @@ import type {
   Task,
   TaskDetail,
 } from "@/lib/types";
-import type { ChangeSetConflict } from "@/lib/workbench";
+import { type ChangeSetConflict, quotaErrorText } from "@/lib/workbench";
 
-export type WorkspaceStep = "rules" | "audit" | "export";
+export type WorkspaceStep = "rules" | "write" | "audit" | "export";
 export type DrawerTab = "chat" | "suggestions" | "edits";
 
 export type WorkspaceState = {
@@ -210,7 +210,7 @@ export function useWorkspaceAct(): (label: string, action: () => Promise<void>) 
       } catch (err) {
         dispatch({
           type: "patch",
-          patch: { error: err instanceof Error ? err.message : String(err) },
+          patch: { error: quotaErrorText(err) },
         });
       } finally {
         dispatch({ type: "patch", patch: { busy: null } });

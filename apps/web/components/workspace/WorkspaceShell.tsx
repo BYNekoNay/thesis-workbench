@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { UsageSummaryDialog } from "@/components/common/UsageSummaryDialog";
 import { ExportModal } from "@/components/task/ExportModal";
 import { RulePackPanel } from "@/components/task/RulePackPanel";
 import { TaskHeader } from "@/components/task/TaskHeader";
@@ -19,6 +20,7 @@ import { ProposalInbox } from "./ProposalInbox";
 import { StepAuditFix } from "./StepAuditFix";
 import { StepCompareExport } from "./StepCompareExport";
 import { StepSelectRules } from "./StepSelectRules";
+import { StepWriteThesis } from "./StepWriteThesis";
 
 const STEPS: Array<{ key: WorkspaceStep; index: string; title: string; desc: string }> = [
   {
@@ -28,16 +30,22 @@ const STEPS: Array<{ key: WorkspaceStep; index: string; title: string; desc: str
     desc: "上传论文/模板 · 选择学校规范 · 确认规则包",
   },
   {
-    key: "audit",
+    key: "write",
     index: "2",
+    title: "写论文",
+    desc: "结构化在线写作 · 章节/图表/公式 · 编译标准 Word",
+  },
+  {
+    key: "audit",
+    index: "3",
     title: "体检勾选修复",
     desc: "P0–P3 体检 · 勾选修复项 · ChangeSet 对比审批应用",
   },
   {
     key: "export",
-    index: "3",
+    index: "4",
     title: "对比导出",
-    desc: "版本切换对照 · 风险确认 · 下载导出包",
+    desc: "文字/版面重度 Diff · 版本切换对照 · 下载导出包",
   },
 ];
 
@@ -89,6 +97,7 @@ export function WorkspaceShell() {
         onUpload={() => void rules.handleUpload()}
         onNewTask={() => void rules.handleNewTask()}
         onSwitchTask={(taskId) => void rules.handleSwitchTask(taskId)}
+        headerExtra={<UsageSummaryDialog taskId={task?.task.id ?? null} />}
       />
 
       {state.error && AUTH_ERROR_PATTERN.test(state.error) ? (
@@ -216,7 +225,7 @@ export function WorkspaceShell() {
                   onClick={() => dispatch({ type: "setStep", step: "export" })}
                   className="rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-amber-900 hover:bg-amber-100"
                 >
-                  去第三步下载 DOCX
+                  去第 4 步下载 DOCX
                 </button>
               ) : null}
               {guide.kind === "rule_pack_not_confirmed" ? (
@@ -298,7 +307,7 @@ export function WorkspaceShell() {
         </div>
       ) : null}
 
-      <nav className="grid gap-2 sm:grid-cols-3" aria-label="工作台步骤">
+      <nav className="grid gap-2 sm:grid-cols-4" aria-label="工作台步骤">
         {STEPS.map((step) => {
           const active = state.step === step.key;
           const badge =
@@ -372,6 +381,7 @@ export function WorkspaceShell() {
               highlight={highlight}
             />
           ) : null}
+          {state.step === "write" ? <StepWriteThesis loader={loader} /> : null}
           {state.step === "audit" ? (
             <StepAuditFix audit={audit} proposals={proposals} highlight={highlight} />
           ) : null}

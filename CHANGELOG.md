@@ -1,6 +1,43 @@
 # 更新日志（CHANGELOG）
 
-本项目遵循「可审计、可复核、只改副本」的原则，下面按里程碑记录从初始版本到 v1.1.0 的演进。
+本项目遵循「可审计、可复核、只改副本」的原则，下面按里程碑记录从初始版本到 v1.2.0 的演进。
+
+## [1.2.0]（2026-12-28）
+
+### M5-A 工科行内公式图专项加固、个人 Token 账本与历史废表清理
+
+- 解析器完整识别 `wp:inline` / `wp:anchor` / VML / OLE / 文本框内图，自动区分行内公式、行间公式与普通插图，
+  `inline_formula` 不再误报「缺图题注 / 正文未引用」；排版补丁加入防切图、保偏移、防图文分离、占位符原位回填与保存前对象指纹校验。
+- 迁移 0021 新增 `usage_ledger` 与个人归属字段，清理 `patch_plans` / `suggestion_plans` 历史废表；
+  新增 `/api/v1/usage/summary` 与 `/api/v1/usage/ledger`（支持 CSV 导出）。
+- 200+ 行内公式图压测单测通过：0 丢图、0 切图、0 假警报、占位符回填 100% 保真。
+
+### M5-B 在线结构化写论文后端引擎与全稿结构化色差 Diff
+
+- 迁移 0022 新增 `thesis_drafts`；新增 `packages/docx_engine/authoring.py` 编译引擎与 5 个 `/draft` 接口
+  （scaffold / get / save / compile / preview-audit），支持 1~3 级递归章节、三线表、图题占位、公式、参考文献与致谢，
+  PUT 使用 `expected_version` 乐观锁，编译产物 `authored-thesis.docx` 纳入任务 Artifacts 并可继续审计与修复。
+- 新增 `packages/docx_engine/text_diff.py` 与 `GET /api/v1/tasks/{task_id}/diff`，输出段落级/字符级色差 spans、格式变动、
+  高危删改 flags 与图片公式完整性 `media_integrity`。
+- `QuotaExceeded` 统一映射 HTTP 402 `quota_exceeded`（details 含已用/上限 Token）；`draft/authoring` purpose 归入 `rewrite`。
+
+### M5-C 四步工作台、全稿色差 Diff 视图、Token 看板与 v1.2.0 收口
+
+- 前端工作台升级为四步：1 选规范 → 2 写论文 → 3 体检勾选修复 → 4 对比导出；已有原稿用户在第 1 步确认规则包后仍可直接跳到体检，
+  未上传或主动选择「在线写论文」时进入第 2 步。
+- 新增 `hooks/useDraft.ts`（≤250 行）与 `StepWriteThesis.tsx`：三栏响应式在线写作编辑（封皮元信息、中英文摘要、1~3 级章节树、
+  段落/三线表/图题/公式块、参考文献、致谢）、404 空态初始化骨架、409 版本冲突刷新提示、409 `no_rule_pack` 返回第 1 步引导、
+  即时体检与一键编译并刷新 Artifacts 跳转审阅。
+- 新增 `hooks/useTextDiff.ts`（≤180 行）与 `TextDiffViewer.tsx`，并接入 `StepCompareExport.tsx` 的双 Tab
+  「文字与格式色差 Diff / PDF 版面视觉 Diff」：行内红绿与并排对照、仅看改动、高危删改警示条、图片公式完整性绿/红盾牌、
+  409 `no_thesis_artifact` 空态引导与 `has_revisions=false` 提示。
+- 新增 `hooks/useUsage.ts`（≤150 行）与 `UsageSummaryDialog.tsx` 挂载于顶栏：展示当前任务 / 个人累计 Token、总 Token、
+  输入/输出 Token、5 类功能明细、预估费用、实测/估算说明与 CSV 下载链接；全局错误处理将 402 `quota_exceeded`
+  转为包含已用/上限 Token 的友好中文提示。
+- 预览图片统一 `loading="lazy"` / `decoding="async"`，WMF/EMF 按扩展名或 MIME 识别并展示矢量公式图元占位提示。
+- 新增 3 组前端 Vitest 测试（在线写作/草稿乐观锁/编译回调、文字 Diff 渲染、预览占位 + Token 看板 + 402 提示）；
+  `vitest.config.ts` 增加 `@` 路径别名以支持组件测试。
+- 文档收口：更新本 `CHANGELOG.md` 与 `README.md`，记录四步工作台、全稿文字级色差 Diff、Token 看板与视觉回归门禁。
 
 ## v1.1.0（2026-12-27）
 

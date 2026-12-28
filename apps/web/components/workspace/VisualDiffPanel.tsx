@@ -49,6 +49,8 @@ function VisualDiffFigure({
         <img
           src={url}
           alt={label}
+          loading="lazy"
+          decoding="async"
           className="mx-auto max-h-[420px] w-full border border-slate-100 bg-white object-contain"
         />
       ) : (
