@@ -190,10 +190,21 @@ def serialize_paragraph(node: DocumentNode, ordinal: int) -> str:
     style = (node.style or "Normal").replace("|", "/").replace("\n", " ").strip()
     text = _serialize_text(node.text or "")
     markers = _object_markers(node)
+    auto_marker = ""
+    if node.meta.get("has_auto_num"):
+        auto_value = node.meta.get("auto_num")
+        if isinstance(auto_value, str) and auto_value.strip():
+            auto_marker = f"[auto_num={auto_value.strip()}]"
+        else:
+            ilvl = node.meta.get("ilvl")
+            ilvl_text = ilvl if isinstance(ilvl, int) else 0
+            auto_marker = f"[auto_num=?,ilvl={ilvl_text}]"
     body = text
     if markers:
         joined = " ".join(markers)
         body = f"{text} {joined}".strip() if text.strip() else joined
+    if auto_marker:
+        body = f"{auto_marker} {body}".strip()
     return (
         f"[sec={section_idx}] p[{ordinal}] | style={style} | "
         f"sz={_format_sizes(node)} | b={_format_bold(node)} | {body}"
@@ -254,7 +265,14 @@ def build_structure_messages(ir: DocumentIR) -> list[Message]:
         "请逐个检查每个带数字编号的标题：只要编号与后面的标题文字之间没有空格，"
         "无论其样式是否正确，都必须把 suggested_text 改为「编号 + 一个空格 + 原标题文字」，"
         "且 action 必须包含 rename（仅缺空格用 rename；同时需改样式用 restyle_and_rename），"
-        "不得以样式正确为由标成 keep。\n"
+        "不得以样式正确为由标成 keep。"
+        "段落行中的 [auto_num=...] 是 Word 自动编号（w:numPr）解析出的有效编号："
+        "此时提取文本可能不含该编号（例如文本只有标题文字但 [auto_num=2] 表示该章实际为第 2 章），"
+        "必须把 [auto_num] 当作现有编号参与章节连续性判断，"
+        "严禁把它当成无编号标题或据此把后续章节号减 1；"
+        "若为这类标题写显式编号，编号必须与 [auto_num] 一致并保留一个空格。"
+        "同一父章节下的同级标题必须连续编号，若出现 5.5 → 5.7 这类跳号，"
+        "后续同级标题依次修正为 5.6、5.7…。\n"
         "action 取值：keep（无需改动）、restyle（仅改层级/样式）、rename（仅改编号或空格）、"
         "restyle_and_rename（两者都改）。current_text 必须与原文一致。"
         "所有真实标题都必须列出（无需改动的也要保留 action=keep），"
@@ -314,6 +332,42 @@ def parse_heading_number(text: str) -> tuple[int, ...] | None:
         return tuple(int(part) for part in raw.split("."))
     except ValueError:
         return None
+
+
+def _parse_plain_number(text: Any) -> tuple[int, ...] | None:
+    """解析纯数字编号（如自动编号 auto_num="2" / "1.1"）。"""
+    if not isinstance(text, str):
+        return None
+    match = re.match(r"^\s*(\d+(?:\.\d+)*)\.?\s*$", text)
+    if not match:
+        return None
+    try:
+        return tuple(int(part) for part in match.group(1).split("."))
+    except ValueError:
+        return None
+
+
+def _effective_heading_number(
+    node: DocumentNode, suggested_text: str
+) -> tuple[tuple[int, ...] | None, bool]:
+    """返回 (有效编号, 是否来自显式文本)。显式编号优先，缺编号时回退 Word 自动编号。"""
+    explicit = parse_heading_number(suggested_text)
+    if explicit is not None:
+        return explicit, True
+    auto = _parse_plain_number(node.meta.get("auto_num"))
+    if auto is not None:
+        return auto, False
+    return None, False
+
+
+def _replace_heading_number_prefix(text: str, number: tuple[int, ...]) -> str:
+    match = re.match(r"^(\s*)(\d+(?:\.\d+)*)(\.?)([\s\u3000]*)(.*)$", text or "", re.DOTALL)
+    if match is None:
+        return text
+    separator = match.group(4) or " "
+    return (
+        f"{match.group(1)}{'.'.join(map(str, number))}{match.group(3)}{separator}{match.group(5)}"
+    )
 
 
 def core_title_text(text: str) -> str:
@@ -487,6 +541,18 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
                 f"headings: {locator} 编号与标题文字之间缺少空格，suggested_text="
                 f"{suggested_text!r} 仍缺空格（应为 {expected_text!r}，action 需包含 rename）"
             )
+        suggested_number = parse_heading_number(suggested_text)
+        auto_number = _parse_plain_number(node.meta.get("auto_num"))
+        if (
+            suggested_number is not None
+            and auto_number is not None
+            and suggested_number != auto_number
+        ):
+            warnings.append(
+                f"headings: {locator} 含 Word 自动编号 {'.'.join(map(str, auto_number))}，"
+                f"与 suggested_text 编号 {'.'.join(map(str, suggested_number))} 不一致；"
+                "自动编号必须保持一致，严禁把自动编号章节误判为无编号并改错后续章节号"
+            )
         valid_headings.append((item, original_text))
 
     # ---------------- 完整性：所有非空标题候选都必须被 AI 列出，防止模型偷懒只返回少量标题
@@ -507,7 +573,8 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
     top_last: int | None = None
     for item, _ in valid_headings:
         suggested = (item.suggested_text or "").strip()
-        number = parse_heading_number(suggested)
+        node = paragraph_map[item.locator][1]
+        number, explicit_number = _effective_heading_number(node, suggested)
         if not number:
             continue
         number_list = list(number)
@@ -527,7 +594,13 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
             chapter = number_list[0]
             expected = 1 if top_last is None else top_last + 1
             if chapter != expected:
-                warnings.append(f"headings: {locator} 一级编号 {chapter} 不连续（应为 {expected}）")
+                hint = ""
+                if explicit_number:
+                    corrected = _replace_heading_number_prefix(suggested, (expected,))
+                    hint = f"；请将 suggested_text 修正为 {corrected!r} 并确保 action 包含 rename"
+                warnings.append(
+                    f"headings: {locator} 一级编号 {chapter} 不连续（应为 {expected}{hint}）"
+                )
             top_last = chapter
             continue
         last = number_list[-1]
@@ -538,9 +611,17 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
             )
         expected_child = child_last.get(parent, 0) + 1
         if last != expected_child:
+            hint = ""
+            if explicit_number:
+                expected_number = (*parent, expected_child)
+                corrected = _replace_heading_number_prefix(suggested, expected_number)
+                hint = (
+                    f"；同一父章节下不得跳号，请将 suggested_text 修正为 {corrected!r}"
+                    " 并确保 action 包含 rename"
+                )
             warnings.append(
                 f"headings: {locator} 同级编号不连续（{'.'.join(map(str, number))}，"
-                f"应为 {'.'.join(map(str, (*parent, expected_child)))}）"
+                f"应为 {'.'.join(map(str, (*parent, expected_child)))}{hint}）"
             )
         child_last[parent] = last
 
@@ -557,6 +638,64 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
             warnings.append(f"non_body_locators: {locator} 与标题 locator 冲突")
 
     return warnings
+
+
+def _chapter_from_node_meta(node: DocumentNode) -> int | None:
+    auto = _parse_plain_number(node.meta.get("auto_num"))
+    if auto is not None and auto:
+        return auto[0]
+    return None
+
+
+def normalize_heading_numbering(
+    ir: DocumentIR, diagnosis: StructureDiagnosis
+) -> StructureDiagnosis:
+    """确定性修正数值标题的章号/同级跳号（仅改编号前缀，不改核心标题文字）。
+
+    作为真实模型自纠后的兜底：模型即使收到同级不连续告警仍未修正时，仍能保证
+    5.5 → 5.7 这类跳号按顺序回落为 5.5 → 5.6，并把后续同级标题一并顺延。
+    """
+    paragraph_map = _paragraph_index(ir)
+    seen: set[tuple[int, ...]] = set()
+    child_last: dict[tuple[int, ...], int] = {}
+    top_last: int | None = None
+    for item in diagnosis.headings:
+        found = paragraph_map.get(item.locator)
+        if found is None:
+            continue
+        _, node = found
+        suggested = (item.suggested_text or "").strip()
+        number, explicit_number = _effective_heading_number(node, suggested)
+        if not number:
+            continue
+        number_list = list(number)
+        if len(number_list) > 3:
+            continue
+        if len(number_list) == 1:
+            chapter = number_list[0]
+            expected = 1 if top_last is None else top_last + 1
+            if chapter != expected and explicit_number:
+                new_number = (expected,)
+                item.suggested_text = _replace_heading_number_prefix(suggested, new_number)
+                number = new_number
+                chapter = expected
+            seen.add(number)
+            top_last = chapter
+            continue
+        parent = tuple(number_list[:-1])
+        if len(parent) > 1 and parent not in seen:
+            # 缺上级父编号的跨级问题不在这里猜测修改，交由自检告警继续处理。
+            continue
+        expected_child = child_last.get(parent, 0) + 1
+        last = number_list[-1]
+        if last != expected_child and explicit_number:
+            new_number = (*parent, expected_child)
+            item.suggested_text = _replace_heading_number_prefix(suggested, new_number)
+            number = new_number
+            last = expected_child
+        seen.add(number)
+        child_last[parent] = last
+    return diagnosis
 
 
 # --------------------------------------------------------------------------- 图表题注与正文引用联动
@@ -614,8 +753,12 @@ def _chapter_by_paragraph(
                 current = _chapter_from_heading_text(heading.suggested_text)
                 if current is None:
                     current = _chapter_from_heading_text(heading.current_text)
+                if current is None:
+                    current = _chapter_from_node_meta(node)
         elif node.level == 1:
             current = _chapter_from_heading_text(node.text)
+            if current is None:
+                current = _chapter_from_node_meta(node)
         result.append(current)
     return result
 
@@ -1004,6 +1147,17 @@ def diagnose_structure(
                 "自纠轮输出劣于首轮诊断（遗漏更多标题或告警更多），已保留首轮诊断结果",
             ]
         outcome.attempts = 2
+    # 真实模型自纠后仍可能漏改同级跳号（如 5.5 → 5.7）：做一次确定性的编号前缀对账，
+    # 仅修数字编号前缀，再重跑动作归一化与自检，保证输出必连续。
+    outcome.diagnosis = normalize_heading_numbering(ir, outcome.diagnosis)
+    outcome.diagnosis = normalize_diagnosis_actions(ir, outcome.diagnosis)
+    validation_warnings = validate_structure_diagnosis(ir, outcome.diagnosis)
+    notes = [
+        item
+        for item in outcome.validation_warnings
+        if not item.startswith(("sections:", "headings:", "non_body_locators:"))
+    ]
+    outcome.validation_warnings = [*notes, *validation_warnings]
     return outcome
 
 
@@ -1026,6 +1180,7 @@ __all__ = [
     "diagnose_structure",
     "is_heading_candidate",
     "normalize_diagnosis_actions",
+    "normalize_heading_numbering",
     "parse_diagnosis_response",
     "parse_heading_number",
     "serialize_document",

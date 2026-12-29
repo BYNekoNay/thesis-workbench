@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
@@ -957,6 +958,295 @@ def _has_list_numbering(paragraph: Paragraph) -> bool:
     return False
 
 
+@dataclass(frozen=True, slots=True)
+class _NumberingLevel:
+    start: int
+    num_fmt: str
+    lvl_text: str
+
+
+def _num_pr_fields(element: Any) -> tuple[str | None, int | None]:
+    """读取元素自身 pPr/numPr 的 (numId, ilvl)，没有则返回 (None, None)。"""
+    p_pr = element.find(qn("w:pPr"))
+    if p_pr is None:
+        return None, None
+    num_pr = p_pr.find(qn("w:numPr"))
+    if num_pr is None:
+        return None, None
+    num_id_el = num_pr.find(qn("w:numId"))
+    ilvl_el = num_pr.find(qn("w:ilvl"))
+    num_id = num_id_el.get(qn("w:val")) if num_id_el is not None else None
+    ilvl_raw = ilvl_el.get(qn("w:val")) if ilvl_el is not None else None
+    try:
+        ilvl = int(ilvl_raw) if ilvl_raw is not None else None
+    except (TypeError, ValueError):
+        ilvl = None
+    return (str(num_id) if num_id is not None else None, ilvl)
+
+
+def _num_val(element: Any, tag: str) -> str | None:
+    child = element.find(qn(tag))
+    if child is None:
+        return None
+    value = child.get(qn("w:val"))
+    return str(value) if value is not None else None
+
+
+def _parse_numbering_level(element: Any) -> _NumberingLevel | None:
+    try:
+        start = int(_num_val(element, "w:start") or "1")
+    except ValueError:
+        start = 1
+    num_fmt = (_num_val(element, "w:numFmt") or "decimal").strip().lower()
+    lvl_text = _num_val(element, "w:lvlText") or ""
+    return _NumberingLevel(start=start, num_fmt=num_fmt, lvl_text=lvl_text)
+
+
+def _to_roman(value: int, *, upper: bool) -> str:
+    if value <= 0 or value >= 4000:
+        return str(value)
+    numerals = (
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    )
+    result: list[str] = []
+    remaining = value
+    for amount, token in numerals:
+        while remaining >= amount:
+            result.append(token)
+            remaining -= amount
+    text = "".join(result)
+    return text.upper() if upper else text
+
+
+def _to_letter(value: int, *, upper: bool) -> str:
+    if value <= 0:
+        return str(value)
+    # Word 列表字母编号：1->a ... 26->z, 27->aa ...
+    index = value
+    chars: list[str] = []
+    while index > 0:
+        index, rem = divmod(index - 1, 26)
+        chars.append(chr(ord("a") + rem))
+    text = "".join(reversed(chars))
+    return text.upper() if upper else text
+
+
+def _to_chinese_number(value: int) -> str:
+    digits = "零一二三四五六七八九"
+    if value <= 0:
+        return str(value)
+    if value < 10:
+        return digits[value]
+    if value < 20:
+        return "十" + (digits[value - 10] if value > 10 else "")
+    if value < 100:
+        tens, ones = divmod(value, 10)
+        return digits[tens] + "十" + (digits[ones] if ones else "")
+    if value < 1000:
+        hundreds, rest = divmod(value, 100)
+        if rest == 0:
+            return digits[hundreds] + "百"
+        if rest < 10:
+            return digits[hundreds] + "百零" + digits[rest]
+        tail = _to_chinese_number(rest)
+        return digits[hundreds] + "百" + tail
+    return str(value)
+
+
+def _format_number_value(value: int, num_fmt: str) -> str:
+    fmt = (num_fmt or "decimal").strip().lower()
+    if fmt in {"decimal", "decimalhalfwidth", "decimalfullwidth"}:
+        return str(value)
+    if fmt == "decimalzero":
+        return f"{value:02d}"
+    if fmt == "lowerletter":
+        return _to_letter(value, upper=False)
+    if fmt == "upperletter":
+        return _to_letter(value, upper=True)
+    if fmt == "lowerroman":
+        return _to_roman(value, upper=False)
+    if fmt == "upperroman":
+        return _to_roman(value, upper=True)
+    if any(token in fmt for token in ("chinese", "ideograph", "japanese", "taiwanese")):
+        return _to_chinese_number(value)
+    return str(value)
+
+
+class _NumberingResolver:
+    """按文档顺序解析段落自身/样式链 w:numPr 与 numbering.xml，计算显示用自动编号。"""
+
+    def __init__(self, document: Any) -> None:
+        self._levels: dict[int, dict[int, _NumberingLevel]] = {}
+        self._counters: dict[int, list[int]] = {}
+        self._load(document)
+
+    def _load(self, document: Any) -> None:
+        try:
+            root = document.part.numbering_part.element
+        except Exception:
+            return
+        abstract_levels: dict[str, dict[int, _NumberingLevel]] = {}
+        for abstract in root.findall(qn("w:abstractNum")):
+            abstract_id = abstract.get(qn("w:abstractNumId"))
+            if abstract_id is None:
+                continue
+            levels: dict[int, _NumberingLevel] = {}
+            for lvl in abstract.findall(qn("w:lvl")):
+                ilvl_raw = lvl.get(qn("w:ilvl"))
+                try:
+                    ilvl = int(ilvl_raw) if ilvl_raw is not None else -1
+                except ValueError:
+                    ilvl = -1
+                if ilvl < 0:
+                    continue
+                parsed = _parse_numbering_level(lvl)
+                if parsed is not None:
+                    levels[ilvl] = parsed
+            abstract_levels[str(abstract_id)] = levels
+        for num in root.findall(qn("w:num")):
+            num_id_raw = num.get(qn("w:numId"))
+            if num_id_raw is None:
+                continue
+            try:
+                num_id = int(num_id_raw)
+            except ValueError:
+                continue
+            abstract_id_el = num.find(qn("w:abstractNumId"))
+            abstract_id = abstract_id_el.get(qn("w:val")) if abstract_id_el is not None else None
+            levels = dict(abstract_levels.get(str(abstract_id), {}))
+            for override in num.findall(qn("w:lvlOverride")):
+                ilvl_raw = override.get(qn("w:ilvl"))
+                try:
+                    ilvl = int(ilvl_raw) if ilvl_raw is not None else -1
+                except ValueError:
+                    ilvl = -1
+                if ilvl < 0:
+                    continue
+                lvl_el = override.find(qn("w:lvl"))
+                if lvl_el is not None:
+                    parsed = _parse_numbering_level(lvl_el)
+                    if parsed is not None:
+                        levels[ilvl] = parsed
+                start_raw = _num_val(override, "w:startOverride")
+                if start_raw is not None:
+                    try:
+                        start_override = int(start_raw)
+                    except ValueError:
+                        start_override = None
+                    if start_override is not None:
+                        base = levels.get(ilvl)
+                        if base is not None:
+                            levels[ilvl] = _NumberingLevel(
+                                start=start_override,
+                                num_fmt=base.num_fmt,
+                                lvl_text=base.lvl_text,
+                            )
+            self._levels[num_id] = levels
+
+    def _resolve_binding(self, paragraph: Paragraph) -> tuple[int, int, str] | None:
+        num_id: int | None = None
+        ilvl: int | None = None
+        source = "paragraph"
+        scopes: list[tuple[str, Any]] = []
+        for element in (paragraph._p,):
+            scopes.append(("paragraph", element))
+        current: Any = paragraph.style
+        seen: set[int] = set()
+        while current is not None and id(current.element) not in seen:
+            seen.add(id(current.element))
+            scopes.append(("style", current.element))
+            current = current.base_style
+        for scope, element in scopes:
+            raw_num_id, scope_ilvl = _num_pr_fields(element)
+            if scope_ilvl is not None and ilvl is None:
+                ilvl = scope_ilvl
+            if raw_num_id is None:
+                continue
+            if raw_num_id in {"", "0"}:
+                # 显式 numId=0 表示取消编号（包括覆盖样式继承的自动编号）。
+                if num_id is None:
+                    return None
+                continue
+            if num_id is None:
+                try:
+                    num_id = int(raw_num_id)
+                except ValueError:
+                    return None
+                source = scope
+        if num_id is None:
+            return None
+        return num_id, 0 if ilvl is None else ilvl, source
+
+    def consume(self, paragraph: Paragraph) -> dict[str, Any]:
+        meta: dict[str, Any] = {
+            "has_auto_num": False,
+            "auto_num": None,
+            "num_id": None,
+            "ilvl": None,
+            "num_source": None,
+        }
+        binding = self._resolve_binding(paragraph)
+        if binding is None:
+            return meta
+        num_id, ilvl, source = binding
+        meta.update(
+            {
+                "has_auto_num": True,
+                "num_id": num_id,
+                "ilvl": ilvl,
+                "num_source": source,
+            }
+        )
+        levels = self._levels.get(num_id)
+        if not levels:
+            return meta
+        current_level = levels.get(ilvl)
+        if current_level is None or ilvl >= 9:
+            return meta
+        counters = self._counters.setdefault(num_id, [0] * 9)
+        for upper in range(ilvl):
+            if counters[upper] == 0:
+                upper_level = levels.get(upper)
+                counters[upper] = upper_level.start if upper_level is not None else 1
+        if counters[ilvl] == 0:
+            counters[ilvl] = current_level.start
+        else:
+            counters[ilvl] += 1
+        for deeper in range(ilvl + 1, 9):
+            counters[deeper] = 0
+        if current_level.num_fmt in {"bullet", "none"} or not current_level.lvl_text:
+            return meta
+
+        def replace_token(match: re.Match[str]) -> str:
+            level_index = int(match.group(1)) - 1
+            if level_index < 0 or level_index >= 9:
+                return ""
+            value = counters[level_index]
+            if value <= 0:
+                target_level = levels.get(level_index)
+                value = target_level.start if target_level is not None else 1
+            target_level = levels.get(level_index)
+            num_fmt = target_level.num_fmt if target_level is not None else current_level.num_fmt
+            return _format_number_value(value, num_fmt)
+
+        rendered = re.sub(r"%([1-9])", replace_token, current_level.lvl_text).strip()
+        if rendered:
+            meta["auto_num"] = rendered
+        return meta
+
+
 def _is_toc_paragraph(paragraph: Paragraph) -> bool:
     style_name = (paragraph.style.name if paragraph.style is not None else "") or ""
     lowered = style_name.lower()
@@ -978,14 +1268,33 @@ def _is_toc_paragraph(paragraph: Paragraph) -> bool:
     return False
 
 
-def _paragraph_facts(paragraph: Paragraph, document: Any) -> dict[str, Any]:
+def _paragraph_facts(
+    paragraph: Paragraph,
+    document: Any,
+    numbering_resolver: _NumberingResolver | None = None,
+) -> dict[str, Any]:
     objects = _paragraph_image_objects(paragraph, document)
     images = len(objects)
     equations = sum(
         1 for element in paragraph._p.iter(qn("m:oMath")) if not _in_mc_fallback(element)
     )
     page_break = any(node.get(qn("w:type")) == "page" for node in paragraph._p.iter(qn("w:br")))
-    numbered_list = _has_list_numbering(paragraph)
+    num_meta = (
+        numbering_resolver.consume(paragraph)
+        if numbering_resolver is not None
+        else {
+            "has_auto_num": False,
+            "auto_num": None,
+            "num_id": None,
+            "ilvl": None,
+            "num_source": None,
+        }
+    )
+    numbered_list = (
+        bool(num_meta.get("has_auto_num"))
+        if numbering_resolver is not None
+        else _has_list_numbering(paragraph)
+    )
     facts: dict[str, Any] = {
         "images": images,
         "image_objects": objects,
@@ -998,6 +1307,11 @@ def _paragraph_facts(paragraph: Paragraph, document: Any) -> dict[str, Any]:
         "equations": equations,
         "caption_candidate": _caption_candidate(paragraph.text or ""),
         "numbered_list": numbered_list,
+        "has_auto_num": bool(num_meta.get("has_auto_num")),
+        "auto_num": num_meta.get("auto_num"),
+        "num_id": num_meta.get("num_id"),
+        "ilvl": num_meta.get("ilvl"),
+        "num_source": num_meta.get("num_source"),
         "is_toc": _is_toc_paragraph(paragraph),
         "runs": len(paragraph.runs),
         "typography": _paragraph_typography(paragraph),
@@ -1146,12 +1460,13 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
     table_index = 0
     section_index = 0
     max_section_index = max(len(sections) - 1, 0)
+    numbering_resolver = _NumberingResolver(document)
     for child in document.element.body.iterchildren():
         tag = child.tag.rsplit("}", 1)[-1]
         if tag == "p":
             paragraph = Paragraph(child, document)
             text = (paragraph.text or "").strip()
-            facts = _paragraph_facts(paragraph, document)
+            facts = _paragraph_facts(paragraph, document, numbering_resolver)
             facts["section_index"] = section_index
             p_locator = SourceLocator("docx", f"body/p[{paragraph_index}]")
             add(

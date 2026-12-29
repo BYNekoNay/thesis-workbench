@@ -429,6 +429,43 @@ def _style_rfonts_value(style: Any, attr: str) -> str | None:
     return str(value) if value else None
 
 
+def _element_has_active_num_pr(element: Any) -> bool:
+    p_pr = element.find(qn("w:pPr"))
+    if p_pr is None:
+        return False
+    num_pr = p_pr.find(qn("w:numPr"))
+    if num_pr is None:
+        return False
+    num_id = num_pr.find(qn("w:numId"))
+    if num_id is None:
+        return num_pr.find(qn("w:ilvl")) is not None
+    return (num_id.get(qn("w:val")) or "").strip() not in {"", "0"}
+
+
+def _paragraph_has_active_num_pr(paragraph: Any) -> bool:
+    """段落自身或样式继承链是否存在生效的 w:numPr（排除 numId=0）。"""
+    if _element_has_active_num_pr(paragraph._p):
+        return True
+    current: Any = paragraph.style
+    seen: set[int] = set()
+    while current is not None and id(current.element) not in seen:
+        seen.add(id(current.element))
+        if _element_has_active_num_pr(current.element):
+            return True
+        current = current.base_style
+    return False
+
+
+def _disable_paragraph_auto_numbering(paragraph: Any) -> None:
+    """写入段落级 numPr(numId=0) 覆盖段落/样式继承的 Word 自动编号。"""
+    p_pr = paragraph._p.get_or_add_pPr()
+    num_pr = p_pr.get_or_add_numPr()
+    ilvl = num_pr.get_or_add_ilvl()
+    ilvl.set(qn("w:val"), "0")
+    num_id = num_pr.get_or_add_numId()
+    num_id.set(qn("w:val"), "0")
+
+
 def _rewrite_heading_text_preserving_runs(
     target: Any,
     old_text: str,
@@ -470,9 +507,8 @@ def _rewrite_heading_text_preserving_runs(
             "段落当前文本与预期标题原文不一致",
             details={"current": current, "expected": old},
         )
-    # 当前文本可能带首尾空白；按实际文本长度定位前导编号的结束位置。
-    leading_ws = len(current) - len(current.lstrip())
-    actual_old = current.strip()
+    # 当前文本可能带首尾空白；首行 tab/空白 run 不一定在 w:t 里（例如 <w:tab/>），
+    # 定位前导编号必须以实际 w:t 文本为准，同时保留外部 tab run 不破坏标题版式。
     text_nodes = list(target._p.iter(qn("w:t")))
     full = "".join(node.text or "" for node in text_nodes)
     if full.strip() != old:
@@ -481,6 +517,8 @@ def _rewrite_heading_text_preserving_runs(
             "段落文本分散在非普通 run 结构中，无法安全定位编号前缀",
             details={"current": full},
         )
+    leading_ws = len(full) - len(full.lstrip())
+    actual_old = full.strip()
     new_prefix = new[: new_match.end()]
     if adding_prefix:
         # 原稿标题完全漏写编号：在核心标题起点插入新编号前缀，不删改任何已有 w:t。
@@ -504,6 +542,8 @@ def _rewrite_heading_text_preserving_runs(
                 "标题编号文本没有按预期写入",
                 details={"current": target.text or "", "expected": new},
             )
+        if _paragraph_has_active_num_pr(target):
+            _disable_paragraph_auto_numbering(target)
         return
     assert old_match is not None
     actual_old_match = prefix_re.match(actual_old)
@@ -549,6 +589,8 @@ def _rewrite_heading_text_preserving_runs(
             "标题编号文本没有按预期写入",
             details={"current": target.text or "", "expected": new},
         )
+    if _paragraph_has_active_num_pr(target):
+        _disable_paragraph_auto_numbering(target)
 
 
 def _rewrite_text_preserving_runs(
