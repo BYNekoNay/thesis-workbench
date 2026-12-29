@@ -7,7 +7,10 @@ import { DocumentPreview } from "@/components/preview/DocumentPreview";
 import type { AuditController } from "@/hooks/useAudit";
 import type { LocatorHighlightController } from "@/hooks/useLocatorHighlight";
 import type { ProposalsController } from "@/hooks/useProposals";
+import { useStructureDiagnosis } from "@/hooks/useStructureDiagnosis";
+import type { TaskLoaderController } from "@/hooks/useTaskLoader";
 import type { ChangeSet, ChangeSetItem } from "@/lib/types";
+import { workbench } from "@/lib/workbench";
 import {
   auditCountsOf,
   changesetConfirmationOf,
@@ -18,6 +21,7 @@ import {
   type SeverityFilter,
 } from "@/lib/workspace/selectors";
 import { useWorkspace } from "@/lib/workspace/workspaceStore";
+import { StructureOutlineCard } from "./StructureOutlineCard";
 
 const CHANGESET_STATUS_LABEL: Record<string, string> = {
   draft: "草稿",
@@ -71,16 +75,27 @@ export function StepAuditFix({
   audit: auditCtl,
   proposals,
   highlight,
+  loader,
 }: {
   audit: AuditController;
   proposals: ProposalsController;
   highlight: LocatorHighlightController;
+  loader?: Pick<TaskLoaderController, "loadTaskAndPreview">;
 }) {
   const { state, dispatch } = useWorkspace();
   const task = state.task;
   const report = state.audit;
   const changeset = state.changeset;
   const busy = state.changesetBusy || state.busy !== null;
+  const structure = useStructureDiagnosis({
+    loadTaskAndPreview: loader
+      ? loader.loadTaskAndPreview
+      : async (taskId) => {
+          const detail = await workbench.task(taskId);
+          dispatch({ type: "patch", patch: { task: detail } });
+        },
+    loadAudit: auditCtl.loadAudit,
+  });
 
   const currentTaskId = state.task?.task.id ?? "";
   const [severitySelection, setSeveritySelection] = useState<{
@@ -395,265 +410,271 @@ export function StepAuditFix({
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
-      <div className="space-y-3">
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">3. 体检勾选修复</h2>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={state.busy !== null}
-                onClick={() => void auditCtl.handleAudit()}
-                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {report ? "重新体检" : "运行体检"}
-              </button>
+    <div className="space-y-4">
+      <StructureOutlineCard controller={structure} onLocate={highlight.scrollToLocator} />
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
+        <div className="space-y-3">
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">3. 体检勾选修复</h2>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={state.busy !== null}
+                  onClick={() => void auditCtl.handleAudit()}
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {report ? "重新体检" : "运行体检"}
+                </button>
+              </div>
             </div>
-          </div>
-          <div className="mt-3 grid grid-cols-5 gap-1.5 text-center">
-            {(["P0", "P1", "P2", "P3"] as const).map((level) => (
+            <div className="mt-3 grid grid-cols-5 gap-1.5 text-center">
+              {(["P0", "P1", "P2", "P3"] as const).map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  onClick={() => setSeverity(level)}
+                  className={`rounded-lg border px-1 py-1.5 text-xs ${
+                    severity === level
+                      ? "border-slate-900 bg-slate-900 text-white"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="text-[11px] opacity-80">{level}</div>
+                  <div className="font-semibold">{counts[level]}</div>
+                </button>
+              ))}
               <button
-                key={level}
                 type="button"
-                onClick={() => setSeverity(level)}
+                onClick={() => setSeverity("all")}
                 className={`rounded-lg border px-1 py-1.5 text-xs ${
-                  severity === level
+                  severity === "all"
                     ? "border-slate-900 bg-slate-900 text-white"
                     : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
               >
-                <div className="text-[11px] opacity-80">{level}</div>
-                <div className="font-semibold">{counts[level]}</div>
+                <div className="text-[11px] opacity-80">全部</div>
+                <div className="font-semibold">{counts.total}</div>
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setSeverity("all")}
-              className={`rounded-lg border px-1 py-1.5 text-xs ${
-                severity === "all"
-                  ? "border-slate-900 bg-slate-900 text-white"
-                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              <div className="text-[11px] opacity-80">全部</div>
-              <div className="font-semibold">{counts.total}</div>
-            </button>
-          </div>
+            </div>
 
-          {state.auditWarnings.length > 0 ? (
-            <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
-              {state.auditWarnings.join("；")}
-            </p>
-          ) : null}
+            {state.auditWarnings.length > 0 ? (
+              <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
+                {state.auditWarnings.join("；")}
+              </p>
+            ) : null}
 
-          {!report ? (
-            <p className="mt-3 text-xs leading-5 text-slate-500">
-              尚未运行体检。确认规则包后点击「运行体检」，报告会按 P0–P3
-              展示；可修复项可勾选后统一生成 ChangeSet 草稿。
-            </p>
-          ) : (
-            <>
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                <span>
-                  当前筛选 {visibleFindings.length} 条 · 可自动修复规则 {fixablePaths.length} 条
-                </span>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    disabled={fixablePaths.length === 0}
-                    onClick={() => setSelectedPaths(new Set(fixablePaths))}
-                    className="rounded border border-slate-300 px-1.5 py-0.5 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    全选可修复
-                  </button>
-                  <button
-                    type="button"
-                    disabled={selectedPaths.size === 0}
-                    onClick={() => setSelectedPaths(new Set())}
-                    className="rounded border border-slate-300 px-1.5 py-0.5 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    清空
-                  </button>
-                </div>
-              </div>
-              <ul className="mt-2 max-h-80 space-y-2 overflow-auto pr-1">
-                {visibleFindings.map((finding, index) => {
-                  const fixable = Boolean(finding.fixable && finding.rule_path);
-                  const checked = fixable && selectedPaths.has(finding.rule_path);
-                  const key = `${finding.id || finding.rule_path}-${index}`;
-                  return (
-                    <li
-                      key={key}
-                      className="rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+            {!report ? (
+              <p className="mt-3 text-xs leading-5 text-slate-500">
+                尚未运行体检。确认规则包后点击「运行体检」，报告会按 P0–P3
+                展示；可修复项可勾选后统一生成 ChangeSet 草稿。
+              </p>
+            ) : (
+              <>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span>
+                    当前筛选 {visibleFindings.length} 条 · 可自动修复规则 {fixablePaths.length} 条
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      disabled={fixablePaths.length === 0}
+                      onClick={() => setSelectedPaths(new Set(fixablePaths))}
+                      className="rounded border border-slate-300 px-1.5 py-0.5 hover:bg-slate-50 disabled:opacity-40"
                     >
-                      <div className="flex items-start gap-2">
-                        <input
-                          type="checkbox"
-                          className="mt-0.5"
-                          checked={checked}
-                          disabled={!fixable}
-                          onChange={() => togglePath(finding.rule_path)}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Pill tone={severityTone(finding.severity)}>{finding.severity}</Pill>
-                            <span className="break-all text-[11px] text-slate-500">
-                              {finding.rule_path}
-                            </span>
-                            {fixable ? (
-                              <span className="rounded bg-emerald-50 px-1 text-[10px] text-emerald-700">
-                                可自动修复
+                      全选可修复
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedPaths.size === 0}
+                      onClick={() => setSelectedPaths(new Set())}
+                      className="rounded border border-slate-300 px-1.5 py-0.5 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+                <ul className="mt-2 max-h-80 space-y-2 overflow-auto pr-1">
+                  {visibleFindings.map((finding, index) => {
+                    const fixable = Boolean(finding.fixable && finding.rule_path);
+                    const checked = fixable && selectedPaths.has(finding.rule_path);
+                    const key = `${finding.id || finding.rule_path}-${index}`;
+                    return (
+                      <li
+                        key={key}
+                        className="rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                      >
+                        <div className="flex items-start gap-2">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={checked}
+                            disabled={!fixable}
+                            onChange={() => togglePath(finding.rule_path)}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Pill tone={severityTone(finding.severity)}>{finding.severity}</Pill>
+                              <span className="break-all text-[11px] text-slate-500">
+                                {finding.rule_path}
                               </span>
-                            ) : (
-                              <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-500">
-                                人工处理
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-1 leading-5 text-slate-700">{finding.message}</p>
-                          <div className="mt-1">
-                            <LocatorChip
-                              locator={finding.locator}
-                              onLocate={highlight.scrollToLocator}
-                            />
+                              {fixable ? (
+                                <span className="rounded bg-emerald-50 px-1 text-[10px] text-emerald-700">
+                                  可自动修复
+                                </span>
+                              ) : (
+                                <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-500">
+                                  人工处理
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 leading-5 text-slate-700">{finding.message}</p>
+                            <div className="mt-1">
+                              <LocatorChip
+                                locator={finding.locator}
+                                onLocate={highlight.scrollToLocator}
+                              />
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-              <div className="mt-3 border-t border-slate-100 pt-3">
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="mt-3 border-t border-slate-100 pt-3">
+                  <button
+                    type="button"
+                    disabled={busy || selectedPaths.size === 0}
+                    onClick={() => void proposals.createLayoutChangeset(Array.from(selectedPaths))}
+                    className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    生成体检修复 ChangeSet 草稿（已勾选 {selectedPaths.size} 条规则）
+                  </button>
+                  <p className="mt-1 text-[11px] leading-5 text-slate-400">
+                    流程：POST /changesets 生成草稿 → 勾选/拒绝变更项 → POST confirm → 批准
+                    changeset_review 确认单 → POST apply。
+                  </p>
+                </div>
+              </>
+            )}
+          </section>
+
+          {changeset ? renderChangesetPanel(changeset) : null}
+
+          <details className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <summary className="cursor-pointer text-sm font-semibold text-slate-900">
+              人工项（{openManual.length}）与关系问题（{issueCount}）
+            </summary>
+            <div className="mt-2 space-y-2 text-xs">
+              <div>
                 <button
                   type="button"
-                  disabled={busy || selectedPaths.size === 0}
-                  onClick={() => void proposals.createLayoutChangeset(Array.from(selectedPaths))}
-                  className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                  disabled={state.busy !== null}
+                  onClick={() => void auditCtl.handleRelations()}
+                  className="rounded border border-slate-300 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                 >
-                  生成体检修复 ChangeSet 草稿（已勾选 {selectedPaths.size} 条规则）
+                  检查引用关系
                 </button>
-                <p className="mt-1 text-[11px] leading-5 text-slate-400">
-                  流程：POST /changesets 生成草稿 → 勾选/拒绝变更项 → POST confirm → 批准
-                  changeset_review 确认单 → POST apply。
-                </p>
-              </div>
-            </>
-          )}
-        </section>
-
-        {changeset ? renderChangesetPanel(changeset) : null}
-
-        <details className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <summary className="cursor-pointer text-sm font-semibold text-slate-900">
-            人工项（{openManual.length}）与关系问题（{issueCount}）
-          </summary>
-          <div className="mt-2 space-y-2 text-xs">
-            <div>
-              <button
-                type="button"
-                disabled={state.busy !== null}
-                onClick={() => void auditCtl.handleRelations()}
-                className="rounded border border-slate-300 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-              >
-                检查引用关系
-              </button>
-              {state.relations ? (
-                <p className="mt-1 text-[11px] text-slate-500">
-                  共 {state.relations.issues.length} 条关系问题
-                </p>
-              ) : null}
-              <ul className="mt-1 space-y-1.5">
-                {(state.relations?.issues ?? []).map((issue) => (
-                  <li
-                    key={`${issue.code}-${issue.locator}-${issue.message}`}
-                    className="rounded border border-slate-200 px-2 py-1.5"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Pill tone={severityTone(issue.severity)}>{issue.severity}</Pill>
-                      <span className="text-[11px] text-slate-500">{issue.code}</span>
-                      <LocatorChip locator={issue.locator} onLocate={highlight.scrollToLocator} />
-                    </div>
-                    <p className="mt-1 leading-5 text-slate-700">{issue.message}</p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <p className="text-[11px] font-medium text-slate-600">人工核对项</p>
-              <ul className="mt-1 space-y-1.5">
-                {openManual.map((item) => (
-                  <li key={item.id} className="rounded border border-slate-200 px-2 py-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {item.severity ? (
-                        <Pill tone={severityTone(item.severity)}>{item.severity}</Pill>
-                      ) : null}
-                      <span className="text-[11px] text-slate-500">{item.code}</span>
-                      {item.locator ? (
-                        <LocatorChip locator={item.locator} onLocate={highlight.scrollToLocator} />
-                      ) : null}
-                    </div>
-                    <p className="mt-1 leading-5 text-slate-700">{item.message}</p>
-                    {item.suggested_action ? (
-                      <p className="text-[11px] text-slate-500">建议：{item.suggested_action}</p>
-                    ) : null}
-                    <div className="mt-1 flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        disabled={state.busy !== null}
-                        onClick={() => void auditCtl.handleDecideManualItem(item, "fixed")}
-                        className="rounded border border-emerald-300 px-1.5 py-0.5 text-[11px] text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
-                      >
-                        标记已修复
-                      </button>
-                      <button
-                        type="button"
-                        disabled={state.busy !== null}
-                        onClick={() => void auditCtl.handleDecideManualItem(item, "acknowledged")}
-                        className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                      >
-                        已阅
-                      </button>
-                      <button
-                        type="button"
-                        disabled={state.busy !== null}
-                        onClick={() => void auditCtl.handleDecideManualItem(item, "ignored")}
-                        className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-500 hover:bg-slate-50 disabled:opacity-50"
-                      >
-                        忽略
-                      </button>
-                    </div>
-                  </li>
-                ))}
-                {openManual.length === 0 ? (
-                  <li className="text-[11px] text-slate-400">暂无需要人工核对的问题。</li>
+                {state.relations ? (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    共 {state.relations.issues.length} 条关系问题
+                  </p>
                 ) : null}
-              </ul>
+                <ul className="mt-1 space-y-1.5">
+                  {(state.relations?.issues ?? []).map((issue) => (
+                    <li
+                      key={`${issue.code}-${issue.locator}-${issue.message}`}
+                      className="rounded border border-slate-200 px-2 py-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Pill tone={severityTone(issue.severity)}>{issue.severity}</Pill>
+                        <span className="text-[11px] text-slate-500">{issue.code}</span>
+                        <LocatorChip locator={issue.locator} onLocate={highlight.scrollToLocator} />
+                      </div>
+                      <p className="mt-1 leading-5 text-slate-700">{issue.message}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-slate-600">人工核对项</p>
+                <ul className="mt-1 space-y-1.5">
+                  {openManual.map((item) => (
+                    <li key={item.id} className="rounded border border-slate-200 px-2 py-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {item.severity ? (
+                          <Pill tone={severityTone(item.severity)}>{item.severity}</Pill>
+                        ) : null}
+                        <span className="text-[11px] text-slate-500">{item.code}</span>
+                        {item.locator ? (
+                          <LocatorChip
+                            locator={item.locator}
+                            onLocate={highlight.scrollToLocator}
+                          />
+                        ) : null}
+                      </div>
+                      <p className="mt-1 leading-5 text-slate-700">{item.message}</p>
+                      {item.suggested_action ? (
+                        <p className="text-[11px] text-slate-500">建议：{item.suggested_action}</p>
+                      ) : null}
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          disabled={state.busy !== null}
+                          onClick={() => void auditCtl.handleDecideManualItem(item, "fixed")}
+                          className="rounded border border-emerald-300 px-1.5 py-0.5 text-[11px] text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                        >
+                          标记已修复
+                        </button>
+                        <button
+                          type="button"
+                          disabled={state.busy !== null}
+                          onClick={() => void auditCtl.handleDecideManualItem(item, "acknowledged")}
+                          className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          已阅
+                        </button>
+                        <button
+                          type="button"
+                          disabled={state.busy !== null}
+                          onClick={() => void auditCtl.handleDecideManualItem(item, "ignored")}
+                          className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-500 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          忽略
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                  {openManual.length === 0 ? (
+                    <li className="text-[11px] text-slate-400">暂无需要人工核对的问题。</li>
+                  ) : null}
+                </ul>
+              </div>
             </div>
-          </div>
-        </details>
-      </div>
+          </details>
+        </div>
 
-      <div className="min-h-[360px] lg:max-h-[calc(100vh-11rem)]">
-        <DocumentPreview
-          preview={state.preview}
-          taskId={task.task.id}
-          thesisArtifact={previewThesisOf(task)}
-          editedArtifact={appliedArtifact}
-          previewScrollRef={highlight.previewScrollRef}
-          highlightLocator={state.highlightLocator}
-          locatorMiss={state.locatorMiss}
-          edits={state.edits}
-          busyEditId={state.busyEditId}
-          applyingEdits={busy}
-          autoApply={task.task.auto_apply_edits}
-          unsupportedArtifact={state.unsupportedArtifact}
-          auditWarnings={state.auditWarnings}
-          onDecideEdit={(edit, decision) => void proposals.handleDecideEdit(edit, decision)}
-          onApplyEdits={() => void proposals.handleApplyEdits()}
-          onApplyPending={() => void proposals.handleApplyPending()}
-          onToggleAutoApply={(enabled) => void proposals.handleToggleAutoApply(enabled)}
-        />
+        <div className="min-h-[360px] lg:max-h-[calc(100vh-11rem)]">
+          <DocumentPreview
+            preview={state.preview}
+            taskId={task.task.id}
+            thesisArtifact={previewThesisOf(task)}
+            editedArtifact={appliedArtifact}
+            previewScrollRef={highlight.previewScrollRef}
+            highlightLocator={state.highlightLocator}
+            locatorMiss={state.locatorMiss}
+            edits={state.edits}
+            busyEditId={state.busyEditId}
+            applyingEdits={busy}
+            autoApply={task.task.auto_apply_edits}
+            unsupportedArtifact={state.unsupportedArtifact}
+            auditWarnings={state.auditWarnings}
+            onDecideEdit={(edit, decision) => void proposals.handleDecideEdit(edit, decision)}
+            onApplyEdits={() => void proposals.handleApplyEdits()}
+            onApplyPending={() => void proposals.handleApplyPending()}
+            onToggleAutoApply={(enabled) => void proposals.handleToggleAutoApply(enabled)}
+          />
+        </div>
       </div>
     </div>
   );

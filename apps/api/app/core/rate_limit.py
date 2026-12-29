@@ -63,6 +63,8 @@ def match_rate_limit_bucket(method: str, path: str) -> str | None:
         return "llm"
     if upper_method == "POST" and normalized.endswith("/draft/ai-assist"):
         return "llm"
+    if upper_method == "POST" and normalized.endswith("/structure/diagnose"):
+        return "llm"
     if normalized.endswith("/rules/extract"):
         return "llm"
     if normalized.endswith("/render") or "/visual-diff" in normalized:

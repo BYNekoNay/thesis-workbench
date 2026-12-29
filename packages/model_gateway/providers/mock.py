@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -100,6 +101,247 @@ def _draft_assist_payload(request: ModelRequest) -> dict[str, Any] | None:
             "note": "离线 mock 占位改写，请确认后采纳",
         }
     return None
+
+
+_STRUCT_LINE_RE = re.compile(
+    r"^\[sec=(\d+)\] p\[(\d+)\] \| style=(.*?) \| sz=.*? \| b=.*? \| ?(.*)$"
+)
+_STRUCT_SECTION_RE = re.compile(r"^sec=(\d+) \| .*?first_text=(.*)$")
+_STRUCT_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)(\.?)([\s\u3000]*)(.*)$")
+_STRUCT_TOC_RE = re.compile(r"^(?:toc|目录)", re.IGNORECASE)
+_STRUCT_BULLET_PREFIXES = (
+    "·",
+    "•",
+    "●",
+    "▪",
+    "◦",
+    "#",
+    "//",
+    "/*",
+    "*/",
+    "{",
+    "}",
+    "def ",
+    "class ",
+    "public ",
+    "private ",
+    "protected ",
+    "SELECT ",
+    "INSERT ",
+    "UPDATE ",
+    "<?xml",
+)
+
+
+def _struct_style_level(style: str) -> int | None:
+    match = re.match(r"^(?:heading|标题)\s*([1-9])$", style.strip(), flags=re.IGNORECASE)
+    if not match:
+        return None
+    value = int(match.group(1))
+    return value if value <= 3 else None
+
+
+def _struct_norm(text: str) -> str:
+    return re.sub(r"\s+", "", text or "").strip().lower()
+
+
+def _is_non_body_text(style: str, text: str) -> bool:
+    lower_style = style.lower()
+    if "code" in lower_style or "代码" in style or "preformat" in lower_style:
+        return True
+    stripped = text.lstrip()
+    if stripped.startswith(_STRUCT_BULLET_PREFIXES):
+        return True
+    return bool(re.match(r"^[①-⑳㈠-㈩]", stripped))
+
+
+def _structure_diagnosis_payload(request: ModelRequest) -> dict[str, Any] | None:
+    """v1.4.0-alpha 确定性结构诊断 mock：只解析已序列化的段落行，不联网。"""
+    if request.purpose != "structure_diagnose":
+        return None
+    content = ""
+    for message in request.messages:
+        if message.role == "user" and "[sec=" in message.content and " | style=" in message.content:
+            content = message.content
+            break
+    if not content:
+        return None
+
+    section_first_text: dict[int, str] = {}
+    paragraphs: list[tuple[int, int, str, str]] = []
+    for raw_line in content.splitlines():
+        line = raw_line.strip("\r")
+        section_match = _STRUCT_SECTION_RE.match(line)
+        if section_match:
+            section_first_text[int(section_match.group(1))] = section_match.group(2).strip()
+            continue
+        match = _STRUCT_LINE_RE.match(line)
+        if not match:
+            continue
+        sec = int(match.group(1))
+        ordinal = int(match.group(2))
+        style = match.group(3).strip()
+        text = match.group(4).strip()
+        if "..." in text and len(text) > 120:
+            # 长正文截断行不参与标题候选。
+            continue
+        paragraphs.append((sec, ordinal, style, text))
+
+    # ---------------- sections：按节首段/节内标记判定，而不是按序号猜
+    section_ids = sorted({sec for sec, _, _, _ in paragraphs} | set(section_first_text))
+    sections: list[dict[str, Any]] = []
+    body_started = False
+    for sec in section_ids:
+        first = section_first_text.get(sec, "")
+        if not first:
+            for p_sec, _, _, text in paragraphs:
+                if p_sec == sec and text:
+                    first = text
+                    break
+        norm = _struct_norm(first)
+        back_markers = ("参考文献", "致谢", "acknowledg", "附录", "appendix", "references")
+        front_markers = ("摘要", "abstract", "目录", "contents")
+        if any(norm.startswith(marker) for marker in back_markers):
+            role = "back_matter"
+        elif any(norm.startswith(marker) for marker in front_markers):
+            role = "front_matter"
+        elif re.match(
+            r"^(?:\d+(?:\.\d+)*\s*\S|第[一二三四五六七八九十百零〇\d]+章)", first.strip()
+        ):
+            role = "body"
+            body_started = True
+        elif body_started:
+            role = "body"
+        elif sec == 0:
+            role = "cover"
+        else:
+            role = "front_matter"
+        sections.append(
+            {
+                "section_index": sec,
+                "role": role,
+                "reason": f"离线确定性 mock：根据节首文本「{first[:30]}」判定为 {role}",
+            }
+        )
+
+    # ---------------- headings：识别标题样式 + Normal 伪装编号标题，修正漏点/跳号/缺空格
+    headings: list[dict[str, Any]] = []
+    non_body_locators: list[str] = []
+    heading_locators: set[str] = set()
+    seen_numbers: set[tuple[int, ...]] = set()
+    sibling_last: dict[tuple[int, ...], int] = {}
+    top_last: int | None = None
+
+    for _sec, ordinal, style, text in paragraphs:
+        locator = f"docx:body/p[{ordinal}]"
+        style_level = _struct_style_level(style)
+        lower_style = style.lower()
+        if _STRUCT_TOC_RE.match(lower_style):
+            continue
+        if not text:
+            continue
+        if _is_non_body_text(style, text) and style_level is None:
+            non_body_locators.append(locator)
+            continue
+
+        number_match = _STRUCT_NUMBER_RE.match(text)
+        is_numbered_title = False
+        if number_match:
+            rest = number_match.group(4).strip()
+            is_numbered_title = (
+                bool(rest)
+                and len(text) <= 40
+                and not text.endswith(("。", "；", ";", "，", ",", "！", "!", "？", "?"))
+                and (style_level is None or style_level >= 1)
+            )
+        is_known_heading = style_level is not None or _struct_norm(text) in {
+            "摘要",
+            "中文摘要",
+            "abstract",
+            "目录",
+            "参考文献",
+            "references",
+            "致谢",
+            "acknowledgements",
+            "acknowledgments",
+            "附录",
+            "appendix",
+            "结论",
+            "总结",
+        }
+        if not (is_numbered_title or is_known_heading):
+            continue
+
+        target_level = style_level or 1
+        suggested = text
+        if number_match and is_numbered_title:
+            raw_number = number_match.group(1)
+            sep = number_match.group(3)
+            rest = number_match.group(4).strip()
+            parts = raw_number.split(".")
+            # 漏点笔误：Normal 样式里的 2.31 Eclipse（且 2.3 已出现）→ 2.3.1 Eclipse
+            if (
+                style_level is None
+                and len(parts) == 2
+                and len(parts[1]) == 2
+                and parts[1][0] != "0"
+                and (int(parts[0]), int(parts[1][0])) in seen_numbers
+            ):
+                parts = [parts[0], parts[1][0], parts[1][1]]
+            numbers = [int(part) for part in parts]
+            target_level = min(3, len(numbers))
+            if len(numbers) == 1:
+                chapter = numbers[0]
+                if top_last is not None and chapter != top_last + 1:
+                    numbers = [top_last + 1]
+                top_last = numbers[0]
+            elif len(numbers) >= 2:
+                parent = tuple(numbers[:-1])
+                last = numbers[-1]
+                prev = sibling_last.get(parent)
+                if prev is not None and last != prev + 1:
+                    numbers[-1] = prev + 1
+                elif last < 1:
+                    numbers[-1] = 1
+                sibling_last[parent] = numbers[-1]
+            number_text = ".".join(str(part) for part in numbers)
+            if number_text != raw_number or not sep:
+                suggested = f"{number_text} {rest}"
+            seen_numbers.add(tuple(numbers))
+
+        restyle = target_level != (style_level or 0)
+        rename = suggested != text
+        if restyle and rename:
+            action = "restyle_and_rename"
+        elif restyle:
+            action = "restyle"
+        elif rename:
+            action = "rename"
+        else:
+            action = "keep"
+        if action == "keep" and style_level is None and not is_known_heading:
+            continue
+        headings.append(
+            {
+                "locator": locator,
+                "level": target_level,
+                "current_text": text,
+                "suggested_text": suggested,
+                "action": action,
+                "reason": "离线确定性 mock：按编号上下文修正层级/编号/空格，核心标题文字保持不变",
+            }
+        )
+        heading_locators.add(locator)
+
+    # 标题与非正文区块互斥
+    non_body_locators = [
+        item for item in dict.fromkeys(non_body_locators) if item not in heading_locators
+    ]
+    return {
+        "sections": sections,
+        "headings": headings,
+        "non_body_locators": non_body_locators,
+    }
 
 
 def build_placeholder(schema: dict[str, Any]) -> Any:
@@ -197,6 +439,7 @@ class MockProvider:
                     else (
                         _draft_assist_payload(request)
                         or _rewrite_payload(request)
+                        or _structure_diagnosis_payload(request)
                         or build_placeholder(request.response_schema)
                     )
                 )

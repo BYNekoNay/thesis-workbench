@@ -8,6 +8,7 @@ from typing import Any
 from document_ir import DocumentNode, NodeKind
 from rule_engine.checkers.common import (
     AuditContext,
+    _body_locators_with_roles,
     _effective_alignment,
     _effective_bold,
     _effective_fonts_cn,
@@ -19,7 +20,6 @@ from rule_engine.checkers.common import (
     _number,
 )
 from rule_engine.models import Rule, Severity
-from rule_engine.sections import locate_body_region
 
 # 标题前导编号：``5.2.1 功能描述`` / ``1 绪论``；第二组捕获"编号后面有没有空格"。
 _NUMBER_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(\s*)")
@@ -217,7 +217,7 @@ def run(ctx: AuditContext) -> None:
     paragraphs = ir.of_kind(NodeKind.paragraph)
     body_style_rule = rules.get("styles.body.style_name")
     body_style = str(body_style_rule.value) if body_style_rule is not None else "Normal"
-    body_locators = {node.locator.uri for node in locate_body_region(ir).nodes}
+    body_locators = _body_locators_with_roles(ir, ctx.section_roles)
 
     # ------------------------------------------------------------ 标题层级
     heading_nodes = [
@@ -509,7 +509,11 @@ def run(ctx: AuditContext) -> None:
     numbering_rule = rules.get("headings.numbering")
     if numbering_rule is not None:
         for node in paragraphs:
-            if node.level is not None or node.locator.uri not in body_locators:
+            if (
+                node.level is not None
+                or node.locator.uri not in body_locators
+                or node.locator.uri in ctx.non_body_locators
+            ):
                 continue
             if not is_pseudo_heading_candidate(node, body_style):
                 continue

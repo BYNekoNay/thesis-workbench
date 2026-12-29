@@ -424,7 +424,12 @@ export function WorkspaceShell() {
           ) : null}
           {state.step === "write" ? <StepWriteThesis loader={loader} /> : null}
           {state.step === "audit" ? (
-            <StepAuditFix audit={audit} proposals={proposals} highlight={highlight} />
+            <StepAuditFix
+              audit={audit}
+              proposals={proposals}
+              highlight={highlight}
+              loader={loader}
+            />
           ) : null}
           {state.step === "export" ? (
             <StepCompareExport

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable, Sequence
 
 from document_ir import DocumentIR
 from rule_engine.checkers import CHECKERS
@@ -26,9 +27,20 @@ SEVERITY_RANK = {severity: index for index, severity in enumerate(SEVERITY_ORDER
 CAPTION_SCOPES = (("图", "figures", "figure"), ("表", "tables", "table"))
 
 
-def audit_document(ir: DocumentIR, pack: RulePack) -> AuditReport:
+def audit_document(
+    ir: DocumentIR,
+    pack: RulePack,
+    *,
+    section_roles: Sequence[str] | None = None,
+    non_body_locators: Iterable[str] | None = None,
+) -> AuditReport:
     rules = _confirmed(pack.rules)
-    ctx = AuditContext(ir=ir, rules=rules)
+    ctx = AuditContext(
+        ir=ir,
+        rules=rules,
+        section_roles=tuple(section_roles) if section_roles is not None else None,
+        non_body_locators=frozenset(non_body_locators or ()),
+    )
     for checker in CHECKERS:
         checker(ctx)
 

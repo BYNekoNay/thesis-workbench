@@ -364,12 +364,28 @@ def _confirmed(rules: Mapping[str, Rule]) -> dict[str, Rule]:
     }
 
 
+def _body_locators_with_roles(ir: DocumentIR, section_roles: tuple[str, ...] | None) -> set[str]:
+    """优先按 AI/调用方确认的节角色圈定正文段落，缺省回退正则启发式正文区。"""
+    if section_roles is None:
+        return {node.locator.uri for node in locate_body_region(ir).nodes}
+    total = len(ir.sections)
+    return {
+        node.locator.uri
+        for node in ir.of_kind(NodeKind.paragraph)
+        if isinstance((idx := node.meta.get("section_index")), int)
+        and 0 <= idx < min(total, len(section_roles))
+        and section_roles[idx] == "body"
+    }
+
+
 @dataclass
 class AuditContext:
     """一次审计的共享上下文：输入 IR + 已确认规则 + 收集中的问题列表。"""
 
     ir: DocumentIR
     rules: Mapping[str, Rule]
+    section_roles: tuple[str, ...] | None = None
+    non_body_locators: frozenset[str] = field(default_factory=frozenset)
     findings: list[Finding] = field(default_factory=list)
 
     def add(
@@ -523,6 +539,7 @@ __all__ = [
     "AuditContext",
     "AuditReport",
     "Finding",
+    "_body_locators_with_roles",
     "_canonical",
     "_confirmed",
     "_effective_alignment",

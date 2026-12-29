@@ -56,6 +56,7 @@ PATCHABLE_OPS = (
     "set_table_header_repeat",
     "set_table_borders",
     "rewrite_paragraph",
+    "rewrite_heading_text",
     "rewrite_textbox",
     "delete_paragraph",
 )
@@ -424,6 +425,103 @@ def _style_rfonts_value(style: Any, attr: str) -> str | None:
     return str(value) if value else None
 
 
+def _rewrite_heading_text_preserving_runs(
+    target: Any,
+    old_text: str,
+    new_text: str,
+) -> None:
+    """只替换标题开头的编号/空格，保留核心标题文字与书签/域等非 run 元素。
+
+    与 ``rewrite_paragraph`` 不同，这里不删任何 run：仅改写前导编号覆盖到的
+    ``w:t`` 节点，因此 ``w:bookmarkStart/End``、目录域锚点与图片/公式对象都不受影响。
+    """
+    prefix_re = re.compile(r"^\s*\d+(?:\.\d+)*\.?\s*")
+    old = old_text.strip()
+    new = new_text.strip()
+    if not old or not new:
+        raise PatchError("heading_text_empty", "标题文本不能为空")
+    if old == new:
+        return
+    old_match = prefix_re.match(old)
+    new_match = prefix_re.match(new)
+    if old_match is None or new_match is None:
+        raise PatchError(
+            "heading_number_required",
+            "标题文本修订只允许修改开头编号与编号后空格",
+            details={"old": old, "new": new},
+        )
+    tail_old = old[old_match.end() :]
+    tail_new = new[new_match.end() :]
+    if not tail_old or tail_old != tail_new:
+        raise PatchError(
+            "heading_core_changed",
+            "标题核心文字必须保持不变，只允许修正编号/点号/编号后空格",
+            details={"old_tail": tail_old, "new_tail": tail_new},
+        )
+    current = target.text or ""
+    if current.strip() != old:
+        raise PatchError(
+            "heading_text_mismatch",
+            "段落当前文本与预期标题原文不一致",
+            details={"current": current, "expected": old},
+        )
+    # 当前文本可能带首尾空白；按实际文本长度定位前导编号的结束位置。
+    leading_ws = len(current) - len(current.lstrip())
+    actual_old = current.strip()
+    actual_old_match = prefix_re.match(actual_old)
+    assert actual_old_match is not None
+    cut_old = leading_ws + actual_old_match.end()
+    text_nodes = list(target._p.iter(qn("w:t")))
+    full = "".join(node.text or "" for node in text_nodes)
+    if full.strip() != old:
+        raise PatchError(
+            "heading_text_unsupported",
+            "段落文本分散在非普通 run 结构中，无法安全定位编号前缀",
+            details={"current": full},
+        )
+    new_prefix = new[: new_match.end()]
+    # 构造每个文本节点的切片范围 [start, end)。
+    ranges: list[tuple[Any, int, int]] = []
+    cursor = 0
+    for node in text_nodes:
+        value = node.text or ""
+        ranges.append((node, cursor, cursor + len(value)))
+        cursor += len(value)
+    first_prefix_node: Any = None
+    for node, start, end in ranges:
+        value = node.text or ""
+        if end <= cut_old:
+            # 整个节点都在旧前缀内。
+            if first_prefix_node is None:
+                first_prefix_node = node
+                node.text = new_prefix
+            else:
+                node.text = ""
+            node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        elif start < cut_old < end:
+            # 节点跨越前缀边界：保留其尾段（核心标题文字）。
+            tail_in_node = value[cut_old - start :]
+            if first_prefix_node is None:
+                first_prefix_node = node
+                node.text = new_prefix + tail_in_node
+            else:
+                node.text = tail_in_node
+            node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            break
+        elif start == cut_old:
+            break
+        else:  # pragma: no cover - 防御性
+            break
+    if first_prefix_node is None:
+        raise PatchError("heading_prefix_missing", "没有找到可写入标题编号前缀的文本节点")
+    if (target.text or "").strip() != new:
+        raise PatchError(
+            "heading_rewrite_failed",
+            "标题编号文本没有按预期写入",
+            details={"current": target.text or "", "expected": new},
+        )
+
+
 def _apply_heading_switch_runs(
     paragraph: Any,
     style_name: str,
@@ -705,6 +803,17 @@ def _apply_one(
             target.add_run(text)
         if target.text != text:
             raise PatchError("rewrite_failed", "段落文本没有按预期写入")
+    elif operation.op == "rewrite_heading_text":
+        if kind != "paragraph":
+            raise PatchError("invalid_target", "rewrite_heading_text 只能作用于正文段落")
+        target = _target_paragraphs(parsed, document, paragraphs, tables)[0]
+        if not hasattr(target, "_p"):
+            raise PatchError("invalid_target", "rewrite_heading_text 只能作用于正文段落")
+        _rewrite_heading_text_preserving_runs(
+            target,
+            str(operation.old_value or ""),
+            str(value),
+        )
     elif operation.op == "rewrite_textbox":
         if kind != "paragraph":
             raise PatchError("invalid_target", "rewrite_textbox 只能作用于正文段落")

@@ -97,9 +97,11 @@ def run(ctx: AuditContext) -> None:
     page_start_rule = rules.get("page.sections.page_number_start") or rules.get(
         "page.sections.body_page_number_start"
     )
-    section_roles = _section_roles(ir)
+    section_roles = list(ctx.section_roles) if ctx.section_roles is not None else _section_roles(ir)
     for section in ir.sections:
         role = section_roles[section.index] if 0 <= section.index < len(section_roles) else "body"
+        if role == "back_matter":
+            role = "body"
         if number_format_rule is not None:
             applies, expected_raw = _role_value(number_format_rule.value, role)
             if not applies or expected_raw is None:

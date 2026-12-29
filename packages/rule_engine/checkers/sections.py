@@ -9,6 +9,7 @@ from document_ir import NodeKind
 from document_ir.structure import inspect_structure, section_key
 from rule_engine.checkers.common import (
     AuditContext,
+    _body_locators_with_roles,
     _effective_alignment,
     _effective_first_line_indent,
     _effective_fonts_cn,
@@ -22,7 +23,7 @@ from rule_engine.checkers.common import (
 )
 from rule_engine.checkers.headings import is_pseudo_heading_candidate
 from rule_engine.models import Severity
-from rule_engine.sections import locate_body_region, locate_sections
+from rule_engine.sections import locate_sections
 
 SUPPORTED_RULES: frozenset[str] = frozenset(
     {
@@ -72,8 +73,7 @@ def run(ctx: AuditContext) -> None:
     body_style = str(body_style_rule.value) if body_style_rule is not None else "Normal"
     body_detail = ir.styles_detail.get(body_style, {})
     sections = locate_sections(ir)
-    body_region = locate_body_region(ir)
-    body_locators = {node.locator.uri for node in body_region.nodes}
+    body_locators = _body_locators_with_roles(ir, ctx.section_roles)
 
     def _is_body(node):
         # 正文规则只作用在正文区间：封面/摘要/目录/参考文献有各自规则。
@@ -81,6 +81,7 @@ def run(ctx: AuditContext) -> None:
         return (
             _is_body_paragraph(node, body_style)
             and node.locator.uri in body_locators
+            and node.locator.uri not in ctx.non_body_locators
             and not is_pseudo_heading_candidate(node, body_style)
         )
 

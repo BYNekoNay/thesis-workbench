@@ -7,6 +7,68 @@ export type ActivateArtifactIn = {
   artifact_id: string;
 };
 
+export type AppliedHeadingOut = {
+  locator: string;
+  new_level: 1 | 2 | 3;
+  new_text: string;
+  old_level?: number | null;
+  old_text: string;
+  restyled?: boolean;
+  rewritten?: boolean;
+  style_name?: string | null;
+};
+
+export type ApplyArtifactOut = {
+  download_path?: string | null;
+  filename?: string | null;
+  id: string;
+  kind: string;
+  media_type?: string | null;
+  name: string;
+  origin?: string;
+  parent_artifact_id?: string | null;
+  reused?: boolean;
+  sha256: string;
+  size_bytes: number;
+};
+
+export type ApplyAuditOut = {
+  artifact_id: string;
+  checksum?: string | null;
+  counts?: Record<string, number>;
+  findings?: Array<Record<string, unknown>>;
+  fixable_count?: number;
+  rule_pack?: Record<string, unknown> | null;
+  total?: number;
+};
+
+export type ApplyDiffOut = {
+  summary: DiffSummary;
+};
+
+export type ApplySafetyOut = {
+  body_deleted_chars?: number;
+  lost_objects_count?: number;
+  media_intact?: boolean;
+  media_integrity: MediaIntegrity;
+  object_loss_detected?: boolean;
+  paragraph_count_after?: number;
+  paragraph_count_before?: number;
+};
+
+export type ArtifactBriefOut = {
+  download_path?: string | null;
+  filename?: string | null;
+  id: string;
+  kind: string;
+  media_type?: string | null;
+  name: string;
+  origin?: string;
+  parent_artifact_id?: string | null;
+  sha256: string;
+  size_bytes: number;
+};
+
 export type ArtifactOut = {
   confirmed: boolean;
   created_at: string;
@@ -472,6 +534,15 @@ export type HTTPValidationError = {
   detail?: Array<ValidationError>;
 };
 
+export type HeadingDiagnosisOut = {
+  action: "keep" | "rename" | "restyle" | "restyle_and_rename";
+  current_text: string;
+  level: 1 | 2 | 3;
+  locator: string;
+  reason: string;
+  suggested_text: string;
+};
+
 export type HealthCapabilitiesOut = {
   render_pdf?: boolean;
 };
@@ -587,6 +658,16 @@ export type ModelInfoOut = {
   provider: string;
 };
 
+export type OutlineNodeOut = {
+  action: "keep" | "rename" | "restyle" | "restyle_and_rename";
+  children?: Array<OutlineNodeOut>;
+  current_text: string;
+  level: 1 | 2 | 3;
+  locator: string;
+  reason: string;
+  suggested_text: string;
+};
+
 export type PageDiffOut = {
   base_image_url?: string | null;
   base_page?: number | null;
@@ -646,6 +727,23 @@ export type RedemptionCodeOut = {
 
 export type RedemptionCodesOut = {
   codes: Array<RedemptionCodeOut>;
+};
+
+export type RedlineBriefOut = {
+  changed?: boolean;
+  download_path?: string | null;
+  filename?: string | null;
+  format_changes?: number;
+  id: string;
+  kind: string;
+  media_type?: string | null;
+  name: string;
+  origin?: string;
+  parent_artifact_id?: string | null;
+  sha256: string;
+  size_bytes: number;
+  skipped_complex?: number;
+  text_changes?: number;
 };
 
 export type RegisterIn = {
@@ -805,6 +903,12 @@ export type SchoolPackIn = {
   preset?: string;
 };
 
+export type SectionRoleOut = {
+  reason: string;
+  role: "back_matter" | "body" | "cover" | "front_matter";
+  section_index: number;
+};
+
 export type SendMessageIn = {
   content: string;
 };
@@ -828,6 +932,11 @@ export type SendingScopeOut = {
   purpose: string;
 };
 
+export type SkippedHeadingOut = {
+  locator: string;
+  reason: string;
+};
+
 export type SpecEvidenceOut = {
   confidence: number;
   evidence: string;
@@ -846,6 +955,67 @@ export type StepOut = {
   seq: number;
   started_at?: string | null;
   status: string;
+};
+
+export type StructureApplyIn = {
+  diagnosis_id?: string | null;
+  items?: Array<StructureApplyItemIn> | null;
+};
+
+export type StructureApplyItemIn = {
+  accepted?: boolean;
+  level?: 1 | 2 | 3 | null;
+  locator: string;
+  suggested_text?: string | null;
+};
+
+export type StructureApplyOut = {
+  applied_headings?: Array<AppliedHeadingOut>;
+  artifact: ApplyArtifactOut;
+  audit: ApplyAuditOut;
+  base_artifact_id: string;
+  changes?: Array<Record<string, unknown>>;
+  diagnosis_id: string;
+  diff: ApplyDiffOut;
+  diff_summary: DiffSummary;
+  elapsed_ms?: number;
+  op_counts?: Record<string, number>;
+  redline: RedlineBriefOut;
+  safety: ApplySafetyOut;
+  skipped?: Array<Record<string, unknown>>;
+  skipped_headings?: Array<SkippedHeadingOut>;
+  structure_changes?: Array<Record<string, unknown>>;
+  task_id: string;
+};
+
+export type StructureDiagnoseOut = {
+  attempts?: number;
+  base_artifact_id: string;
+  base_sha256: string;
+  degraded?: boolean;
+  diagnosis: StructureDiagnosisOut;
+  diagnosis_artifact: ArtifactBriefOut;
+  diagnosis_id: string;
+  document_sha256: string;
+  elapsed_ms?: number;
+  headings?: Array<HeadingDiagnosisOut>;
+  latency_ms?: number;
+  model: string;
+  model_version?: string | null;
+  non_body_locators?: Array<string>;
+  outline?: Array<OutlineNodeOut>;
+  provider: string;
+  sections?: Array<SectionRoleOut>;
+  task_id: string;
+  token_usage: TokenUsageOut;
+  total_tokens?: number;
+  validation_warnings?: Array<string>;
+};
+
+export type StructureDiagnosisOut = {
+  headings: Array<HeadingDiagnosisOut>;
+  non_body_locators: Array<string>;
+  sections: Array<SectionRoleOut>;
 };
 
 export type SuggestionBatchOut = {
@@ -953,6 +1123,13 @@ export type TicketOut = {
   expires_in: number;
   ticket: string;
   url: string;
+};
+
+export type TokenUsageOut = {
+  completion_tokens?: number;
+  cost_usd?: number;
+  prompt_tokens?: number;
+  total_tokens?: number;
 };
 
 export type ToolCatalogItem = {

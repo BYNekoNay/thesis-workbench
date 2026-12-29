@@ -14,6 +14,355 @@
         "title": "ActivateArtifactIn",
         "type": "object"
       },
+      "AppliedHeadingOut": {
+        "properties": {
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "new_level": {
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "title": "New Level",
+            "type": "integer"
+          },
+          "new_text": {
+            "title": "New Text",
+            "type": "string"
+          },
+          "old_level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Old Level"
+          },
+          "old_text": {
+            "title": "Old Text",
+            "type": "string"
+          },
+          "restyled": {
+            "default": false,
+            "title": "Restyled",
+            "type": "boolean"
+          },
+          "rewritten": {
+            "default": false,
+            "title": "Rewritten",
+            "type": "boolean"
+          },
+          "style_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style Name"
+          }
+        },
+        "required": [
+          "locator",
+          "old_text",
+          "new_text",
+          "new_level"
+        ],
+        "title": "AppliedHeadingOut",
+        "type": "object"
+      },
+      "ApplyArtifactOut": {
+        "properties": {
+          "download_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Path"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "media_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Type"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "origin": {
+            "default": "derived",
+            "title": "Origin",
+            "type": "string"
+          },
+          "parent_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Artifact Id"
+          },
+          "reused": {
+            "default": false,
+            "title": "Reused",
+            "type": "boolean"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "ApplyArtifactOut",
+        "type": "object"
+      },
+      "ApplyAuditOut": {
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "checksum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checksum"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "findings": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "fixable_count": {
+            "default": 0,
+            "title": "Fixable Count",
+            "type": "integer"
+          },
+          "rule_pack": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Pack"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id"
+        ],
+        "title": "ApplyAuditOut",
+        "type": "object"
+      },
+      "ApplyDiffOut": {
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/DiffSummary"
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "title": "ApplyDiffOut",
+        "type": "object"
+      },
+      "ApplySafetyOut": {
+        "properties": {
+          "body_deleted_chars": {
+            "default": 0,
+            "title": "Body Deleted Chars",
+            "type": "integer"
+          },
+          "lost_objects_count": {
+            "default": 0,
+            "title": "Lost Objects Count",
+            "type": "integer"
+          },
+          "media_intact": {
+            "default": true,
+            "title": "Media Intact",
+            "type": "boolean"
+          },
+          "media_integrity": {
+            "$ref": "#/components/schemas/MediaIntegrity"
+          },
+          "object_loss_detected": {
+            "default": false,
+            "title": "Object Loss Detected",
+            "type": "boolean"
+          },
+          "paragraph_count_after": {
+            "default": 0,
+            "title": "Paragraph Count After",
+            "type": "integer"
+          },
+          "paragraph_count_before": {
+            "default": 0,
+            "title": "Paragraph Count Before",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "media_integrity"
+        ],
+        "title": "ApplySafetyOut",
+        "type": "object"
+      },
+      "ArtifactBriefOut": {
+        "properties": {
+          "download_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Path"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "media_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Type"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "origin": {
+            "default": "derived",
+            "title": "Origin",
+            "type": "string"
+          },
+          "parent_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Artifact Id"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "ArtifactBriefOut",
+        "type": "object"
+      },
       "ArtifactOut": {
         "properties": {
           "confirmed": {
@@ -2705,6 +3054,55 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HeadingDiagnosisOut": {
+        "properties": {
+          "action": {
+            "enum": [
+              "keep",
+              "restyle",
+              "rename",
+              "restyle_and_rename"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "current_text": {
+            "title": "Current Text",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "title": "Level",
+            "type": "integer"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "suggested_text": {
+            "title": "Suggested Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locator",
+          "level",
+          "current_text",
+          "suggested_text",
+          "action",
+          "reason"
+        ],
+        "title": "HeadingDiagnosisOut",
+        "type": "object"
+      },
       "HealthCapabilitiesOut": {
         "properties": {
           "render_pdf": {
@@ -3323,6 +3721,62 @@
         "title": "ModelInfoOut",
         "type": "object"
       },
+      "OutlineNodeOut": {
+        "properties": {
+          "action": {
+            "enum": [
+              "keep",
+              "restyle",
+              "rename",
+              "restyle_and_rename"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/OutlineNodeOut"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "current_text": {
+            "title": "Current Text",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "title": "Level",
+            "type": "integer"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "suggested_text": {
+            "title": "Suggested Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locator",
+          "level",
+          "current_text",
+          "suggested_text",
+          "action",
+          "reason"
+        ],
+        "title": "OutlineNodeOut",
+        "type": "object"
+      },
       "PageDiffOut": {
         "description": "单页视觉对比结果；图片地址需配合 VisualDiffOut.ticket 访问。",
         "properties": {
@@ -3671,6 +4125,108 @@
           "codes"
         ],
         "title": "RedemptionCodesOut",
+        "type": "object"
+      },
+      "RedlineBriefOut": {
+        "properties": {
+          "changed": {
+            "default": false,
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "download_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Path"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "format_changes": {
+            "default": 0,
+            "title": "Format Changes",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "media_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Type"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "origin": {
+            "default": "derived",
+            "title": "Origin",
+            "type": "string"
+          },
+          "parent_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Artifact Id"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "skipped_complex": {
+            "default": 0,
+            "title": "Skipped Complex",
+            "type": "integer"
+          },
+          "text_changes": {
+            "default": 0,
+            "title": "Text Changes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "RedlineBriefOut",
         "type": "object"
       },
       "RegisterIn": {
@@ -4527,6 +5083,35 @@
         "title": "SchoolPackIn",
         "type": "object"
       },
+      "SectionRoleOut": {
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "cover",
+              "front_matter",
+              "body",
+              "back_matter"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "section_index": {
+            "title": "Section Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "section_index",
+          "role",
+          "reason"
+        ],
+        "title": "SectionRoleOut",
+        "type": "object"
+      },
       "SendMessageIn": {
         "properties": {
           "content": {
@@ -4638,6 +5223,24 @@
           "paragraphs"
         ],
         "title": "SendingScopeOut",
+        "type": "object"
+      },
+      "SkippedHeadingOut": {
+        "properties": {
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locator",
+          "reason"
+        ],
+        "title": "SkippedHeadingOut",
         "type": "object"
       },
       "SpecEvidenceOut": {
@@ -4754,6 +5357,346 @@
           "status"
         ],
         "title": "StepOut",
+        "type": "object"
+      },
+      "StructureApplyIn": {
+        "additionalProperties": false,
+        "properties": {
+          "diagnosis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "诊断快照 id；为空取最近一次",
+            "title": "Diagnosis Id"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/StructureApplyItemIn"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "用户确认后的标题条目；为空则应用全部须改动标题",
+            "title": "Items"
+          }
+        },
+        "title": "StructureApplyIn",
+        "type": "object"
+      },
+      "StructureApplyItemIn": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "default": true,
+            "description": "是否勾选应用该条",
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2,
+                  3
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "可选微调后的标题层级 1/2/3",
+            "title": "Level"
+          },
+          "locator": {
+            "description": "诊断 headings 中的段落 locator",
+            "minLength": 1,
+            "title": "Locator",
+            "type": "string"
+          },
+          "suggested_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "可选微调后的标题文本（核心文字必须与原标题一致）",
+            "title": "Suggested Text"
+          }
+        },
+        "required": [
+          "locator"
+        ],
+        "title": "StructureApplyItemIn",
+        "type": "object"
+      },
+      "StructureApplyOut": {
+        "properties": {
+          "applied_headings": {
+            "items": {
+              "$ref": "#/components/schemas/AppliedHeadingOut"
+            },
+            "title": "Applied Headings",
+            "type": "array"
+          },
+          "artifact": {
+            "$ref": "#/components/schemas/ApplyArtifactOut"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/ApplyAuditOut"
+          },
+          "base_artifact_id": {
+            "title": "Base Artifact Id",
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "diagnosis_id": {
+            "title": "Diagnosis Id",
+            "type": "string"
+          },
+          "diff": {
+            "$ref": "#/components/schemas/ApplyDiffOut"
+          },
+          "diff_summary": {
+            "$ref": "#/components/schemas/DiffSummary"
+          },
+          "elapsed_ms": {
+            "default": 0.0,
+            "title": "Elapsed Ms",
+            "type": "number"
+          },
+          "op_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Op Counts",
+            "type": "object"
+          },
+          "redline": {
+            "$ref": "#/components/schemas/RedlineBriefOut"
+          },
+          "safety": {
+            "$ref": "#/components/schemas/ApplySafetyOut"
+          },
+          "skipped": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "skipped_headings": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedHeadingOut"
+            },
+            "title": "Skipped Headings",
+            "type": "array"
+          },
+          "structure_changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Structure Changes",
+            "type": "array"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "diagnosis_id",
+          "base_artifact_id",
+          "artifact",
+          "redline",
+          "diff",
+          "diff_summary",
+          "audit",
+          "safety"
+        ],
+        "title": "StructureApplyOut",
+        "type": "object"
+      },
+      "StructureDiagnoseOut": {
+        "properties": {
+          "attempts": {
+            "default": 1,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "base_artifact_id": {
+            "title": "Base Artifact Id",
+            "type": "string"
+          },
+          "base_sha256": {
+            "title": "Base Sha256",
+            "type": "string"
+          },
+          "degraded": {
+            "default": false,
+            "title": "Degraded",
+            "type": "boolean"
+          },
+          "diagnosis": {
+            "$ref": "#/components/schemas/StructureDiagnosisOut"
+          },
+          "diagnosis_artifact": {
+            "$ref": "#/components/schemas/ArtifactBriefOut"
+          },
+          "diagnosis_id": {
+            "title": "Diagnosis Id",
+            "type": "string"
+          },
+          "document_sha256": {
+            "title": "Document Sha256",
+            "type": "string"
+          },
+          "elapsed_ms": {
+            "default": 0.0,
+            "title": "Elapsed Ms",
+            "type": "number"
+          },
+          "headings": {
+            "items": {
+              "$ref": "#/components/schemas/HeadingDiagnosisOut"
+            },
+            "title": "Headings",
+            "type": "array"
+          },
+          "latency_ms": {
+            "default": 0.0,
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "non_body_locators": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Non Body Locators",
+            "type": "array"
+          },
+          "outline": {
+            "items": {
+              "$ref": "#/components/schemas/OutlineNodeOut"
+            },
+            "title": "Outline",
+            "type": "array"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/SectionRoleOut"
+            },
+            "title": "Sections",
+            "type": "array"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "token_usage": {
+            "$ref": "#/components/schemas/TokenUsageOut"
+          },
+          "total_tokens": {
+            "default": 0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "validation_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Validation Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "task_id",
+          "diagnosis_id",
+          "diagnosis_artifact",
+          "base_artifact_id",
+          "base_sha256",
+          "document_sha256",
+          "provider",
+          "model",
+          "token_usage",
+          "diagnosis"
+        ],
+        "title": "StructureDiagnoseOut",
+        "type": "object"
+      },
+      "StructureDiagnosisOut": {
+        "properties": {
+          "headings": {
+            "items": {
+              "$ref": "#/components/schemas/HeadingDiagnosisOut"
+            },
+            "title": "Headings",
+            "type": "array"
+          },
+          "non_body_locators": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Non Body Locators",
+            "type": "array"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/SectionRoleOut"
+            },
+            "title": "Sections",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sections",
+          "headings",
+          "non_body_locators"
+        ],
+        "title": "StructureDiagnosisOut",
         "type": "object"
       },
       "SuggestionBatchOut": {
@@ -5360,6 +6303,32 @@
           "url"
         ],
         "title": "TicketOut",
+        "type": "object"
+      },
+      "TokenUsageOut": {
+        "properties": {
+          "completion_tokens": {
+            "default": 0,
+            "title": "Completion Tokens",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "default": 0.0,
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "prompt_tokens": {
+            "default": 0,
+            "title": "Prompt Tokens",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "default": 0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "title": "TokenUsageOut",
         "type": "object"
       },
       "ToolCatalogItem": {
@@ -9508,6 +10477,100 @@
         "summary": "推进到下一个确认节点",
         "tags": [
           "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/structure/apply": {
+      "post": {
+        "operationId": "structure_apply_api_v1_tasks__task_id__structure_apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StructureApplyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StructureApplyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "确认大纲后批量安全落盘（标题样式/编号文本 → 排版规则 → 修订对比稿 → 复审）",
+        "tags": [
+          "structure"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/structure/diagnose": {
+      "post": {
+        "operationId": "structure_diagnose_api_v1_tasks__task_id__structure_diagnose_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StructureDiagnoseOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "AI 全文结构诊断（节角色/标题层级与编号笔误/非正文区块，带逻辑自检与自纠）",
+        "tags": [
+          "structure"
         ]
       }
     },
