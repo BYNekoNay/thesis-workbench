@@ -67,4 +67,4 @@ def test_suggestions_blocked_by_task_budget(agent_client: TestClient, tmp_path: 
     assert error["details"]["used_calls"] == 1
     assert error["details"]["max_calls"] == 1
     assert error["details"]["used_tokens"] == 150
-    assert error["details"]["max_tokens"] == 120000
+    assert error["details"]["max_tokens"] == 240000

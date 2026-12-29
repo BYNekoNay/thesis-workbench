@@ -54,6 +54,7 @@ PATCHABLE_OPS = (
     "set_paragraph_style",
     "set_line_spacing",
     "set_paragraph_format",
+    "set_keep_with_next",
     "set_table_alignment",
     "set_table_header_repeat",
     "set_table_borders",
@@ -350,6 +351,133 @@ def _unsafe_delete_reason(element: Any) -> str | None:
     # 不拦“非空文字”的删除：用户在预览里明确接受了对某一段的删除，
     # 正文内容是他看见的；这里只拦那些仅凭文字看不出来的结构/对象。
     return None
+
+
+_CHAPTER_ONE_RE = re.compile(r"^\s*(?:1[\s\u3000]+\S|第\s*1\s*章(?:\s|$)|一\s*[、.．]?\s*\S)")
+_TOC_GAP_FORBIDDEN_TAGS = (
+    "w:sectPr",
+    "w:drawing",
+    "w:pict",
+    "w:object",
+    "w:txbxContent",
+    "m:oMath",
+    "m:oMathPara",
+    "w:fldSimple",
+    "w:fldChar",
+    "w:instrText",
+    "w:bookmarkStart",
+    "w:bookmarkEnd",
+    "w:footnoteReference",
+    "w:endnoteReference",
+    "w:commentRangeStart",
+    "w:commentRangeEnd",
+    "w:commentReference",
+    "w:ins",
+    "w:del",
+    "w:hyperlink",
+    "w:sdt",
+    "w:tbl",
+)
+
+
+def _is_toc_anchor(paragraph: Any) -> bool:
+    """判断段落是否属于目录标题/目录条目/TOC 域承载段。"""
+    style = getattr(paragraph, "style", None)
+    names = []
+    if style is not None:
+        names.append(str(getattr(style, "name", "") or "").strip().lower())
+        names.append(str(getattr(style, "style_id", "") or "").strip().lower())
+    if any(name.startswith("toc") for name in names):
+        return True
+    text = (paragraph.text or "").strip()
+    if "".join(text.split()) == "目录":
+        return True
+    for instr in paragraph._p.iter(qn("w:instrText")):
+        if "TOC" in (instr.text or "").upper():
+            return True
+    return False
+
+
+def _is_pure_empty_hard_page_break(paragraph: Any) -> bool:
+    """严格判定：纯空、含硬分页、且不含分节符/对象/域/书签/文本框/修订等。"""
+    element = paragraph._p
+    if (paragraph.text or "").strip():
+        return False
+    if any(next(element.iter(qn(tag)), None) is not None for tag in _TOC_GAP_FORBIDDEN_TAGS):
+        return False
+    p_pr = element.pPr
+    has_page_break_before = p_pr is not None and p_pr.find(qn("w:pageBreakBefore")) is not None
+    has_page_break_run = any(br.get(qn("w:type")) == "page" for br in element.iter(qn("w:br")))
+    return has_page_break_before or has_page_break_run
+
+
+def _gap_has_page_starting_section_break(paragraphs: list[Any]) -> bool:
+    """gap 内是否存在会把下一段推到新页的分节符（不修改任何 sectPr）。"""
+    for paragraph in paragraphs:
+        for sect_pr in paragraph._p.iter(qn("w:sectPr")):
+            type_node = sect_pr.find(qn("w:type"))
+            value = (type_node.get(qn("w:val")) if type_node is not None else None) or "nextPage"
+            if value.lower() in {"nextpage", "oddpage", "evenpage"}:
+                return True
+    return False
+
+
+def trim_redundant_toc_gap_pages(path: Path) -> list[str]:
+    """保守移除目录与第 1 章之间多余的纯空硬分页段，返回被移除段落 locator。
+
+    仅在段落自身完全是纯空硬分页（``w:pageBreakBefore`` 或 ``w:br type="page"``）
+    且不含 ``w:sectPr``、图形对象、域、书签、文本框、批注、修订等任何结构内容时
+    才删除；若没有分节符/章标题 pageBreakBefore，则保留最后一个分页符作为目录与
+    第 1 章之间的必要分隔。
+    """
+    document = docx.Document(str(path))
+    paragraphs, _tables = _blocks(document)
+    chapter_one_index: int | None = None
+    for index, paragraph in enumerate(paragraphs):
+        if _is_toc_anchor(paragraph):
+            continue
+        if _CHAPTER_ONE_RE.match((paragraph.text or "").strip()):
+            chapter_one_index = index
+            break
+    if chapter_one_index is None:
+        return []
+    toc_anchors = [index for index in range(chapter_one_index) if _is_toc_anchor(paragraphs[index])]
+    if not toc_anchors:
+        return []
+    last_toc_index = max(toc_anchors)
+    gap = paragraphs[last_toc_index + 1 : chapter_one_index]
+    candidates = [paragraph for paragraph in gap if _is_pure_empty_hard_page_break(paragraph)]
+    if not candidates:
+        return []
+    chapter_one = paragraphs[chapter_one_index]
+    chapter_p_pr = chapter_one._p.pPr
+    chapter_break_before = (
+        chapter_p_pr is not None and chapter_p_pr.find(qn("w:pageBreakBefore")) is not None
+    )
+    starts_new_page = chapter_break_before or _gap_has_page_starting_section_break(gap)
+    remove_paragraphs = candidates if starts_new_page else candidates[:-1]
+    if not remove_paragraphs:
+        return []
+
+    index_by_element = {id(paragraph._p): index for index, paragraph in enumerate(paragraphs)}
+    removed_locators: list[str] = []
+    for paragraph in remove_paragraphs:
+        original_index = index_by_element[id(paragraph._p)]
+        parent = paragraph._p.getparent()
+        if parent is None:
+            continue
+        parent.remove(paragraph._p)
+        removed_locators.append(f"docx:body/p[{original_index}]")
+    if not removed_locators:
+        return []
+    temp = path.with_name(f".{path.name}.toc-gap-cleanup.tmp.docx")
+    try:
+        document.save(str(temp))
+        _normalize_zip(temp)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return removed_locators
 
 
 def _target_paragraphs(
@@ -795,6 +923,58 @@ def _widen_textbox_container(box: Any, factor: float) -> dict[str, Any] | None:
     return update
 
 
+def _has_graphic_object(paragraph: Any) -> bool:
+    """段落是否含图片/图形/OLE 对象（w:drawing / w:pict / w:object）。"""
+    element = getattr(paragraph, "_p", None)
+    if element is None:
+        return False
+    return any(
+        next(element.iter(qn(tag)), None) is not None for tag in ("w:drawing", "w:pict", "w:object")
+    )
+
+
+def _ensure_keep_with_next(paragraph: Any, enabled: bool = True) -> None:
+    """设置/清除段落级 w:keepNext，确保与下一段不跨页分离。"""
+    if enabled:
+        paragraph.paragraph_format.keep_with_next = True
+        return
+    p_pr = paragraph._p.pPr
+    if p_pr is None:
+        return
+    for node in list(p_pr.findall(qn("w:keepNext"))):
+        p_pr.remove(node)
+
+
+def _previous_content_paragraph(paragraphs: list[Any], index: int) -> Any | None:
+    """向前找到紧邻的非空段落：有文字或含图片/图形/OLE 对象；跳过纯空段。"""
+    for cursor in range(index - 1, -1, -1):
+        candidate = paragraphs[cursor]
+        if (candidate.text or "").strip() or _has_graphic_object(candidate):
+            return candidate
+    return None
+
+
+def _ensure_caption_keep_next(document: Any, paragraph: Any, caption_text: str) -> None:
+    """表题注自身写 keepNext；图题注让紧邻上方含图形对象的段落写 keepNext。"""
+    caption = (caption_text or "").lstrip()
+    if caption.startswith("表"):
+        _ensure_keep_with_next(paragraph, True)
+        return
+    if not caption.startswith("图"):
+        return
+    paragraphs, _tables = _blocks(document)
+    target_index: int | None = None
+    for index, candidate in enumerate(paragraphs):
+        if candidate._p is paragraph._p:
+            target_index = index
+            break
+    if target_index is None:
+        return
+    previous = _previous_content_paragraph(paragraphs, target_index)
+    if previous is not None and _has_graphic_object(previous):
+        _ensure_keep_with_next(previous, True)
+
+
 def _set_caption_alignment_and_indent(
     paragraph: Any,
     caption_text: str,
@@ -993,6 +1173,11 @@ def _apply_one(
                 fmt.first_line_indent = -hanging
             if spec.get("keep_with_next") is not None:
                 fmt.keep_with_next = bool(spec["keep_with_next"])
+    elif operation.op == "set_keep_with_next":
+        if kind != "paragraph":
+            raise PatchError("invalid_target", "set_keep_with_next 只能作用于正文段落")
+        target = _target_paragraphs(parsed, document, paragraphs, tables)[0]
+        _ensure_keep_with_next(target, bool(value))
     elif operation.op == "set_table_alignment":
         if kind != "table":
             raise PatchError("invalid_target", "set_table_alignment 只能作用于表格")
@@ -1133,10 +1318,32 @@ def _apply_one(
         old_caption = str(operation.old_value or "").strip()
         new_caption = str(value).strip()
         caption_prefix_re = re.compile(r"^\s*(图|表)\s*[（(]?\d+(?:\s*[-–—.]\s*\d+)?[）)]?\s*")
+        bare_caption_prefix_re = re.compile(r"^\s*\d+\s*[.．]\s*\d+(?![\d.．])\s*")
         old_prefix_match = caption_prefix_re.match(old_caption)
+        old_bare_match = (
+            bare_caption_prefix_re.match(old_caption) if old_prefix_match is None else None
+        )
         new_prefix_match = caption_prefix_re.match(new_caption)
-        if old_prefix_match is None or new_prefix_match is None:
-            raise PatchError("caption_prefix_missing", "题注必须以「图」或「表」编号开头")
+        if (old_prefix_match is None and old_bare_match is None) or new_prefix_match is None:
+            raise PatchError(
+                "caption_prefix_missing",
+                "题注必须以「图」或「表」编号开头（裸编号图题可补「图」前缀）",
+            )
+        if old_prefix_match is not None:
+            old_kind = old_prefix_match.group(1)
+            new_kind = new_prefix_match.group(1)
+            if old_kind != new_kind:
+                raise PatchError(
+                    "caption_prefix_changed",
+                    "题注只能修改编号与空格，不能改变图/表类型",
+                )
+        elif new_prefix_match.group(1) != "图":
+            raise PatchError(
+                "caption_prefix_changed",
+                "裸编号图题只允许补「图」前缀，不能改成表题",
+            )
+        old_prefix_match = old_prefix_match or old_bare_match
+        assert old_prefix_match is not None
         old_core = old_caption[old_prefix_match.end() :].strip()
         new_core = new_caption[new_prefix_match.end() :].strip()
         if not old_core or old_core != new_core:
@@ -1152,6 +1359,7 @@ def _apply_one(
             error_prefix="caption_text",
         )
         _set_caption_alignment_and_indent(target, new_caption, rules)
+        _ensure_caption_keep_next(document, target, new_caption)
     elif operation.op == "rewrite_reference_text":
         if kind != "paragraph":
             raise PatchError("invalid_target", "rewrite_reference_text 只能作用于正文段落")
@@ -1395,4 +1603,5 @@ __all__ = [
     "apply_patch",
     "extract_inline_placeholders",
     "parse_locator",
+    "trim_redundant_toc_gap_pages",
 ]

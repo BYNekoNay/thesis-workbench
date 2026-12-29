@@ -152,6 +152,45 @@ def _node_height(ir: DocumentIR, node: Any, usable_width_mm: float) -> float:
     return 0.0
 
 
+def _keeps_with_next(ir: DocumentIR, node: Any) -> bool:
+    if node.kind is not NodeKind.paragraph:
+        return False
+    meta = node.meta or {}
+    typography = meta.get("typography") or {}
+    if typography.get("keep_with_next") is True:
+        return True
+    if meta.get("keep_with_next") is True:
+        return True
+    detail = ir.styles_detail.get(node.style or "Normal") or {}
+    raw = detail.get("keep_with_next")
+    if raw is None:
+        raw = (ir.styles_detail.get(node.style or "") or {}).get("keep_with_next")
+    return raw is True
+
+
+def _keep_group_end(ir: DocumentIR, nodes: tuple[Any, ...] | list[Any], start: int) -> int:
+    """返回从 start 起被 keep_with_next 串成一组的结束下标（不含）。"""
+    cursor = start
+    end = start + 1
+    while cursor < len(nodes):
+        node = nodes[cursor]
+        if not _keeps_with_next(ir, node):
+            break
+        # 同段落派生的 figure/equation 节点紧跟在段落之后，属于同一视觉块。
+        prefix = node.locator.uri + "/"
+        while end < len(nodes) and nodes[end].locator.uri.startswith(prefix):
+            end += 1
+        if end >= len(nodes):
+            break
+        # 与下一个块（通常是图题注或表格）绑定；若它自身也 keepNext 则继续串。
+        nxt = nodes[end]
+        end += 1
+        if nxt.kind is not NodeKind.paragraph:
+            break
+        cursor = end - 1
+    return end
+
+
 def estimate_layout(ir: DocumentIR) -> LayoutEstimate:
     section = ir.sections[0] if ir.sections else None
     width = (
@@ -196,7 +235,36 @@ def estimate_layout(ir: DocumentIR) -> LayoutEstimate:
     page = 1
     used = 0.0
     docx_placements: list[Placement] = []
-    for node in ir.nodes:
+    nodes = ir.nodes
+    index = 0
+    while index < len(nodes):
+        group_end = _keep_group_end(ir, nodes, index)
+        group = nodes[index:group_end]
+        if len(group) > 1:
+            group_heights = [_node_height(ir, node, usable_width) for node in group]
+            group_total = sum(group_heights)
+            if 0 < group_total <= usable_height:
+                if used > 0 and used + group_total > usable_height:
+                    page += 1
+                    used = 0.0
+                for node, measured in zip(group, group_heights, strict=True):
+                    docx_placements.append(
+                        Placement(
+                            node_id=node.id,
+                            kind=node.kind.value,
+                            page=page,
+                            top_mm=used,
+                            height_mm=measured,
+                        )
+                    )
+                    used += measured
+                if used >= usable_height:
+                    used = 0.0
+                    page += 1
+                index = group_end
+                continue
+            # 超页大块降级为逐节点排布，避免错误整块吞页。
+        node = nodes[index]
         measured = _node_height(ir, node, usable_width)
         if measured > usable_height:
             if used > 0:
@@ -219,6 +287,7 @@ def estimate_layout(ir: DocumentIR) -> LayoutEstimate:
             else:
                 page += full_pages
                 used = remainder
+            index += 1
             continue
         if measured > 0 and used > 0 and used + measured > usable_height:
             page += 1
@@ -236,6 +305,7 @@ def estimate_layout(ir: DocumentIR) -> LayoutEstimate:
         if used >= usable_height:
             used = 0.0
             page += 1
+        index += 1
 
     return LayoutEstimate(
         estimated=True,

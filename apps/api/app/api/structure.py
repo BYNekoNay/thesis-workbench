@@ -297,6 +297,7 @@ def structure_diagnose(
         task_id,
         request.app.state.artifact_store,
         _gateway_for_request(request, session),
+        max_tokens=request.app.state.settings.structure_diagnose_max_tokens,
     )
     session.commit()
     return StructureDiagnoseOut.model_validate(result)

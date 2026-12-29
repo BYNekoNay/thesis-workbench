@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.agent.layout_fix import latest_base_artifact
 from app.agent.layout_plan import build_layout_operations
 from app.agent.structure_diagnose import (
+    DEFAULT_STRUCTURE_DIAGNOSE_MAX_TOKENS,
     CaptionDiagnosisItem,
     CaptionReferenceItem,
     StructureDiagnosis,
@@ -43,7 +44,12 @@ from document_ir import DocumentIR
 from document_ir.models import NodeKind
 from document_ir.relations import build_relations
 from docx_engine import parse_docx
-from docx_engine.patches import PatchError, PatchOperation, apply_patch
+from docx_engine.patches import (
+    PatchError,
+    PatchOperation,
+    apply_patch,
+    trim_redundant_toc_gap_pages,
+)
 from docx_engine.redline import build_redline_docx
 from docx_engine.text_diff import diff_document_ir
 from docx_engine.toc_refresh import TocRefreshResult, refresh_toc_fields
@@ -185,6 +191,8 @@ def diagnose_task_structure(
     task_id: str,
     storage: Any,
     gateway: Any,
+    *,
+    max_tokens: int | None = DEFAULT_STRUCTURE_DIAGNOSE_MAX_TOKENS,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     store = TaskStore(session)
@@ -196,7 +204,7 @@ def diagnose_task_structure(
     serialized = serialize_document(ir)
 
     try:
-        outcome = diagnose_structure(ir, gateway, task_id=task_id)
+        outcome = diagnose_structure(ir, gateway, task_id=task_id, max_tokens=max_tokens)
     except StructureDiagnosisParseError as exc:
         raise DomainError(
             f"AI 结构诊断输出无法解析：{exc}",
@@ -447,9 +455,13 @@ def _validate_caption_change(old_text: str, new_text: str, locator: str) -> None
         return
     old_prefix = old[:1]
     new_prefix = new[:1]
-    if old_prefix not in {"图", "表"} or old_prefix != new_prefix:
+    old_bare = re.match(r"^\s*\d+\s*[.．]\s*\d+(?![\d.．])\s*\S", old)
+    allowed_prefix = (old_prefix in {"图", "表"} and old_prefix == new_prefix) or (
+        old_bare is not None and new_prefix == "图"
+    )
+    if not allowed_prefix:
         raise DomainError(
-            f"{locator} 题注只能修改编号与空格，不能改变图/表类型",
+            f"{locator} 题注只能修改编号与空格，不能改变图/表类型（裸编号图题可补「图」前缀）",
             code="structure_text_tampering",
             status_code=422,
             details={"locator": locator, "original": old, "suggested": new},
@@ -559,6 +571,7 @@ def apply_task_structure(
     struct_ops: list[dict[str, Any]] = []
     applied_headings: list[dict[str, Any]] = []
     skipped_headings: list[dict[str, Any]] = []
+    caption_locators = {item.locator for item in caption_items}
 
     for locator, (target_level, target_text) in accepted_map.items():
         node = node_by_locator.get(locator)
@@ -569,6 +582,11 @@ def apply_task_structure(
                 status_code=422,
                 details={"locator": locator},
             )
+        if locator in caption_locators and node.level is None:
+            skipped_headings.append(
+                {"locator": locator, "reason": "该段落已由题注链路处理，不按标题改写"}
+            )
+            continue
         if not is_heading_candidate(node):
             raise DomainError(
                 f"locator {locator} 不是可信标题候选，拒绝按标题修改（防篡改正文）",
@@ -707,6 +725,46 @@ def apply_task_structure(
                 "new_number": cap.new_number,
                 "old_text": cap.current_text,
                 "new_text": cap.suggested_text,
+            }
+        )
+
+    # 防跨页：表题注自身写 keepNext；图题注让紧邻上方含图形对象（drawing/pict/object）
+    # 的非空段落写 keepNext。覆盖所有诊断题注（包含保持原样的题注），不只改写项。
+    keep_next_locators: set[str] = set()
+    paragraph_index_by_locator = {node.locator.uri: idx for idx, node in enumerate(paragraphs)}
+
+    def _previous_graphic_locator(caption_locator: str) -> str | None:
+        caption_index = paragraph_index_by_locator.get(caption_locator)
+        if caption_index is None:
+            return None
+        for cursor in range(caption_index - 1, -1, -1):
+            candidate = paragraphs[cursor]
+            meta = candidate.meta or {}
+            if (candidate.text or "").strip() or meta.get("has_object"):
+                if meta.get("image_objects"):
+                    return candidate.locator.uri
+                return None
+        return None
+
+    for cap in caption_items:
+        if cap.textbox:
+            continue
+        target_locator: str | None = None
+        if cap.kind == "table":
+            target_locator = cap.locator
+        else:
+            target_locator = _previous_graphic_locator(cap.locator)
+        if target_locator is None or target_locator in keep_next_locators:
+            continue
+        keep_next_locators.add(target_locator)
+        struct_ops.append(
+            {
+                "op": "set_keep_with_next",
+                "target_locator": target_locator,
+                "old_value": None,
+                "new_value": True,
+                "rule_id": "structure.caption_keep_next",
+                "confidence": 1.0,
             }
         )
 
@@ -1058,6 +1116,36 @@ def apply_task_structure(
                 code="body_text_mutated",
                 details={"body_deleted_chars": body_deleted_chars},
             )
+
+        # 目录与第 1 章之间仅移除“纯空硬分页”段；段落含 sectPr/域/图形/书签等一律保留。
+        trimmed_blank_locators = trim_redundant_toc_gap_pages(final_target)
+        if trimmed_blank_locators:
+            final_changes.append(
+                {
+                    "op": "trim_toc_gap_blank_pages",
+                    "locators": trimmed_blank_locators,
+                    "count": len(trimmed_blank_locators),
+                }
+            )
+            final_bytes_sha = hashlib.sha256(final_target.read_bytes()).hexdigest()
+            final_size = final_target.stat().st_size
+            final_ir = parse_docx(
+                final_target,
+                filename="patched.docx",
+                sha256=final_bytes_sha,
+                size_bytes=final_size,
+            )
+            cleaned_paragraphs = list(final_ir.of_kind(NodeKind.paragraph))
+            if len(cleaned_paragraphs) != len(final_paragraphs) - len(set(trimmed_blank_locators)):
+                raise ConflictError(
+                    "目录后空页清理导致非预期段落变化，已中止保存",
+                    code="body_text_mutated",
+                    details={
+                        "before": len(final_paragraphs),
+                        "after": len(cleaned_paragraphs),
+                        "expected_removed": len(set(trimmed_blank_locators)),
+                    },
+                )
 
         relations_report = build_relations(final_ir)
         relations_summary = _relations_summary(relations_report)

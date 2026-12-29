@@ -69,7 +69,9 @@ class Settings(BaseSettings):
     model_backoff_s: float = Field(default=0.2, ge=0, le=10)
     # 单任务 LLM 预算的全局默认上限；任务级 max_llm_calls/max_llm_tokens 为空时回落到这里（M4-B）。
     default_max_llm_calls: int = Field(default=30, ge=1)
-    default_max_llm_tokens: int = Field(default=120000, ge=1)
+    default_max_llm_tokens: int = Field(default=240000, ge=1)
+    # 结构诊断单次模型输出上限；默认 32768，None 时不设 max_tokens（由服务端决定）。
+    structure_diagnose_max_tokens: int | None = Field(default=32768, ge=1)
     # 进程内异步作业线程池大小（零 Redis 默认执行器）；配置 TSW_REDIS_URL 时可插拔扩展。
     job_max_workers: int = Field(default=4, ge=1, le=32)
     # LibreOffice 渲染类重作业的独立并发上限（M4-C）：默认 1，避免挤占 audit/apply 线程。

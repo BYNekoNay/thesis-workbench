@@ -115,7 +115,7 @@ def test_global_default_fallback(agent_client: TestClient) -> None:
     with _state(agent_client).session_factory() as session:
         max_calls, max_tokens = task_llm_limits(session, task_id, settings)
     assert max_calls == settings.default_max_llm_calls == 30
-    assert max_tokens == settings.default_max_llm_tokens == 120000
+    assert max_tokens == settings.default_max_llm_tokens == 240000
 
 
 def test_gateway_budget_guard_blocks_before_send(agent_client: TestClient) -> None:
