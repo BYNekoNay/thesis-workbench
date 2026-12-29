@@ -19,6 +19,10 @@ from rule_engine.checkers.common import (
     _number,
 )
 from rule_engine.models import Severity
+from rule_engine.sections import locate_sections
+
+_EQUATION_NUMBER_ONLY = re.compile(r"^[（(]\s*\d+(?:\s*[-–—.]\s*\d+)?\s*[）)]\s*$")
+_EQUATION_NUMBER_PREFIX = re.compile(r"^[（(]\s*\d+(?:\s*[-–—.]\s*\d+)?\s*[）)]")
 
 SUPPORTED_RULES: frozenset[str] = frozenset(
     {
@@ -65,15 +69,32 @@ def run(ctx: AuditContext) -> None:
 
     equation_rule = rules.get("equations.caption.prefix")
     if equation_rule is not None:
+        references = locate_sections(ir).get("references")
+        reference_locators = (
+            {node.locator.uri for node in references.nodes} if references is not None else set()
+        )
         for node in ir.nodes:
             if node.kind is not NodeKind.paragraph:
+                continue
+            if node.locator.uri in reference_locators:
                 continue
             text = (node.text or "").lstrip()
             if not text or text.startswith(("图", "表")):
                 continue
+            has_formula_object = bool(
+                node.meta.get("equations") or node.meta.get("display_formula_images")
+            )
             looks_like_equation_caption = (
-                node.meta.get("caption_candidate") and ("式" in text or "公式" in text)
-            ) or bool(re.match(r"^[（(]\s*\d+(?:\s*[-–—.]\s*\d+)?\s*[）)]", text))
+                (node.meta.get("caption_candidate") and ("式" in text or "公式" in text))
+                # 独立公式编号行：只认空数字编号（如“（1.1）”），不把“（1）当时…”、
+                # “（1）王萼芳…”、“(7.6)的特征多项式…”等编号列表/文献引用当题注。
+                or bool(_EQUATION_NUMBER_ONLY.fullmatch(text))
+                or (
+                    has_formula_object
+                    and len(text) <= 24
+                    and bool(_EQUATION_NUMBER_PREFIX.match(text))
+                )
+            )
             if not looks_like_equation_caption:
                 continue
             if not text.startswith(str(equation_rule.value)):

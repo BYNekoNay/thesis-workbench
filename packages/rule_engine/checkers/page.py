@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from rule_engine.checkers.common import AuditContext, _number, _parse_page_size, _section_role
+from rule_engine.checkers.common import AuditContext, _number, _parse_page_size, _section_roles
 from rule_engine.models import Severity
 
 SUPPORTED_RULES: frozenset[str] = frozenset(
@@ -97,9 +97,9 @@ def run(ctx: AuditContext) -> None:
     page_start_rule = rules.get("page.sections.page_number_start") or rules.get(
         "page.sections.body_page_number_start"
     )
-    total_sections = len(ir.sections)
+    section_roles = _section_roles(ir)
     for section in ir.sections:
-        role = _section_role(section.index, total_sections)
+        role = section_roles[section.index] if 0 <= section.index < len(section_roles) else "body"
         if number_format_rule is not None:
             applies, expected_raw = _role_value(number_format_rule.value, role)
             if not applies or expected_raw is None:

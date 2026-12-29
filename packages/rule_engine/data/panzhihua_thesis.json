@@ -139,7 +139,7 @@
     {
       "path": "styles.heading_1.bold",
       "value": false,
-      "quote": "一级标题：三号黑体，居中对齐（黑体字不加粗）"
+      "quote": "一级标题：三号黑体，居中对齐"
     },
     {
       "path": "styles.heading_1.alignment",
@@ -172,6 +172,16 @@
       "quote": "1.1研究背景（小三号黑体）"
     },
     {
+      "path": "styles.heading_2.font_en",
+      "value": "Times New Roman",
+      "quote": "西文与数字统一使用 Times New Roman"
+    },
+    {
+      "path": "styles.heading_2.bold",
+      "value": false,
+      "quote": "1.1研究背景（小三号黑体）"
+    },
+    {
       "path": "styles.heading_3.size_pt",
       "value": 14.0,
       "quote": "1.1.1 XXXX（四号黑体）"
@@ -179,6 +189,16 @@
     {
       "path": "styles.heading_3.font_cn",
       "value": "黑体",
+      "quote": "1.1.1 XXXX（四号黑体）"
+    },
+    {
+      "path": "styles.heading_3.font_en",
+      "value": "Times New Roman",
+      "quote": "西文与数字统一使用 Times New Roman"
+    },
+    {
+      "path": "styles.heading_3.bold",
+      "value": false,
       "quote": "1.1.1 XXXX（四号黑体）"
     },
     {

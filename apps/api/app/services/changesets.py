@@ -290,7 +290,9 @@ class ChangeSetService:
         findings = _audit_findings_for_base(
             self.session, self.store, self.storage, task_id, base, pack
         )
-        operations, skipped = build_layout_operations(findings, set(rule_paths or []))
+        operations, skipped = build_layout_operations(
+            findings, set(rule_paths or []), rules=pack.rules
+        )
         if not operations:
             raise ConflictError(
                 "没有可自动修复的问题", code="nothing_to_fix", details={"skipped": len(skipped)}
@@ -851,10 +853,17 @@ class ChangeSetService:
             artifact = existing
             changes = list((artifact.content or {}).get("changes") or [])
         else:
+            rule_map = None
+            if row.kind == "layout":
+                pack_row = self.store.current_rule_pack(row.task_id)
+                if pack_row is not None:
+                    rule_map = RulePack.from_dict(pack_row.content).rules
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     target = Path(tmp) / "changeset.docx"
-                    outcome = apply_patch(source=source, target=target, operations=operations)
+                    outcome = apply_patch(
+                        source=source, target=target, operations=operations, rules=rule_map
+                    )
                     with target.open("rb") as handle:
                         stored = self.storage.save(row.task_id, name, handle, max_bytes=max_bytes)
             except PatchError as exc:

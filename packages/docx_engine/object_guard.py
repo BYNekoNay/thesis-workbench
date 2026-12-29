@@ -333,21 +333,29 @@ def _run_has_embedded_object(run_el: Any) -> bool:
     return _contains_object_node(run_el)
 
 
-def _paragraph_needs_line_spacing_guard(paragraph: Any, document: Any) -> bool:
-    """段落是否需要行距防切图保护：行内公式图、独立公式图，或正文中夹带的非浮动图片。"""
+def _paragraph_line_spacing_guard_reason(paragraph: Any, document: Any) -> str | None:
+    """返回行距防切图原因码；普通插图与公式图同样保护，仅细分原因。"""
     from docx_engine.parser import _paragraph_image_objects
 
     objects = _paragraph_image_objects(paragraph, document)
     if not objects:
-        return False
+        return None
     text = (paragraph.text or "").strip()
+    has_embedded_figure = False
     for obj in objects:
         role = obj.get("role")
         if role in ("inline_formula", "display_formula"):
-            return True
+            return "inline_formula_fixed_line_spacing"
         if role == "figure" and not obj.get("is_floating") and text:
-            return True
-    return False
+            has_embedded_figure = True
+    if has_embedded_figure:
+        return "embedded_object_fixed_line_spacing"
+    return None
+
+
+def _paragraph_needs_line_spacing_guard(paragraph: Any, document: Any) -> bool:
+    """兼容旧调用：段落是否需要行距防切图保护。"""
+    return _paragraph_line_spacing_guard_reason(paragraph, document) is not None
 
 
 def _auto_keep_figure_paragraphs(document: Any) -> None:

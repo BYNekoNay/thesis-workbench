@@ -20,6 +20,7 @@ from rule_engine.checkers.common import (
     _number,
     check_section_typography,
 )
+from rule_engine.checkers.headings import is_pseudo_heading_candidate
 from rule_engine.models import Severity
 from rule_engine.sections import locate_body_region, locate_sections
 
@@ -76,7 +77,12 @@ def run(ctx: AuditContext) -> None:
 
     def _is_body(node):
         # 正文规则只作用在正文区间：封面/摘要/目录/参考文献有各自规则。
-        return _is_body_paragraph(node, body_style) and node.locator.uri in body_locators
+        # 用正文样式伪装的编号标题交给标题检查器，避免两边下发 12pt 宋体互相覆盖。
+        return (
+            _is_body_paragraph(node, body_style)
+            and node.locator.uri in body_locators
+            and not is_pseudo_heading_candidate(node, body_style)
+        )
 
     # ------------------------------------------------------------ 正文字体
     size_rule = rules.get("styles.body.size_pt")

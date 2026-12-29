@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,7 @@ from docx_engine.object_guard import (
     PlaceholderExtraction,
     _auto_keep_figure_paragraphs,
     _object_fingerprint,
-    _paragraph_needs_line_spacing_guard,
+    _paragraph_line_spacing_guard_reason,
     _position_value,
     _restore_run_position,
     _rewrite_mixed_paragraph,
@@ -182,7 +183,7 @@ def _blocks(document: Any) -> tuple[list[Any], list[Any]]:
     return paragraphs, tables
 
 
-def _set_east_asia(run: Any, font: str) -> None:
+def _ensure_rfonts(run: Any) -> Any:
     r_pr = run._element.get_or_add_rPr()
     r_fonts = r_pr.find(qn("w:rFonts"))
     if r_fonts is None:
@@ -192,7 +193,18 @@ def _set_east_asia(run: Any, font: str) -> None:
             style_node.addnext(r_fonts)
         else:
             r_pr.insert(0, r_fonts)
-    r_fonts.set(qn("w:eastAsia"), font)
+    return r_fonts
+
+
+def _set_east_asia(run: Any, font: str) -> None:
+    _ensure_rfonts(run).set(qn("w:eastAsia"), font)
+
+
+def _set_latin_font(run: Any, font: str) -> None:
+    """只改西文字体槽位，绝不触碰 w:eastAsia（中文标题黑体不能被西文字体清掉）。"""
+    r_fonts = _ensure_rfonts(run)
+    r_fonts.set(qn("w:ascii"), font)
+    r_fonts.set(qn("w:hAnsi"), font)
 
 
 def _tbl_pr(table: Any) -> Any:
@@ -386,7 +398,96 @@ def _target_paragraphs(
     return result
 
 
-def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
+_HEADING_STYLE_RE = re.compile(r"^(?:标题|heading)\s*([1-9]\d*)$", re.IGNORECASE)
+
+
+def _patch_rule_value(rules: Mapping[str, Any] | None, path: str) -> Any:
+    if not rules or path not in rules:
+        return None
+    value = getattr(rules[path], "value", rules[path])
+    return value
+
+
+def _style_rfonts_value(style: Any, attr: str) -> str | None:
+    if style is None:
+        return None
+    element = getattr(style, "element", None)
+    if element is None:
+        return None
+    r_pr = element.find(qn("w:rPr"))
+    if r_pr is None:
+        return None
+    r_fonts = r_pr.find(qn("w:rFonts"))
+    if r_fonts is None:
+        return None
+    value = r_fonts.get(qn(f"w:{attr}"))
+    return str(value) if value else None
+
+
+def _apply_heading_switch_runs(
+    paragraph: Any,
+    style_name: str,
+    rules: Mapping[str, Any] | None,
+) -> None:
+    """切换到标题样式后清掉旧正文 run 直写格式，并按规则包补齐标题字重/字号/字体。"""
+    match = _HEADING_STYLE_RE.match(style_name.strip())
+    if match is None:
+        return
+    level = int(match.group(1))
+    prefix = f"styles.heading_{level}."
+    size_pt = _patch_rule_value(rules, prefix + "size_pt")
+    font_cn = _patch_rule_value(rules, prefix + "font_cn")
+    font_en = _patch_rule_value(rules, prefix + "font_en")
+    bold = _patch_rule_value(rules, prefix + "bold")
+    style_east = _style_rfonts_value(getattr(paragraph, "style", None), "eastAsia")
+    for run_element in list(paragraph._p.iter(qn("w:r"))):
+        if _run_has_embedded_object(run_element):
+            continue
+        r_pr = run_element.get_or_add_rPr()
+        r_fonts = r_pr.find(qn("w:rFonts"))
+        existing_east = (
+            str(r_fonts.get(qn("w:eastAsia")))
+            if r_fonts is not None and r_fonts.get(qn("w:eastAsia"))
+            else None
+        )
+        existing_ascii = (
+            str(r_fonts.get(qn("w:ascii")))
+            if r_fonts is not None and r_fonts.get(qn("w:ascii"))
+            else None
+        )
+        # 清掉旧正文的字符样式与字体/字号/加粗直写覆盖，防止盖住新标题样式。
+        for tag in ("w:rStyle", "w:rFonts", "w:sz", "w:szCs", "w:b", "w:bCs"):
+            for node in list(r_pr.findall(qn(tag))):
+                r_pr.remove(node)
+        run = Run(run_element, paragraph)
+        if isinstance(size_pt, (int, float)) and not isinstance(size_pt, bool):
+            run.font.size = Pt(float(size_pt))
+        east_to_write: str | None = None
+        if isinstance(font_cn, str) and font_cn.strip():
+            east_to_write = font_cn.strip()
+        elif style_east:
+            east_to_write = style_east
+        elif existing_east:
+            east_to_write = existing_east
+        if east_to_write:
+            _set_east_asia(run, east_to_write)
+        latin_to_write: str | None = None
+        if isinstance(font_en, str) and font_en.strip():
+            latin_to_write = font_en.strip()
+        elif existing_ascii and not font_en:
+            latin_to_write = existing_ascii
+        if latin_to_write:
+            _set_latin_font(run, latin_to_write)
+        if isinstance(bold, (bool, int)):
+            run.font.bold = bool(bold)
+
+
+def _apply_one(
+    document: Any,
+    operation: PatchOperation,
+    *,
+    rules: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     parsed = parse_target(operation.target_locator)
     kind = parsed.kind
     value = operation.new_value
@@ -421,33 +522,40 @@ def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
             raise PatchError("unknown_style", f"样式 {name!r} 不存在") from exc
         for paragraph in paragraph_targets:
             paragraph.style = style
+            _apply_heading_switch_runs(paragraph, style.name, rules)
     elif operation.op == "set_line_spacing":
         if kind not in {"paragraph", "table", "table_row", "table_cell"}:
             raise PatchError("invalid_target", "set_line_spacing 只能作用于正文段落或表格单元格")
         exact_value: float | None = None
         if isinstance(value, dict) and value.get("exact_pt") is not None:
             exact_value = float(str(value["exact_pt"]))
-        degraded_count = 0
+        degraded_reasons: dict[str, int] = {}
         for paragraph in _target_paragraphs(parsed, document, paragraphs, tables):
             if exact_value is not None:
-                if _paragraph_needs_line_spacing_guard(paragraph, document):
-                    # 防切图：含行内公式图/OLE 的段落若强行固定行距会削切公式，
-                    # 自动降级为“最小值”（AT_LEAST）并记录原因。
+                reason = _paragraph_line_spacing_guard_reason(paragraph, document)
+                if reason is not None:
+                    # 防切图：含行内公式图/OLE/正文夹带普通插图时，固定行距会削切对象，
+                    # 自动降级为“最小值”（AT_LEAST）并按对象类型记录原因。
                     paragraph.paragraph_format.line_spacing = Pt(exact_value)
                     paragraph.paragraph_format.line_spacing_rule = WD_LINE_SPACING.AT_LEAST
-                    degraded_count += 1
+                    degraded_reasons[reason] = degraded_reasons.get(reason, 0) + 1
                 else:
                     paragraph.paragraph_format.line_spacing = Pt(exact_value)
             else:
                 paragraph.paragraph_format.line_spacing = float(str(value))
-        if degraded_count:
+        if degraded_reasons:
+            degrade_reason = (
+                "inline_formula_fixed_line_spacing"
+                if "inline_formula_fixed_line_spacing" in degraded_reasons
+                else "embedded_object_fixed_line_spacing"
+            )
             extra.update(
                 {
                     "degraded": True,
-                    "degrade_reason": "inline_formula_fixed_line_spacing",
+                    "degrade_reason": degrade_reason,
                     "line_spacing_rule": "at_least",
                     "requested_exact_pt": exact_value,
-                    "degraded_paragraphs": degraded_count,
+                    "degraded_paragraphs": sum(degraded_reasons.values()),
                 }
             )
     elif operation.op == "set_paragraph_format":
@@ -526,7 +634,7 @@ def _apply_one(document: Any, operation: PatchOperation) -> dict[str, Any]:
                 if spec.get("font_cn"):
                     _set_east_asia(run, str(spec["font_cn"]))
                 if spec.get("font_en"):
-                    run.font.name = str(spec["font_en"])
+                    _set_latin_font(run, str(spec["font_en"]))
                 if spec.get("bold") is not None:
                     run.font.bold = bool(spec["bold"])
             for run_element, original in positions:
@@ -705,14 +813,31 @@ def _normalize_zip(path: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def apply_patch(*, source: Path, target: Path, operations: list[PatchOperation]) -> PatchOutcome:
-    """把 operations 应用到 source，写出 target。失败时删除 target。"""
+def apply_patch(
+    *,
+    source: Path,
+    target: Path,
+    operations: list[PatchOperation],
+    rules: Mapping[str, Any] | None = None,
+) -> PatchOutcome:
+    """把 operations 应用到 source，写出 target。失败时删除 target。
+
+    ``rules`` 可选传入当前规则包（dict[path, Rule|value]）；标题样式切换与
+    字体补丁会据此补齐该级标题的字号/字体/字重。
+    """
     if not operations:
         raise PatchError("empty_plan", "补丁计划为空")
 
     document = docx.Document(str(source))
     before_counts, before_media = _object_fingerprint(document)
     changes = []
+
+    def run_one(operation: PatchOperation) -> dict[str, Any]:
+        # rules 为空时保持旧的两参数调用签名，兼容外部对 _apply_one 的包装/测试替身。
+        if rules is None:
+            return _apply_one(document, operation)
+        return _apply_one(document, operation, rules=rules)
+
     try:
         # 非删除操作先按原顺序执行；删除统一按原段落索引降序执行，
         # 避免前一处删除导致后续 locator 下标前移而误删/误改其他段落。
@@ -721,20 +846,20 @@ def apply_patch(*, source: Path, target: Path, operations: list[PatchOperation])
             if operation.op == "delete_paragraph":
                 deletes.append(operation)
             else:
-                changes.append(_apply_one(document, operation))
+                changes.append(run_one(operation))
         unique_deletes: list[tuple[int, PatchOperation]] = []
         seen_indexes: set[int] = set()
         for operation in deletes:
             kind, index = parse_locator(operation.target_locator)
             if kind != "paragraph":
-                changes.append(_apply_one(document, operation))
+                changes.append(run_one(operation))
                 continue
             if index in seen_indexes:
                 continue
             seen_indexes.add(index)
             unique_deletes.append((index, operation))
         for _index, operation in sorted(unique_deletes, key=lambda item: item[0], reverse=True):
-            changes.append(_apply_one(document, operation))
+            changes.append(run_one(operation))
         _auto_keep_figure_paragraphs(document)
         # 写盘前硬校验：图片/OLE/OMML 节点数只增不减（本引擎不会新增），
         # 媒体与嵌入对象哈希必须与原件一致；否则拒绝落盘。

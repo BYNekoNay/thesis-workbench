@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from typing import Any
 
 # 段落级格式规则 → set_paragraph_format 的字段名。
@@ -154,11 +156,110 @@ def _as_int(value: Any) -> int | None:
     return None
 
 
+_HEADING_STYLE_RE = re.compile(r"^(?:标题|heading)\s*([1-9]\d*)$", re.IGNORECASE)
+
+
+def _rule_value(rules: Mapping[str, Any] | None, path: str) -> Any:
+    if not rules or path not in rules:
+        return _MISSING
+    rule = rules[path]
+    value = getattr(rule, "value", rule)
+    return _MISSING if value is None else value
+
+
+def _merge_dict_op(
+    ops: dict[tuple[str, str], dict[str, Any]],
+    op_name: str,
+    locator: str,
+    patch: dict[str, Any],
+    rule_path: str,
+    *,
+    old_value: Any = None,
+) -> None:
+    key = (op_name, locator)
+    existing = ops.get(key)
+    existing_value = existing["new_value"] if existing else None
+    base = dict(existing_value) if isinstance(existing_value, dict) else {}
+    base.update(patch)
+    ops[key] = {
+        "op": op_name,
+        "target_locator": locator,
+        "old_value": existing["old_value"] if existing else old_value,
+        "new_value": base,
+        "rule_id": existing["rule_id"] if existing else rule_path,
+        "confidence": 1.0,
+    }
+
+
+def _ensure_heading_rule_ops(
+    ops: dict[tuple[str, str], dict[str, Any]],
+    locator: str,
+    level: int,
+    rule_path: str,
+    rules: Mapping[str, Any] | None,
+    *,
+    old_value: Any = None,
+) -> None:
+    """把规则包该级标题的完整要求合并进操作，避免只改样式却留下旧正文 run 覆盖。"""
+    if not rules:
+        return
+    prefix = f"styles.heading_{level}."
+
+    def merge(op_name: str, patch: dict[str, Any]) -> None:
+        _merge_dict_op(ops, op_name, locator, patch, rule_path, old_value=old_value)
+
+    size_pt = _rule_value(rules, prefix + "size_pt")
+    if _is_number(size_pt):
+        merge("set_run_font", {"size_pt": size_pt})
+    font_cn = _rule_value(rules, prefix + "font_cn")
+    if isinstance(font_cn, str) and font_cn.strip():
+        merge("set_run_font", {"font_cn": font_cn.strip()})
+    font_en = _rule_value(rules, prefix + "font_en")
+    if isinstance(font_en, str) and font_en.strip():
+        merge("set_run_font", {"font_en": font_en.strip()})
+    bold = _rule_value(rules, prefix + "bold")
+    if isinstance(bold, (bool, int)):
+        merge("set_run_font", {"bold": bool(bold)})
+    alignment = _rule_value(rules, prefix + "alignment")
+    if isinstance(alignment, str) and alignment.strip():
+        merge("set_paragraph_format", {"alignment": alignment.strip().lower()})
+    for suffix in ("space_before_pt", "space_after_pt"):
+        spacing = _rule_value(rules, prefix + suffix)
+        if _is_number(spacing):
+            merge("set_paragraph_format", {suffix: spacing})
+    keep = _rule_value(rules, prefix + "keep_with_next")
+    if isinstance(keep, (bool, int)):
+        merge("set_paragraph_format", {"keep_with_next": bool(keep)})
+    line_spacing = _rule_value(rules, prefix + "line_spacing_pt")
+    if _is_number(line_spacing):
+        merge("set_line_spacing", {"exact_pt": line_spacing})
+
+
 def build_layout_operations(
-    findings: list[dict[str, Any]], selected: set[str]
+    findings: list[dict[str, Any]],
+    selected: set[str],
+    *,
+    rules: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     ops: dict[tuple[str, str], dict[str, Any]] = {}
     skipped: list[dict[str, Any]] = []
+
+    # 预扫描：同一段落若要从正文样式切换为标题样式，先记下来，后续正文补丁一律剔除。
+    heading_switch_locators: set[str] = set()
+    if not selected or "headings.numbering" in selected:
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            if finding.get("rule_path") != "headings.numbering" or not finding.get("fixable"):
+                continue
+            locator = str(finding.get("locator") or "")
+            expected_style = finding.get("expected")
+            if (
+                locator
+                and isinstance(expected_style, str)
+                and _HEADING_STYLE_RE.match(expected_style.strip())
+            ):
+                heading_switch_locators.add(locator)
 
     def skip(path: str, locator: str | None, finding: dict[str, Any], reason: str) -> None:
         skipped.append(
@@ -189,10 +290,23 @@ def build_layout_operations(
         if not locator:
             skip(path, None, finding, "缺少定位信息，已降级为人工处理")
             continue
+        if path.startswith("styles.body.") and locator in heading_switch_locators:
+            skip(path, locator, finding, "同一段落将切换为标题样式，已剔除正文样式补丁")
+            continue
         expected = finding.get("expected", _MISSING)
         if expected is _MISSING:
             skip(path, locator, finding, "缺少期望值，已降级为人工处理")
             continue
+        heading_path = re.match(r"^styles\.heading_(\d+)\.", path)
+        if heading_path is not None and rules:
+            _ensure_heading_rule_ops(
+                ops,
+                locator,
+                int(heading_path.group(1)),
+                path,
+                rules,
+                old_value=finding.get("current"),
+            )
 
         if path.startswith("page.margins."):
             side = path.removeprefix("page.margins.").removesuffix("_mm")
@@ -240,6 +354,16 @@ def build_layout_operations(
                 "rule_id": path,
                 "confidence": 1.0,
             }
+            heading_match = _HEADING_STYLE_RE.match(expected_style.strip())
+            if heading_match is not None and rules:
+                _ensure_heading_rule_ops(
+                    ops,
+                    locator,
+                    int(heading_match.group(1)),
+                    path,
+                    rules,
+                    old_value=finding.get("current"),
+                )
             continue
 
         if path == "page.header.text":

@@ -15,7 +15,7 @@ from typing import Any
 
 from document_ir import DocumentIR, DocumentNode, NodeKind
 from rule_engine.models import Rule, RuleStatus, Severity
-from rule_engine.sections import locate_sections
+from rule_engine.sections import locate_body_region, locate_sections
 
 CAPTION_SCOPES = (("图", "figures", NodeKind.figure), ("表", "tables", NodeKind.table))
 
@@ -181,6 +181,10 @@ def _effective_bold(node: DocumentNode, style_detail: Mapping[str, Any]) -> bool
     typography = _typography(node)
     if typography.get("bold_any") is True:
         return True
+    # 显式写入 w:b w:val="0"（全部文字 run 都明确取消加粗）优先于样式默认值；
+    # 否则标题样式自带 bold=True 时会反复误报“不应加粗”，修复永远不收敛。
+    if typography.get("bold_all") is False:
+        return False
     value = style_detail.get("bold")
     if value is not None:
         return bool(value)
@@ -206,7 +210,7 @@ def _effective_line_spacing(
 
 
 def _section_role(index: int, total: int) -> str:
-    """节角色推断：首节封面、末节正文，其余为前置部分。"""
+    """旧启发式：仅当文档没有可用的节内容线索时兜底。"""
     if total <= 1:
         return "body"
     if index == 0:
@@ -214,6 +218,124 @@ def _section_role(index: int, total: int) -> str:
     if index == total - 1:
         return "body"
     return "front_matter"
+
+
+_FRONT_BACK_KEYS = ("摘要", "ABSTRACT", "目录", "参考文献", "致谢", "附录")
+_FRONT_BACK_KEY_SET = {re.sub(r"\s+", "", key).upper() for key in _FRONT_BACK_KEYS}
+_PUNCT_ENDINGS = ("。", "；", "，", ",", "：", ":", "！", "？", "?", ";", "!")
+
+
+def _normalize_text(text: str | None) -> str:
+    return re.sub(r"\s+", "", text or "").upper()
+
+
+def _is_front_or_back_marker(text: str | None) -> bool:
+    normalized = _normalize_text(text)
+    if not normalized:
+        return False
+    if normalized in _FRONT_BACK_KEY_SET:
+        return True
+    return any(normalized.startswith(key) for key in _FRONT_BACK_KEY_SET)
+
+
+def _looks_like_chapter_title(text: str | None) -> bool:
+    raw = (text or "").strip()
+    if not raw or len(raw) > 30 or "\t" in raw or "…" in raw:
+        return False
+    if raw.endswith(_PUNCT_ENDINGS) or _is_front_or_back_marker(raw):
+        return False
+    if re.match(r"^第\s*(?:\d+|[零一二三四五六七八九十百]+)\s*章", raw):
+        return True
+    if re.match(r"^\d{1,2}\s+\S", raw):
+        return True
+    return bool(re.match(r"^\d{1,2}[\u4e00-\u9fff]", raw))
+
+
+def _header_suggests_chapter(header_text: str | None) -> bool:
+    raw = (header_text or "").strip()
+    if not raw:
+        return False
+    normalized = _normalize_text(raw)
+    if any(key in normalized for key in ("摘要", "ABSTRACT", "目录", "参考文献", "致谢", "附录")):
+        return False
+    return bool(
+        re.search(r"第\s*(?:\d+|[零一二三四五六七八九十百]+)\s*章", raw)
+        or re.search(r"(?:^|\s)\d{1,2}\s*[\u4e00-\u9fff]", raw)
+    )
+
+
+def _section_content_looks_like_front(section: Any, nodes: list[DocumentNode]) -> bool:
+    for node in nodes:
+        text = (node.text or "").strip()
+        if text and _is_front_or_back_marker(text):
+            return True
+    if not any((node.text or "").strip() for node in nodes):
+        return _is_front_or_back_marker(section.header_text)
+    return False
+
+
+def _find_body_start_section(
+    ir: DocumentIR, by_section: Mapping[int, list[DocumentNode]], total: int
+) -> int | None:
+    region = locate_body_region(ir)
+    if region.nodes:
+        index = region.nodes[0].meta.get("section_index")
+        if isinstance(index, int) and 0 <= index < total:
+            return index
+    for section_index in range(total):
+        nodes = by_section.get(section_index, [])
+        for node in nodes:
+            text = (node.text or "").strip()
+            if not text or node.meta.get("is_toc") or node.meta.get("numbered_list"):
+                continue
+            if node.meta.get("caption_candidate"):
+                continue
+            if _is_front_or_back_marker(text):
+                continue
+            if node.level == 1 and _looks_like_chapter_title(text):
+                return section_index
+        for node in nodes:
+            text = (node.text or "").strip()
+            if not text or node.meta.get("is_toc") or node.meta.get("numbered_list"):
+                continue
+            if node.meta.get("caption_candidate"):
+                continue
+            if _looks_like_chapter_title(text):
+                return section_index
+        if _header_suggests_chapter(ir.sections[section_index].header_text):
+            return section_index
+    return None
+
+
+def _section_roles(ir: DocumentIR) -> list[str]:
+    """按文档结构识别每一节角色，避免多节论文把正文章节误判成前置罗马页码。"""
+    total = len(ir.sections)
+    if total <= 1:
+        return ["body"] * total
+    paragraphs = [node for node in ir.nodes if node.kind is NodeKind.paragraph]
+    by_section: dict[int, list[DocumentNode]] = {index: [] for index in range(total)}
+    has_section_metadata = False
+    for node in paragraphs:
+        index = node.meta.get("section_index")
+        if isinstance(index, int) and 0 <= index < total:
+            by_section[index].append(node)
+            has_section_metadata = True
+    if not has_section_metadata:
+        return [_section_role(index, total) for index in range(total)]
+    body_start = _find_body_start_section(ir, by_section, total)
+    if body_start is None:
+        return [_section_role(index, total) for index in range(total)]
+    roles: list[str] = []
+    for index in range(total):
+        if index >= body_start:
+            roles.append("body")
+        elif index == 0 and not _section_content_looks_like_front(
+            ir.sections[0], by_section.get(0, [])
+        ):
+            roles.append("cover")
+        else:
+            roles.append("front_matter")
+    return roles
 
 
 def _is_body_paragraph(node: DocumentNode, body_style: str) -> bool:
@@ -417,6 +539,7 @@ __all__ = [
     "_number",
     "_parse_page_size",
     "_section_role",
+    "_section_roles",
     "_typography",
     "check_section_typography",
 ]

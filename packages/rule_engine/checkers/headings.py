@@ -79,6 +79,22 @@ def is_plausible_heading(text: str | None) -> bool:
     return True
 
 
+def is_pseudo_heading_candidate(node: DocumentNode, body_style: str) -> bool:
+    """正文样式伪装成的编号标题候选（供标题检查与正文检查共享互斥口径）。"""
+    if node.level is not None:
+        return False
+    if (node.style or "Normal") != body_style:
+        return False
+    text = (node.text or "").strip()
+    if not text or len(text) > 30 or not is_plausible_heading(text):
+        return False
+    if node.meta.get("caption_candidate") or "\t" in text or "…" in text:
+        return False
+    if _REF_ENTRY.match(text):
+        return False
+    return heading_numbers(text) is not None
+
+
 def _check_heading_numbering(heading_nodes: list[DocumentNode], rule: Rule, add: Any) -> None:
     """章节标题编号：层级匹配、重复、同级缺号、编号后缺空格。"""
     seen: dict[tuple[int, ...], str] = {}
@@ -495,17 +511,11 @@ def run(ctx: AuditContext) -> None:
         for node in paragraphs:
             if node.level is not None or node.locator.uri not in body_locators:
                 continue
+            if not is_pseudo_heading_candidate(node, body_style):
+                continue
             text = (node.text or "").strip()
-            if not text or len(text) > 30 or not is_plausible_heading(text):
-                continue
-            if node.meta.get("caption_candidate") or "\t" in text or "…" in text:
-                continue
-            if _REF_ENTRY.match(text):
-                continue
             parsed = heading_numbers(text)
-            if parsed is None:
-                continue
-            if (node.style or "Normal") != body_style:
+            if parsed is None:  # pragma: no cover - 与 helper 同口径，防御未来改动
                 continue
             style_name = next(
                 (

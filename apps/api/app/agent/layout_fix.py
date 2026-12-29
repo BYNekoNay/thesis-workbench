@@ -90,7 +90,9 @@ def fix_typography(
         size_bytes=base.size_bytes,
     )
     report = audit_document(ir, pack)
-    operations, skipped = build_layout_operations(list(report.to_dict()["findings"]), set())
+    operations, skipped = build_layout_operations(
+        list(report.to_dict()["findings"]), set(), rules=pack.rules
+    )
     out: dict[str, Any] = {
         "created": len(operations),
         "applied": 0,
@@ -128,6 +130,7 @@ def fix_typography(
                 source=source,
                 target=target,
                 operations=[PatchOperation.from_dict(item) for item in operations],
+                rules=pack.rules,
             )
             with target.open("rb") as handle:
                 stored = storage.save(task_id, name, handle, max_bytes=max_bytes)

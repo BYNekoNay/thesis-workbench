@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
@@ -133,6 +134,16 @@ def _remove_page_fields(part: Any) -> None:
                 stack[-1]["runs"].append(run)
 
 
+_PART_ATTRIBUTES = {
+    ("header", "default"): "header",
+    ("header", "first"): "first_page_header",
+    ("header", "even"): "even_page_header",
+    ("footer", "default"): "footer",
+    ("footer", "first"): "first_page_footer",
+    ("footer", "even"): "even_page_footer",
+}
+
+
 def _resolve_part(section: Any, document: Any, kind: str, variant: str) -> Any:
     if variant == "first":
         if kind == "header":
@@ -145,15 +156,31 @@ def _resolve_part(section: Any, document: Any, kind: str, variant: str) -> Any:
         settings = document.settings.element
         if settings.find(qn("w:evenAndOddHeaders")) is None:
             settings.append(OxmlElement("w:evenAndOddHeaders"))
-    attr_map = {
-        ("header", "default"): "header",
-        ("header", "first"): "first_page_header",
-        ("header", "even"): "even_page_header",
-        ("footer", "default"): "footer",
-        ("footer", "first"): "first_page_footer",
-        ("footer", "even"): "even_page_footer",
-    }
-    return getattr(section, attr_map[(kind, variant)])
+    return getattr(section, _PART_ATTRIBUTES[(kind, variant)])
+
+
+def _preserve_linked_next_section_part(
+    document: Any,
+    section_index: int,
+    kind: str,
+    variant: str,
+    source_part: Any,
+) -> None:
+    """修改第 i 节页眉/页脚前，先把原内容拷贝给链接的下一节，避免共享 part 被清空。"""
+    next_index = section_index + 1
+    if next_index >= len(document.sections):
+        return
+    next_part = getattr(document.sections[next_index], _PART_ATTRIBUTES[(kind, variant)])
+    if not next_part.is_linked_to_previous:
+        return
+    # 必须在断链之前深拷贝原内容：断链会让 python-docx 新建一个空白 part。
+    source_children = [copy.deepcopy(child) for child in source_part._element]
+    next_part.is_linked_to_previous = False
+    target_element = next_part._element
+    for child in list(target_element):
+        target_element.remove(child)
+    for child in source_children:
+        target_element.append(child)
 
 
 def _apply_section_op(document: Any, operation: Any, parsed: Any) -> dict[str, Any]:
@@ -197,6 +224,7 @@ def _apply_section_op(document: Any, operation: Any, parsed: Any) -> dict[str, A
         if variant not in {"default", "first", "even"}:
             raise PatchError("invalid_value", f"不支持的页眉页脚变体 {variant!r}")
         part = _resolve_part(section, document, kind, variant)
+        _preserve_linked_next_section_part(document, parsed.index, kind, variant, part)
         if "text" in spec and spec.get("text") is not None:
             _set_part_text(part, str(spec["text"]))
         if "page_number" in spec and spec.get("page_number") is not None:

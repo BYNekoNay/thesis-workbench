@@ -305,7 +305,7 @@ def _paragraph_typography(paragraph: Paragraph) -> dict[str, Any]:
     fonts_cn: list[str] = []
     fonts_latin: list[str] = []
     sizes: list[float] = []
-    bold: list[bool] = []
+    bold_values: list[bool] = []
     for run in paragraph.runs:
         latin, east = _rfonts(run._element)
         if east:
@@ -317,8 +317,8 @@ def _paragraph_typography(paragraph: Paragraph) -> dict[str, Any]:
         size = _length_pt(run.font.size)
         if size is not None:
             sizes.append(size)
-        if run.font.bold:
-            bold.append(True)
+        if run.font.bold is not None:
+            bold_values.append(bool(run.font.bold))
 
     fmt = paragraph.paragraph_format
     line = fmt.line_spacing
@@ -331,7 +331,10 @@ def _paragraph_typography(paragraph: Paragraph) -> dict[str, Any]:
         "fonts_cn": sorted(set(fonts_cn)),
         "fonts_latin": sorted(set(fonts_latin)),
         "sizes_pt": sorted(set(sizes)),
-        "bold_any": bool(bold),
+        "bold_any": any(bold_values),
+        # 显式设置 w:b w:val="0" 时 bold_values 全为 False；必须记下“显式取消”，
+        # 否则审计会误回退到父样式 Heading 1 的 bold=True，反复报“不应加粗”。
+        "bold_all": all(bold_values) if bold_values else None,
         "line_spacing": line if isinstance(line, float) else None,
         "line_spacing_pt": _length_pt(line) if exact else None,
         "line_spacing_rule": _line_rule_name(fmt.line_spacing_rule),
@@ -1141,12 +1144,15 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
 
     paragraph_index = 0
     table_index = 0
+    section_index = 0
+    max_section_index = max(len(sections) - 1, 0)
     for child in document.element.body.iterchildren():
         tag = child.tag.rsplit("}", 1)[-1]
         if tag == "p":
             paragraph = Paragraph(child, document)
             text = (paragraph.text or "").strip()
             facts = _paragraph_facts(paragraph, document)
+            facts["section_index"] = section_index
             p_locator = SourceLocator("docx", f"body/p[{paragraph_index}]")
             add(
                 NodeKind.paragraph,
@@ -1192,6 +1198,8 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
                     meta={"omml": True, "paragraph": paragraph_index},
                 )
             paragraph_index += 1
+            if facts.get("has_section_break"):
+                section_index = min(section_index + 1, max_section_index)
         elif tag == "tbl":
             table = Table(child, document)
             rows = len(_table_row_elements(table))
@@ -1205,6 +1213,7 @@ def parse_docx(path: Path, *, filename: str, sha256: str, size_bytes: int) -> Do
                 SourceLocator("docx", f"body/tbl[{table_index}]"),
                 text=first_row[:MAX_TEXT] or None,
                 meta={
+                    "section_index": section_index,
                     "rows": rows,
                     "cols": columns,
                     "cells": max(0, rows * columns - merged_cells),
