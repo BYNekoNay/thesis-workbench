@@ -57,6 +57,8 @@ PATCHABLE_OPS = (
     "set_table_borders",
     "rewrite_paragraph",
     "rewrite_heading_text",
+    "rewrite_caption_text",
+    "rewrite_reference_text",
     "rewrite_textbox",
     "delete_paragraph",
 )
@@ -522,6 +524,53 @@ def _rewrite_heading_text_preserving_runs(
         )
 
 
+def _rewrite_text_preserving_runs(
+    target: Any,
+    old_text: str,
+    new_text: str,
+    *,
+    error_prefix: str,
+) -> None:
+    """整段替换普通文本，但只改直接 run 的 w:t 节点。
+
+    保留段落样式、run 元素、书签/域锚点/图片/OLE/公式对象；仅把新文本写入首个
+    w:t，其余直接 run 的 w:t 清空。用于题注编号与正文图表引用这类短文本修订。
+    """
+    old = (old_text or "").strip()
+    new = (new_text or "").strip()
+    if not old or not new:
+        raise PatchError(f"{error_prefix}_empty", "待替换文本不能为空")
+    current = target.text or ""
+    if current.strip() != old:
+        raise PatchError(
+            f"{error_prefix}_mismatch",
+            "段落当前文本与预期原文不一致",
+            details={"current": current, "expected": old},
+        )
+    if old == new:
+        return
+    text_nodes: list[Any] = []
+    for run in target.runs:
+        text_nodes.extend(run._r.iter(qn("w:t")))
+    if not text_nodes:
+        raise PatchError(
+            f"{error_prefix}_unsupported",
+            "段落没有可直接改写的 w:t 文本节点",
+            details={"current": current},
+        )
+    text_nodes[0].text = new
+    text_nodes[0].set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    for extra in text_nodes[1:]:
+        extra.text = ""
+        extra.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    if (target.text or "").strip() != new:
+        raise PatchError(
+            f"{error_prefix}_rewrite_failed",
+            "段落文本没有按预期写入",
+            details={"current": target.text or "", "expected": new},
+        )
+
+
 def _apply_heading_switch_runs(
     paragraph: Any,
     style_name: str,
@@ -813,6 +862,45 @@ def _apply_one(
             target,
             str(operation.old_value or ""),
             str(value),
+        )
+    elif operation.op == "rewrite_caption_text":
+        if kind != "paragraph":
+            raise PatchError("invalid_target", "rewrite_caption_text 只能作用于正文段落")
+        target = _target_paragraphs(parsed, document, paragraphs, tables)[0]
+        if not hasattr(target, "_p"):
+            raise PatchError("invalid_target", "rewrite_caption_text 只能作用于正文段落")
+        old_caption = str(operation.old_value or "").strip()
+        new_caption = str(value).strip()
+        caption_prefix_re = re.compile(r"^\s*(图|表)\s*[（(]?\d+(?:\s*[-–—.]\s*\d+)?[）)]?\s*")
+        old_prefix_match = caption_prefix_re.match(old_caption)
+        new_prefix_match = caption_prefix_re.match(new_caption)
+        if old_prefix_match is None or new_prefix_match is None:
+            raise PatchError("caption_prefix_missing", "题注必须以「图」或「表」编号开头")
+        old_core = old_caption[old_prefix_match.end() :].strip()
+        new_core = new_caption[new_prefix_match.end() :].strip()
+        if not old_core or old_core != new_core:
+            raise PatchError(
+                "caption_core_changed",
+                "题注只允许修改编号与编号空格，题名核心文字必须保持不变",
+                details={"old_core": old_core, "new_core": new_core},
+            )
+        _rewrite_text_preserving_runs(
+            target,
+            old_caption,
+            new_caption,
+            error_prefix="caption_text",
+        )
+    elif operation.op == "rewrite_reference_text":
+        if kind != "paragraph":
+            raise PatchError("invalid_target", "rewrite_reference_text 只能作用于正文段落")
+        target = _target_paragraphs(parsed, document, paragraphs, tables)[0]
+        if not hasattr(target, "_p"):
+            raise PatchError("invalid_target", "rewrite_reference_text 只能作用于正文段落")
+        _rewrite_text_preserving_runs(
+            target,
+            str(operation.old_value or ""),
+            str(value),
+            error_prefix="reference_text",
         )
     elif operation.op == "rewrite_textbox":
         if kind != "paragraph":

@@ -808,6 +808,264 @@
         "title": "Body_upload_artifact_api_v1_tasks__task_id__artifacts_post",
         "type": "object"
       },
+      "CaptionApplyItemIn": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "default": true,
+            "description": "是否勾选应用该条",
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "诊断 captions/caption_references 中的条目 id",
+            "title": "Id"
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "段落 locator（未传 id 时使用）",
+            "title": "Locator"
+          },
+          "occurrence_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "引用出现序号（可选过滤）",
+            "title": "Occurrence Index"
+          },
+          "textbox": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "是否图形文本框题注（可选过滤）",
+            "title": "Textbox"
+          },
+          "textbox_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "图形文本框序号（可选过滤）",
+            "title": "Textbox Index"
+          }
+        },
+        "title": "CaptionApplyItemIn",
+        "type": "object"
+      },
+      "CaptionDiagnosisOut": {
+        "properties": {
+          "action": {
+            "enum": [
+              "keep",
+              "renumber"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "chapter": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter"
+          },
+          "current_text": {
+            "title": "Current Text",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "figure",
+              "table"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "new_number": {
+            "title": "New Number",
+            "type": "string"
+          },
+          "old_number": {
+            "title": "Old Number",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "suggested_text": {
+            "title": "Suggested Text",
+            "type": "string"
+          },
+          "textbox": {
+            "default": false,
+            "title": "Textbox",
+            "type": "boolean"
+          },
+          "textbox_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Textbox Index"
+          }
+        },
+        "required": [
+          "id",
+          "locator",
+          "kind",
+          "old_number",
+          "new_number",
+          "seq",
+          "current_text",
+          "suggested_text",
+          "action",
+          "reason"
+        ],
+        "title": "CaptionDiagnosisOut",
+        "type": "object"
+      },
+      "CaptionReferenceOut": {
+        "properties": {
+          "caption_id": {
+            "title": "Caption Id",
+            "type": "string"
+          },
+          "caption_locator": {
+            "title": "Caption Locator",
+            "type": "string"
+          },
+          "current_text": {
+            "title": "Current Text",
+            "type": "string"
+          },
+          "current_token": {
+            "title": "Current Token",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "figure",
+              "table"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "new_number": {
+            "title": "New Number",
+            "type": "string"
+          },
+          "occurrence_index": {
+            "default": 0,
+            "title": "Occurrence Index",
+            "type": "integer"
+          },
+          "old_number": {
+            "title": "Old Number",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "replacement_text": {
+            "title": "Replacement Text",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "suggested_text": {
+            "title": "Suggested Text",
+            "type": "string"
+          },
+          "suggested_token": {
+            "title": "Suggested Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "locator",
+          "kind",
+          "old_number",
+          "new_number",
+          "caption_id",
+          "caption_locator",
+          "start",
+          "end",
+          "current_token",
+          "suggested_token",
+          "replacement_text",
+          "current_text",
+          "suggested_text",
+          "reason"
+        ],
+        "title": "CaptionReferenceOut",
+        "type": "object"
+      },
       "ChangeSetApplyOut": {
         "properties": {
           "applied_edit_ids": {
@@ -4344,6 +4602,82 @@
         "title": "RelationsOut",
         "type": "object"
       },
+      "RelationsSummaryOut": {
+        "properties": {
+          "caption_chapter_mismatch": {
+            "default": 0,
+            "title": "Caption Chapter Mismatch",
+            "type": "integer"
+          },
+          "caption_without_object": {
+            "default": 0,
+            "title": "Caption Without Object",
+            "type": "integer"
+          },
+          "captions": {
+            "default": 0,
+            "title": "Captions",
+            "type": "integer"
+          },
+          "citations": {
+            "default": 0,
+            "title": "Citations",
+            "type": "integer"
+          },
+          "dangling_citation": {
+            "default": 0,
+            "title": "Dangling Citation",
+            "type": "integer"
+          },
+          "duplicate_number": {
+            "default": 0,
+            "title": "Duplicate Number",
+            "type": "integer"
+          },
+          "figures": {
+            "default": 0,
+            "title": "Figures",
+            "type": "integer"
+          },
+          "issue_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Issue Counts",
+            "type": "object"
+          },
+          "issues": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "numbering_gap": {
+            "default": 0,
+            "title": "Numbering Gap",
+            "type": "integer"
+          },
+          "out_of_order": {
+            "default": 0,
+            "title": "Out Of Order",
+            "type": "integer"
+          },
+          "tables": {
+            "default": 0,
+            "title": "Tables",
+            "type": "integer"
+          },
+          "total_issues": {
+            "default": 0,
+            "title": "Total Issues",
+            "type": "integer"
+          }
+        },
+        "title": "RelationsSummaryOut",
+        "type": "object"
+      },
       "ResolveConfirmationIn": {
         "properties": {
           "decision": {
@@ -5362,6 +5696,36 @@
       "StructureApplyIn": {
         "additionalProperties": false,
         "properties": {
+          "caption_references": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CaptionApplyItemIn"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "用户确认后的正文图表引用联动条目；为空默认应用全部",
+            "title": "Caption References"
+          },
+          "captions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CaptionApplyItemIn"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "用户确认后的图表题注条目；为空默认应用全部题注重编号",
+            "title": "Captions"
+          },
           "diagnosis_id": {
             "anyOf": [
               {
@@ -5446,6 +5810,22 @@
       },
       "StructureApplyOut": {
         "properties": {
+          "applied_caption_references": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Applied Caption References",
+            "type": "array"
+          },
+          "applied_captions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Applied Captions",
+            "type": "array"
+          },
           "applied_headings": {
             "items": {
               "$ref": "#/components/schemas/AppliedHeadingOut"
@@ -5496,6 +5876,16 @@
           "redline": {
             "$ref": "#/components/schemas/RedlineBriefOut"
           },
+          "relations_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RelationsSummaryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "safety": {
             "$ref": "#/components/schemas/ApplySafetyOut"
           },
@@ -5505,6 +5895,22 @@
               "type": "object"
             },
             "title": "Skipped",
+            "type": "array"
+          },
+          "skipped_caption_references": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Skipped Caption References",
+            "type": "array"
+          },
+          "skipped_captions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Skipped Captions",
             "type": "array"
           },
           "skipped_headings": {
@@ -5555,6 +5961,20 @@
           "base_sha256": {
             "title": "Base Sha256",
             "type": "string"
+          },
+          "caption_references": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionReferenceOut"
+            },
+            "title": "Caption References",
+            "type": "array"
+          },
+          "captions": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionDiagnosisOut"
+            },
+            "title": "Captions",
+            "type": "array"
           },
           "degraded": {
             "default": false,

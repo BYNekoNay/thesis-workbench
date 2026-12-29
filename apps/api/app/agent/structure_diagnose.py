@@ -62,6 +62,49 @@ class StructureDiagnosis(BaseModel):
 STRUCTURE_DIAGNOSIS_SCHEMA: dict[str, Any] = StructureDiagnosis.model_json_schema()
 
 
+class CaptionDiagnosisItem(BaseModel):
+    """图表题注诊断：由 AI 判定的章节归属 + 确定性顺序重算生成。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    locator: str = Field(min_length=1)
+    kind: Literal["figure", "table"]
+    textbox: bool = False
+    textbox_index: int | None = None
+    old_number: str
+    new_number: str
+    chapter: int | None = None
+    seq: int
+    current_text: str
+    suggested_text: str
+    action: Literal["keep", "renumber"]
+    reason: str
+
+
+class CaptionReferenceItem(BaseModel):
+    """正文图表交叉引用联动项。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    locator: str = Field(min_length=1)
+    kind: Literal["figure", "table"]
+    old_number: str
+    new_number: str
+    caption_id: str
+    caption_locator: str
+    occurrence_index: int = 0
+    start: int
+    end: int
+    current_token: str
+    suggested_token: str
+    replacement_text: str
+    current_text: str
+    suggested_text: str
+    reason: str
+
+
 # --------------------------------------------------------------------------- 序列化
 
 
@@ -516,6 +559,260 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
     return warnings
 
 
+# --------------------------------------------------------------------------- 图表题注与正文引用联动
+
+
+_CAPTION_FULL_RE = re.compile(r"^\s*(图|表)\s*[（(]?(\d+)(?:\s*[-–—.]\s*(\d+))?[）)]?\s*(.*)$")
+_CHAPTER_TEXT_RE = re.compile(r"^\s*(?:第\s*)?(\d+)\s*(?:章)?(?![\d.．])")
+_CITE_RE_BY_KIND = {
+    "figure": re.compile(
+        r"图\s*(?:(\d+)\s*[-–—.]\s*(\d+)|(\d+)(?![\dA-Za-z%％])(?!\s*(?:年|月|日|个|次)))"
+    ),
+    "table": re.compile(
+        r"表\s*(?:(\d+)\s*[-–—.]\s*(\d+)|(\d+)(?![\dA-Za-z%％])(?!\s*(?:年|月|日|个|次)))"
+    ),
+}
+_PREFIX_BY_KIND = {"figure": "图", "table": "表"}
+_REF_TRAILING_PUNCT = set("。，,.;；、：:）)】]》〉!?！？")
+
+
+def _caption_parts(text: str) -> tuple[str, str, str, str] | None:
+    match = _CAPTION_FULL_RE.match(text or "")
+    if match is None:
+        return None
+    prefix = match.group(1)
+    first = match.group(2)
+    second = match.group(3)
+    title = (match.group(4) or "").strip()
+    number = f"{int(first)}.{int(second)}" if second is not None else str(int(first))
+    return prefix, number, title, match.group(0)
+
+
+def caption_core_title(text: str) -> str:
+    parts = _caption_parts(text)
+    if parts is None:
+        return _WHITESPACE_RE.sub("", text or "")
+    return _WHITESPACE_RE.sub("", parts[2])
+
+
+def _chapter_from_heading_text(text: str | None) -> int | None:
+    match = _CHAPTER_TEXT_RE.match(text or "")
+    return int(match.group(1)) if match is not None else None
+
+
+def _chapter_by_paragraph(
+    paragraphs: list[DocumentNode], diagnosis: StructureDiagnosis
+) -> list[int | None]:
+    heading_map = {item.locator: item for item in diagnosis.headings}
+    current: int | None = None
+    result: list[int | None] = []
+    for node in paragraphs:
+        locator = node.locator.uri
+        heading = heading_map.get(locator)
+        if heading is not None:
+            if heading.level == 1:
+                current = _chapter_from_heading_text(heading.suggested_text)
+                if current is None:
+                    current = _chapter_from_heading_text(heading.current_text)
+        elif node.level == 1:
+            current = _chapter_from_heading_text(node.text)
+        result.append(current)
+    return result
+
+
+def build_caption_diagnosis(
+    ir: DocumentIR, diagnosis: StructureDiagnosis
+) -> tuple[list[CaptionDiagnosisItem], list[CaptionReferenceItem]]:
+    """结合 AI 判定的章节归属，确定性重排图表题注并联动正文引用。
+
+    仅处理正文中的 ``图``/``表`` 题注（含 ``w:txbxContent`` 图形文本框题注）；
+    编号格式统一为 ``图 4.1 题名`` / ``表 4.1 题名``（前缀、编号、题名各一个空格）。
+    """
+    paragraphs = list(ir.of_kind(NodeKind.paragraph))
+    chapters = _chapter_by_paragraph(paragraphs, diagnosis)
+    counters: dict[tuple[str, int], int] = {}
+    items: list[CaptionDiagnosisItem] = []
+    caption_ordinals: dict[str, int] = {}
+    by_old: dict[tuple[str, str], list[CaptionDiagnosisItem]] = {}
+
+    def _add_caption(
+        ordinal: int,
+        node: DocumentNode,
+        kind: str,
+        current_text: str,
+        *,
+        textbox: bool,
+        textbox_index: int | None,
+    ) -> None:
+        parts = _caption_parts(current_text)
+        if parts is None:
+            return
+        prefix, old_number, title, _raw = parts
+        chapter = chapters[ordinal]
+        if chapter is None:
+            seq = counters.get((kind, 0), 0) + 1
+            counters[(kind, 0)] = seq
+            new_number = old_number
+            suggested = current_text.strip()
+            action = "keep"
+            reason = "未能归属到一级章号，保持原题注"
+        else:
+            seq = counters.get((kind, chapter), 0) + 1
+            counters[(kind, chapter)] = seq
+            new_number = f"{chapter}.{seq}"
+            suggested = f"{prefix} {new_number} {title}" if title else f"{prefix} {new_number}"
+            action = "keep" if current_text.strip() == suggested else "renumber"
+            reason = (
+                f"按第 {chapter} 章顺序重编号（原 {old_number} → {new_number}）"
+                if action == "renumber"
+                else "编号与所在章一致，保持"
+            )
+        locator = node.locator.uri
+        item_id = f"cap:{locator}:txbx{textbox_index}" if textbox else f"cap:{locator}"
+        item = CaptionDiagnosisItem(
+            id=item_id,
+            locator=locator,
+            kind=kind,  # type: ignore[arg-type]
+            textbox=textbox,
+            textbox_index=textbox_index,
+            old_number=old_number,
+            new_number=new_number,
+            chapter=chapter,
+            seq=seq,
+            current_text=current_text.strip(),
+            suggested_text=suggested,
+            action=action,  # type: ignore[arg-type]
+            reason=reason,
+        )
+        items.append(item)
+        caption_ordinals[item.id] = ordinal
+        if chapter is not None:
+            by_old.setdefault((kind, old_number), []).append(item)
+
+    for ordinal, node in enumerate(paragraphs):
+        meta = node.meta or {}
+        text = node.text or ""
+        if meta.get("caption_candidate"):
+            parsed = _caption_parts(text)
+            if parsed is not None and parsed[0] in _PREFIX_BY_KIND.values():
+                prefix = parsed[0]
+                kind = "figure" if prefix == "图" else "table"
+                _add_caption(
+                    ordinal,
+                    node,
+                    kind,
+                    text,
+                    textbox=False,
+                    textbox_index=None,
+                )
+        box_captions = meta.get("textbox_captions") or []
+        if isinstance(box_captions, list):
+            for box_index, box_text in enumerate(box_captions):
+                if not isinstance(box_text, str):
+                    continue
+                parsed = _caption_parts(box_text)
+                if parsed is None or parsed[0] not in _PREFIX_BY_KIND.values():
+                    continue
+                kind = "figure" if parsed[0] == "图" else "table"
+                _add_caption(
+                    ordinal,
+                    node,
+                    kind,
+                    box_text,
+                    textbox=True,
+                    textbox_index=box_index,
+                )
+
+    references: list[CaptionReferenceItem] = []
+    in_refs = False
+    for ordinal, node in enumerate(paragraphs):
+        text = node.text or ""
+        normalized = _WHITESPACE_RE.sub("", text)
+        if normalized in {"参考文献", "References", "REFERENCES"}:
+            in_refs = True
+            continue
+        if in_refs:
+            if node.level == 1:
+                in_refs = False
+            else:
+                continue
+        if node.level is not None or (node.meta or {}).get("caption_candidate"):
+            continue
+        if not text.strip() or re.match(r"^\s*\[\d+\]", text):
+            continue
+        ref_chapter = chapters[ordinal]
+        matches: list[tuple[int, re.Match[str], str]] = []
+        for kind, pattern in _CITE_RE_BY_KIND.items():
+            for match in pattern.finditer(text):
+                matches.append((match.start(), match, kind))
+        matches.sort(key=lambda item: item[0])
+        occurrence_counter = 0
+        for _start, match, kind in matches:
+            if match.group(2) is not None:
+                old_number = f"{int(match.group(1))}.{int(match.group(2))}"
+            else:
+                old_number = str(int(match.group(3)))
+            candidates = [
+                item
+                for item in by_old.get((kind, old_number), [])
+                if item.chapter is not None and item.new_number != item.old_number
+            ]
+            if not candidates:
+                continue
+            same_chapter = [
+                item for item in candidates if ref_chapter is None or item.chapter == ref_chapter
+            ]
+            if not same_chapter:
+                continue
+            chosen: CaptionDiagnosisItem | None = None
+            if len(same_chapter) == 1:
+                chosen = same_chapter[0]
+            else:
+                ranked = sorted(
+                    same_chapter,
+                    key=lambda item: abs(caption_ordinals[item.id] - ordinal),
+                )
+                first_distance = abs(caption_ordinals[ranked[0].id] - ordinal)
+                second_distance = abs(caption_ordinals[ranked[1].id] - ordinal)
+                if first_distance < second_distance:
+                    chosen = ranked[0]
+            if chosen is None:
+                continue
+            prefix = _PREFIX_BY_KIND[kind]
+            suggested_token = f"{prefix} {chosen.new_number}"
+            next_char = text[match.end() : match.end() + 1]
+            add_space = bool(
+                next_char and not next_char.isspace() and next_char not in _REF_TRAILING_PUNCT
+            )
+            replacement = suggested_token + (" " if add_space else "")
+            suggested_text = text[: match.start()] + replacement + text[match.end() :]
+            ref_id = f"ref:{node.locator.uri}:{occurrence_counter}:{match.start()}"
+            references.append(
+                CaptionReferenceItem(
+                    id=ref_id,
+                    locator=node.locator.uri,
+                    kind=kind,  # type: ignore[arg-type]
+                    old_number=old_number,
+                    new_number=chosen.new_number,
+                    caption_id=chosen.id,
+                    caption_locator=chosen.locator,
+                    occurrence_index=occurrence_counter,
+                    start=match.start(),
+                    end=match.end(),
+                    current_token=match.group(0),
+                    suggested_token=suggested_token,
+                    replacement_text=replacement,
+                    current_text=text,
+                    suggested_text=suggested_text,
+                    reason=(
+                        f"联动题注 {prefix} {chosen.new_number}（原 {prefix}{chosen.old_number}）"
+                    ),
+                )
+            )
+            occurrence_counter += 1
+    return items, references
+
+
 # --------------------------------------------------------------------------- LLM 调用与自纠
 
 
@@ -696,13 +993,17 @@ __all__ = [
     "PROMPT_TEMPLATE",
     "PURPOSE",
     "STRUCTURE_DIAGNOSIS_SCHEMA",
+    "CaptionDiagnosisItem",
+    "CaptionReferenceItem",
     "HeadingDiagnosis",
     "SectionRoleItem",
     "StructureDiagnosis",
     "StructureDiagnosisOutcome",
     "StructureDiagnosisParseError",
+    "build_caption_diagnosis",
     "build_section_overview",
     "build_structure_messages",
+    "caption_core_title",
     "core_title_text",
     "diagnose_structure",
     "is_heading_candidate",

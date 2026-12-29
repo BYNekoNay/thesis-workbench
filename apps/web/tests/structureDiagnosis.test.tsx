@@ -6,7 +6,14 @@ import {
   type StructureDiagnosisController,
 } from "../hooks/useStructureDiagnosis";
 import { structureApi } from "../lib/api/structure";
-import type { OutlineNodeOut, StructureApplyOut, StructureDiagnoseOut } from "../lib/types";
+import { buildCaptionRows, buildReferenceRows } from "../lib/structureOutline";
+import type {
+  CaptionDiagnosisOut,
+  CaptionReferenceOut,
+  OutlineNodeOut,
+  StructureApplyOut,
+  StructureDiagnoseOut,
+} from "../lib/types";
 import { workbench } from "../lib/workbench";
 
 const outline: OutlineNodeOut[] = [
@@ -146,6 +153,8 @@ function fakeController(overrides: Partial<StructureDiagnosisController> = {}) {
     taskId: "task-1",
     diagnosis,
     rows,
+    captions: [],
+    captionReferences: [],
     result: applyResult,
     busy: false,
     error: null,
@@ -153,6 +162,8 @@ function fakeController(overrides: Partial<StructureDiagnosisController> = {}) {
     runDiagnose: vi.fn(async () => undefined),
     toggleRow: vi.fn(),
     updateRow: vi.fn(),
+    toggleCaption: vi.fn(),
+    toggleReference: vi.fn(),
     applySelected: vi.fn(async () => undefined),
     ...overrides,
   } satisfies StructureDiagnosisController;
@@ -265,5 +276,105 @@ describe("v1.4.0-alpha 结构诊断大纲树与批量应用", () => {
       fetchSpy.mockRestore();
     }
     expect(typeof structureApi.applyStructure).toBe("function");
+  });
+
+  it("renders caption renumber and reference linkage preview with red/green highlights and checkboxes", () => {
+    const captions: CaptionDiagnosisOut[] = [
+      {
+        id: "cap:docx:body/p[301]:txbx0",
+        locator: "docx:body/p[301]",
+        kind: "figure",
+        textbox: true,
+        textbox_index: 0,
+        old_number: "3.5",
+        new_number: "4.1",
+        chapter: 4,
+        seq: 1,
+        current_text: "图3.5实体联系图",
+        suggested_text: "图 4.1 实体联系图",
+        action: "renumber",
+        reason: "按第 4 章顺序重编号",
+      },
+      {
+        id: "cap:docx:body/p[314]",
+        locator: "docx:body/p[314]",
+        kind: "table",
+        textbox: false,
+        textbox_index: null,
+        old_number: "3.1",
+        new_number: "4.1",
+        chapter: 4,
+        seq: 1,
+        current_text: "表3.1菜单表",
+        suggested_text: "表 4.1 菜单表",
+        action: "renumber",
+        reason: "按第 4 章顺序重编号",
+      },
+    ];
+    const references: CaptionReferenceOut[] = [
+      {
+        id: "ref:docx:body/p[313]:0:9",
+        locator: "docx:body/p[313]",
+        kind: "table",
+        old_number: "3.1",
+        new_number: "4.1",
+        caption_id: "cap:docx:body/p[314]",
+        caption_locator: "docx:body/p[314]",
+        occurrence_index: 0,
+        start: 9,
+        end: 13,
+        current_token: "表3.1",
+        suggested_token: "表 4.1",
+        replacement_text: "表 4.1 ",
+        current_text: "菜单表的结构及相关说明如表3.1所示。",
+        suggested_text: "菜单表的结构及相关说明如表 4.1 所示。",
+        reason: "联动题注 表 4.1（原 表3.1）",
+      },
+    ];
+    const captionRows = buildCaptionRows(captions);
+    const referenceRows = buildReferenceRows(references);
+    expect(captionRows.every((row) => row.checked)).toBe(true);
+    expect(referenceRows.every((row) => row.checked)).toBe(true);
+    const html = renderToStaticMarkup(
+      <StructureOutlineCard
+        controller={fakeController({
+          captions: captionRows,
+          captionReferences: referenceRows,
+          checkedCount: 3,
+          result: {
+            ...applyResult,
+            relations_summary: {
+              duplicate_number: 0,
+              caption_chapter_mismatch: 0,
+              numbering_gap: 0,
+              out_of_order: 0,
+              dangling_citation: 0,
+              caption_without_object: 0,
+              total_issues: 0,
+              issue_counts: {},
+              figures: 8,
+              tables: 11,
+              captions: 20,
+              citations: 5,
+              issues: [],
+            },
+          },
+        })}
+      />,
+    );
+    expect(html).toContain("图表编号与引用联动");
+    expect(html).toContain('data-testid="structure-caption-section"');
+    expect(html).toContain('data-testid="structure-reference-section"');
+    expect(html).toContain("图3.5实体联系图");
+    expect(html).toContain("图 4.1 实体联系图");
+    expect(html).toContain("表3.1菜单表");
+    expect(html).toContain("表 4.1 菜单表");
+    expect(html).toContain("菜单表的结构及相关说明如表3.1所示。");
+    expect(html).toContain("菜单表的结构及相关说明如表 4.1 所示。");
+    expect(html).toContain("图形文本框");
+    expect(html).toContain('data-testid="structure-caption-checkbox"');
+    expect(html).toContain('data-testid="structure-reference-checkbox"');
+    expect(html).toContain("图表关系复检：重号 0");
+    expect(html).toContain("确认批量应用（已勾选 3 项）");
   });
 });

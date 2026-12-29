@@ -23,9 +23,13 @@ from sqlalchemy.orm import Session
 from app.agent.layout_fix import latest_base_artifact
 from app.agent.layout_plan import build_layout_operations
 from app.agent.structure_diagnose import (
+    CaptionDiagnosisItem,
+    CaptionReferenceItem,
     StructureDiagnosis,
     StructureDiagnosisParseError,
+    build_caption_diagnosis,
     build_structure_messages,  # noqa: F401 - 对外可观测/测试复用
+    caption_core_title,
     core_title_text,
     diagnose_structure,
     is_heading_candidate,
@@ -37,6 +41,7 @@ from app.models.agent import ArtifactRow
 from app.persistence.store import TaskStore, canonical_json, new_id, sha256_text, utcnow
 from document_ir import DocumentIR
 from document_ir.models import NodeKind
+from document_ir.relations import build_relations
 from docx_engine import parse_docx
 from docx_engine.patches import PatchError, PatchOperation, apply_patch
 from docx_engine.redline import build_redline_docx
@@ -199,6 +204,9 @@ def diagnose_task_structure(
         ) from exc
 
     diagnosis_dict = outcome.diagnosis.model_dump(mode="json")
+    caption_items, caption_reference_items = build_caption_diagnosis(ir, outcome.diagnosis)
+    captions_dict = [item.model_dump(mode="json") for item in caption_items]
+    caption_references_dict = [item.model_dump(mode="json") for item in caption_reference_items]
     diagnosis_id = new_id("diag")
     created_at = utcnow()
     snapshot_content: dict[str, Any] = {
@@ -218,6 +226,8 @@ def diagnose_task_structure(
         "token_usage": outcome.usage_dict(),
         "latency_ms": round(float(outcome.latency_ms), 2),
         "diagnosis": diagnosis_dict,
+        "captions": captions_dict,
+        "caption_references": caption_references_dict,
         "validation_warnings": list(outcome.validation_warnings),
         "created_at": created_at.isoformat(),
     }
@@ -250,6 +260,8 @@ def diagnose_task_structure(
         "sections": diagnosis_dict["sections"],
         "headings": diagnosis_dict["headings"],
         "non_body_locators": diagnosis_dict["non_body_locators"],
+        "captions": captions_dict,
+        "caption_references": caption_references_dict,
         "outline": outline,
         "diagnosis": diagnosis_dict,
         "validation_warnings": list(outcome.validation_warnings),
@@ -354,6 +366,119 @@ def _validate_heading_change(
         )
 
 
+def _normalize_caption_selection(
+    items: list[CaptionDiagnosisItem] | list[CaptionReferenceItem],
+    raw_items: list[dict[str, Any]] | None,
+    *,
+    scope: str,
+) -> set[str]:
+    """按 id 或 locator 解析用户勾选；传 None 默认全选。"""
+    if raw_items is None:
+        return {item.id for item in items}
+    by_id = {item.id: item for item in items}
+    seen_raw: set[str] = set()
+    accepted: set[str] = set()
+    for raw in raw_items:
+        raw_id = raw.get("id")
+        target_ids: list[str] = []
+        if isinstance(raw_id, str) and raw_id.strip():
+            item = by_id.get(raw_id.strip())
+            if item is None:
+                raise DomainError(
+                    f"{scope} 中不存在条目 {raw_id!r}，拒绝越界修改",
+                    code="locator_not_in_diagnosis",
+                    status_code=422,
+                    details={"scope": scope, "id": raw_id},
+                )
+            target_ids = [item.id]
+        else:
+            locator = str(raw.get("locator") or "").strip()
+            if not locator:
+                raise DomainError(
+                    f"{scope} 中存在空的 locator",
+                    code="invalid_structure_apply",
+                    status_code=422,
+                )
+            matches = [item for item in items if item.locator == locator]
+            if isinstance(raw.get("textbox"), bool):
+                want_box = bool(raw["textbox"])
+                matches = [item for item in matches if getattr(item, "textbox", False) is want_box]
+            box_index = raw.get("textbox_index")
+            if isinstance(box_index, int) and not isinstance(box_index, bool):
+                matches = [
+                    item for item in matches if getattr(item, "textbox_index", None) == box_index
+                ]
+            if not matches:
+                raise DomainError(
+                    f"locator {locator} 不在本次结构诊断的 {scope} 中，拒绝越界修改",
+                    code="locator_not_in_diagnosis",
+                    status_code=422,
+                    details={"scope": scope, "locator": locator},
+                )
+            target_ids = [item.id for item in matches]
+        for target_id in target_ids:
+            if target_id in seen_raw:
+                raise DomainError(
+                    f"{scope} 中条目 {target_id} 重复出现",
+                    code="invalid_structure_apply",
+                    status_code=422,
+                )
+            seen_raw.add(target_id)
+            if raw.get("accepted", True):
+                accepted.add(target_id)
+    return accepted
+
+
+def _validate_caption_change(old_text: str, new_text: str, locator: str) -> None:
+    old = old_text.strip()
+    new = new_text.strip()
+    if old == new:
+        return
+    old_prefix = old[:1]
+    new_prefix = new[:1]
+    if old_prefix not in {"图", "表"} or old_prefix != new_prefix:
+        raise DomainError(
+            f"{locator} 题注只能修改编号与空格，不能改变图/表类型",
+            code="structure_text_tampering",
+            status_code=422,
+            details={"locator": locator, "original": old, "suggested": new},
+        )
+    if caption_core_title(old) != caption_core_title(new):
+        raise DomainError(
+            f"{locator} 题注拟改写题名核心文字，已拒绝（仅允许修改编号/点号/空格）",
+            code="structure_text_tampering",
+            status_code=422,
+            details={"locator": locator, "original": old, "suggested": new},
+        )
+
+
+def _relations_summary(report: Any) -> dict[str, Any]:
+    issue_counts: dict[str, int] = {}
+    for issue in report.issues:
+        issue_counts[issue.code] = issue_counts.get(issue.code, 0) + 1
+    key_codes = (
+        "duplicate_number",
+        "caption_chapter_mismatch",
+        "numbering_gap",
+        "out_of_order",
+        "dangling_citation",
+        "caption_without_object",
+    )
+    summary: dict[str, Any] = {code: issue_counts.get(code, 0) for code in key_codes}
+    summary.update(
+        {
+            "total_issues": len(report.issues),
+            "issue_counts": issue_counts,
+            "figures": int(report.counts.get("figures", 0)),
+            "tables": int(report.counts.get("tables", 0)),
+            "captions": int(report.counts.get("captions", 0)),
+            "citations": int(report.counts.get("citations", 0)),
+            "issues": [issue.to_dict() for issue in report.issues if issue.code in key_codes],
+        }
+    )
+    return summary
+
+
 def apply_task_structure(
     session: Session,
     task_id: str,
@@ -362,6 +487,8 @@ def apply_task_structure(
     *,
     diagnosis_id: str | None,
     items: list[dict[str, Any]] | None,
+    captions: list[dict[str, Any]] | None = None,
+    caption_references: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     store = TaskStore(session)
@@ -394,6 +521,28 @@ def apply_task_structure(
     source, base_ir = _load_source_ir(base, storage)
     paragraphs = list(base_ir.of_kind(NodeKind.paragraph))
     node_by_locator = {node.locator.uri: node for node in paragraphs}
+
+    if "captions" in diag_content and "caption_references" in diag_content:
+        try:
+            caption_items = [
+                CaptionDiagnosisItem.model_validate(raw)
+                for raw in (diag_content.get("captions") or [])
+            ]
+            caption_reference_items = [
+                CaptionReferenceItem.model_validate(raw)
+                for raw in (diag_content.get("caption_references") or [])
+            ]
+        except Exception as exc:
+            raise ConflictError(
+                f"结构诊断快照中的题注/引用数据损坏：{exc}",
+                code="diagnosis_snapshot_corrupt",
+            ) from exc
+    else:
+        caption_items, caption_reference_items = build_caption_diagnosis(base_ir, diagnosis)
+    accepted_caption_ids = _normalize_caption_selection(caption_items, captions, scope="captions")
+    accepted_reference_ids = _normalize_caption_selection(
+        caption_reference_items, caption_references, scope="caption_references"
+    )
 
     accepted_map, explicit_rejected = _normalize_items(diagnosis, items)
     struct_ops: list[dict[str, Any]] = []
@@ -464,6 +613,171 @@ def apply_task_structure(
                 "restyled": style_needed,
             }
         )
+
+    # ---------------- 图表题注重编号（含图形文本框）与正文引用联动
+    caption_rewrite_expected: dict[str, str] = {}
+    reference_rewrite_expected: dict[str, str] = {}
+    textbox_expected: dict[str, dict[int, str]] = {}
+    applied_captions: list[dict[str, Any]] = []
+    skipped_captions: list[dict[str, Any]] = []
+    applied_caption_references: list[dict[str, Any]] = []
+    skipped_caption_references: list[dict[str, Any]] = []
+    caption_by_id = {item.id: item for item in caption_items}
+
+    for cap in caption_items:
+        if cap.id not in accepted_caption_ids:
+            if cap.action == "renumber":
+                skipped_captions.append(
+                    {"id": cap.id, "locator": cap.locator, "reason": "用户取消勾选"}
+                )
+            continue
+        if cap.action == "keep" or cap.current_text.strip() == cap.suggested_text.strip():
+            continue
+        node = node_by_locator.get(cap.locator)
+        if node is None:
+            raise DomainError(
+                f"题注 locator {cap.locator} 不存在于原稿段落",
+                code="invalid_structure_apply",
+                status_code=422,
+                details={"locator": cap.locator},
+            )
+        _validate_caption_change(cap.current_text, cap.suggested_text, cap.locator)
+        if cap.textbox:
+            box_index = cap.textbox_index if cap.textbox_index is not None else 0
+            box_captions = (node.meta or {}).get("textbox_captions") or []
+            if (
+                not isinstance(box_captions, list)
+                or box_index < 0
+                or box_index >= len(box_captions)
+                or str(box_captions[box_index]).strip() != cap.current_text.strip()
+            ):
+                raise ConflictError(
+                    "诊断快照中的图形文本框题注与原稿不一致，请重新诊断",
+                    code="diagnosis_stale_caption",
+                    details={"locator": cap.locator, "textbox_index": box_index},
+                )
+            struct_ops.append(
+                {
+                    "op": "rewrite_textbox",
+                    "target_locator": cap.locator,
+                    "old_value": cap.current_text.strip(),
+                    "new_value": cap.suggested_text.strip(),
+                    "rule_id": "structure.caption_textbox_renumber",
+                    "confidence": 1.0,
+                }
+            )
+            textbox_expected.setdefault(cap.locator, {})[box_index] = cap.suggested_text.strip()
+        else:
+            if (node.text or "").strip() != cap.current_text.strip():
+                raise ConflictError(
+                    "诊断快照中的题注文本与原稿不一致，请重新诊断",
+                    code="diagnosis_stale_caption",
+                    details={"locator": cap.locator},
+                )
+            struct_ops.append(
+                {
+                    "op": "rewrite_caption_text",
+                    "target_locator": cap.locator,
+                    "old_value": cap.current_text.strip(),
+                    "new_value": cap.suggested_text.strip(),
+                    "rule_id": "structure.caption_renumber",
+                    "confidence": 1.0,
+                }
+            )
+            caption_rewrite_expected[cap.locator] = cap.suggested_text.strip()
+        applied_captions.append(
+            {
+                "id": cap.id,
+                "locator": cap.locator,
+                "kind": cap.kind,
+                "textbox": cap.textbox,
+                "textbox_index": cap.textbox_index,
+                "old_number": cap.old_number,
+                "new_number": cap.new_number,
+                "old_text": cap.current_text,
+                "new_text": cap.suggested_text,
+            }
+        )
+
+    references_by_locator: dict[str, list[CaptionReferenceItem]] = {}
+    for ref in caption_reference_items:
+        if ref.id not in accepted_reference_ids:
+            skipped_caption_references.append(
+                {"id": ref.id, "locator": ref.locator, "reason": "用户取消勾选"}
+            )
+            continue
+        linked_caption = caption_by_id.get(ref.caption_id)
+        if (
+            linked_caption is not None
+            and linked_caption.action == "renumber"
+            and linked_caption.id not in accepted_caption_ids
+        ):
+            skipped_caption_references.append(
+                {
+                    "id": ref.id,
+                    "locator": ref.locator,
+                    "reason": "对应题注未勾选，联动引用同步跳过",
+                }
+            )
+            continue
+        references_by_locator.setdefault(ref.locator, []).append(ref)
+
+    for locator, ref_items in references_by_locator.items():
+        node = node_by_locator.get(locator)
+        if node is None:
+            raise DomainError(
+                f"引用 locator {locator} 不存在于原稿段落",
+                code="invalid_structure_apply",
+                status_code=422,
+                details={"locator": locator},
+            )
+        original_text = node.text or ""
+        expected_text = original_text
+        for ref in sorted(ref_items, key=lambda item: item.start, reverse=True):
+            if (
+                ref.start < 0
+                or ref.end > len(expected_text)
+                or ref.start >= ref.end
+                or expected_text[ref.start : ref.end] != ref.current_token
+            ):
+                raise ConflictError(
+                    "诊断快照中的正文引用位置与原稿不一致，请重新诊断",
+                    code="diagnosis_stale_reference",
+                    details={"locator": locator, "reference_id": ref.id},
+                )
+            expected_text = (
+                expected_text[: ref.start] + ref.replacement_text + expected_text[ref.end :]
+            )
+        if expected_text == original_text:
+            skipped_caption_references.append({"locator": locator, "reason": "引用文本无需变更"})
+            continue
+        struct_ops.append(
+            {
+                "op": "rewrite_reference_text",
+                "target_locator": locator,
+                "old_value": original_text,
+                "new_value": expected_text,
+                "rule_id": "structure.caption_reference_link",
+                "confidence": 1.0,
+            }
+        )
+        reference_rewrite_expected[locator] = expected_text
+        for ref in sorted(ref_items, key=lambda item: item.start):
+            applied_caption_references.append(
+                {
+                    "id": ref.id,
+                    "locator": ref.locator,
+                    "kind": ref.kind,
+                    "old_number": ref.old_number,
+                    "new_number": ref.new_number,
+                    "current_token": ref.current_token,
+                    "suggested_token": ref.suggested_token,
+                    "current_text": ref.current_text,
+                    "suggested_text": ref.suggested_text,
+                    "paragraph_new_text": expected_text,
+                    "caption_locator": ref.caption_locator,
+                }
+            )
 
     # 用户未勾选/取消勾选的诊断标题：禁止后续自动排版再偷偷切标题样式。
     unaccepted_heading_locators = {
@@ -543,12 +857,16 @@ def apply_task_structure(
         )
 
         merged_ops: list[dict[str, Any]] = []
-        seen_ops: set[tuple[str, str]] = set()
-        for op in [*struct_ops, *layout_ops]:
+        seen_struct_ops: set[tuple[str, str]] = set()
+        seen_layout_ops: set[tuple[str, str]] = set()
+        for op in struct_ops:
+            merged_ops.append(op)
+            seen_struct_ops.add((str(op.get("op")), str(op.get("target_locator"))))
+        for op in layout_ops:
             key = (str(op.get("op")), str(op.get("target_locator")))
-            if key in seen_ops:
+            if key in seen_struct_ops or key in seen_layout_ops:
                 continue
-            seen_ops.add(key)
+            seen_layout_ops.add(key)
             merged_ops.append(op)
 
         final_target = tmp_dir / "patched.docx"
@@ -602,9 +920,14 @@ def apply_task_structure(
                 details={"media_integrity": media_integrity.model_dump(mode="json")},
             )
 
-        allowed_rewrite = {
+        allowed_heading_rewrite = {
             op["target_locator"] for op in struct_ops if op.get("op") == "rewrite_heading_text"
         }
+        allowed_rewrite = (
+            set(allowed_heading_rewrite)
+            | set(caption_rewrite_expected)
+            | set(reference_rewrite_expected)
+        )
         final_paragraphs = list(final_ir.of_kind(NodeKind.paragraph))
         if len(final_paragraphs) != len(paragraphs):
             raise ConflictError(
@@ -615,28 +938,96 @@ def apply_task_structure(
                     "after": len(final_paragraphs),
                 },
             )
+        final_node_by_locator = {node.locator.uri: node for node in final_paragraphs}
         for before_node, after_node in zip(paragraphs, final_paragraphs, strict=True):
             before_text = before_node.text or ""
             after_text = after_node.text or ""
             if before_text == after_text:
                 continue
             locator = before_node.locator.uri
-            if locator not in allowed_rewrite:
+            if locator in allowed_heading_rewrite:
+                if core_title_text(before_text) != core_title_text(after_text):
+                    raise ConflictError(
+                        "落盘后标题核心文字发生变化，已中止保存",
+                        code="body_text_mutated",
+                        details={"locator": locator},
+                    )
+                continue
+            if locator in caption_rewrite_expected:
+                if after_text.strip() != caption_rewrite_expected[locator]:
+                    raise ConflictError(
+                        "落盘后题注文本与确认的修订不一致，已中止保存",
+                        code="body_text_mutated",
+                        details={"locator": locator, "after": after_text[:120]},
+                    )
+                if caption_core_title(before_text) != caption_core_title(after_text):
+                    raise ConflictError(
+                        "落盘后题注题名核心文字发生变化，已中止保存",
+                        code="body_text_mutated",
+                        details={"locator": locator},
+                    )
+                continue
+            if locator in reference_rewrite_expected:
+                if after_text.strip() != reference_rewrite_expected[locator].strip():
+                    raise ConflictError(
+                        "落盘后正文图表引用文本与确认的联动修订不一致，已中止保存",
+                        code="body_text_mutated",
+                        details={"locator": locator, "after": after_text[:160]},
+                    )
+                continue
+            raise ConflictError(
+                "落盘后非目标段落出现文本变化，已中止保存",
+                code="body_text_mutated",
+                details={
+                    "locator": locator,
+                    "before": before_text[:120],
+                    "after": after_text[:120],
+                },
+            )
+
+        # 所有已确认的题注/引用修订必须在最终稿中逐一落地，否则拒绝保存。
+        for locator, expected_caption in caption_rewrite_expected.items():
+            final_node = final_node_by_locator.get(locator)
+            if final_node is None or (final_node.text or "").strip() != expected_caption:
                 raise ConflictError(
-                    "落盘后非标题段落出现文本变化，已中止保存",
-                    code="body_text_mutated",
-                    details={
-                        "locator": locator,
-                        "before": before_text[:120],
-                        "after": after_text[:120],
-                    },
+                    "落盘后题注重编号未按预期生效，已中止保存",
+                    code="caption_rewrite_missing",
+                    details={"locator": locator, "expected": expected_caption},
                 )
-            if core_title_text(before_text) != core_title_text(after_text):
+        for locator, expected_reference in reference_rewrite_expected.items():
+            final_node = final_node_by_locator.get(locator)
+            if final_node is None or (final_node.text or "").strip() != expected_reference.strip():
                 raise ConflictError(
-                    "落盘后标题核心文字发生变化，已中止保存",
-                    code="body_text_mutated",
+                    "落盘后正文引用联动未按预期生效，已中止保存",
+                    code="reference_rewrite_missing",
                     details={"locator": locator},
                 )
+        for locator, expected_by_index in textbox_expected.items():
+            final_node = final_node_by_locator.get(locator)
+            final_boxes = (
+                (final_node.meta or {}).get("textbox_captions") if final_node is not None else None
+            )
+            if not isinstance(final_boxes, list):
+                raise ConflictError(
+                    "落盘后图形文本框题注丢失，已中止保存",
+                    code="textbox_caption_missing",
+                    details={"locator": locator},
+                )
+            for box_index, expected_text in expected_by_index.items():
+                if (
+                    box_index < 0
+                    or box_index >= len(final_boxes)
+                    or str(final_boxes[box_index]).strip() != expected_text
+                ):
+                    raise ConflictError(
+                        "落盘后图形文本框题注未按预期生效，已中止保存",
+                        code="textbox_caption_missing",
+                        details={
+                            "locator": locator,
+                            "textbox_index": box_index,
+                            "expected": expected_text,
+                        },
+                    )
 
         body_deleted_chars = 0
         for before_node, after_node in zip(paragraphs, final_paragraphs, strict=True):
@@ -652,10 +1043,13 @@ def apply_task_structure(
                     body_deleted_chars += i2 - i1
         if body_deleted_chars:
             raise ConflictError(
-                "落盘后非标题段落出现删字，已中止保存",
+                "落盘后正文段落出现删字，已中止保存",
                 code="body_text_mutated",
                 details={"body_deleted_chars": body_deleted_chars},
             )
+
+        relations_report = build_relations(final_ir)
+        relations_summary = _relations_summary(relations_report)
 
         # 一次对象完整性校验已通过，保存最终稿与红绿修订对比稿。
         key = hashlib.sha256(
@@ -856,7 +1250,14 @@ def apply_task_structure(
         },
         "applied_headings": applied_headings,
         "skipped_headings": skipped_headings,
-        "skipped": (list(layout_skipped) + skipped_headings)[:200],
+        "applied_captions": applied_captions,
+        "skipped_captions": skipped_captions,
+        "applied_caption_references": applied_caption_references,
+        "skipped_caption_references": skipped_caption_references,
+        "relations_summary": relations_summary,
+        "skipped": (
+            list(layout_skipped) + skipped_headings + skipped_captions + skipped_caption_references
+        )[:200],
         "changes": final_changes[:250],
         "structure_changes": struct_outcome_changes[:100],
         "op_counts": op_counts_final,

@@ -145,6 +145,50 @@ export type Body_upload_artifact_api_v1_tasks__task_id__artifacts_post = {
   role?: string;
 };
 
+export type CaptionApplyItemIn = {
+  accepted?: boolean;
+  id?: string | null;
+  locator?: string | null;
+  occurrence_index?: number | null;
+  textbox?: boolean | null;
+  textbox_index?: number | null;
+};
+
+export type CaptionDiagnosisOut = {
+  action: "keep" | "renumber";
+  chapter?: number | null;
+  current_text: string;
+  id: string;
+  kind: "figure" | "table";
+  locator: string;
+  new_number: string;
+  old_number: string;
+  reason: string;
+  seq: number;
+  suggested_text: string;
+  textbox?: boolean;
+  textbox_index?: number | null;
+};
+
+export type CaptionReferenceOut = {
+  caption_id: string;
+  caption_locator: string;
+  current_text: string;
+  current_token: string;
+  end: number;
+  id: string;
+  kind: "figure" | "table";
+  locator: string;
+  new_number: string;
+  occurrence_index?: number;
+  old_number: string;
+  reason: string;
+  replacement_text: string;
+  start: number;
+  suggested_text: string;
+  suggested_token: string;
+};
+
 export type ChangeSetApplyOut = {
   applied_edit_ids: Array<string>;
   applied_item_ids: Array<string>;
@@ -764,6 +808,22 @@ export type RelationsOut = {
   task_id: string;
 };
 
+export type RelationsSummaryOut = {
+  caption_chapter_mismatch?: number;
+  caption_without_object?: number;
+  captions?: number;
+  citations?: number;
+  dangling_citation?: number;
+  duplicate_number?: number;
+  figures?: number;
+  issue_counts?: Record<string, number>;
+  issues?: Array<Record<string, unknown>>;
+  numbering_gap?: number;
+  out_of_order?: number;
+  tables?: number;
+  total_issues?: number;
+};
+
 export type ResolveConfirmationIn = {
   decision: Decision;
   items?: Array<Record<string, unknown>> | null;
@@ -958,6 +1018,8 @@ export type StepOut = {
 };
 
 export type StructureApplyIn = {
+  caption_references?: Array<CaptionApplyItemIn> | null;
+  captions?: Array<CaptionApplyItemIn> | null;
   diagnosis_id?: string | null;
   items?: Array<StructureApplyItemIn> | null;
 };
@@ -970,6 +1032,8 @@ export type StructureApplyItemIn = {
 };
 
 export type StructureApplyOut = {
+  applied_caption_references?: Array<Record<string, unknown>>;
+  applied_captions?: Array<Record<string, unknown>>;
   applied_headings?: Array<AppliedHeadingOut>;
   artifact: ApplyArtifactOut;
   audit: ApplyAuditOut;
@@ -981,8 +1045,11 @@ export type StructureApplyOut = {
   elapsed_ms?: number;
   op_counts?: Record<string, number>;
   redline: RedlineBriefOut;
+  relations_summary?: RelationsSummaryOut | null;
   safety: ApplySafetyOut;
   skipped?: Array<Record<string, unknown>>;
+  skipped_caption_references?: Array<Record<string, unknown>>;
+  skipped_captions?: Array<Record<string, unknown>>;
   skipped_headings?: Array<SkippedHeadingOut>;
   structure_changes?: Array<Record<string, unknown>>;
   task_id: string;
@@ -992,6 +1059,8 @@ export type StructureDiagnoseOut = {
   attempts?: number;
   base_artifact_id: string;
   base_sha256: string;
+  caption_references?: Array<CaptionReferenceOut>;
+  captions?: Array<CaptionDiagnosisOut>;
   degraded?: boolean;
   diagnosis: StructureDiagnosisOut;
   diagnosis_artifact: ArtifactBriefOut;

@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { Pill } from "@/components/common/Pill";
 import type { StructureDiagnosisController } from "@/hooks/useStructureDiagnosis";
 import { openArtifactDownload } from "@/lib/access";
+import { StructureCaptionGroup } from "./StructureCaptionGroup";
 
 const ROLE_LABEL: Record<string, string> = {
   cover: "封面",
@@ -196,6 +197,8 @@ export function StructureOutlineCard({
             })}
           </ul>
 
+          <StructureCaptionGroup controller={controller} />
+
           <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
             <button
               type="button"
@@ -207,7 +210,8 @@ export function StructureOutlineCard({
               {busy ? "安全落盘中…" : `确认批量应用（已勾选 ${checkedCount} 项）`}
             </button>
             <span className="text-[11px] text-slate-500">
-              仅修改标题样式/编号文本，正文删字必须为 0、媒体完整性必须为 True。
+              仅修改标题样式/编号文本与已确认的图表题注/引用；正文删字必须为 0、媒体完整性必须为
+              True。
             </span>
           </div>
         </>
@@ -224,7 +228,9 @@ export function StructureOutlineCard({
           data-testid="structure-apply-result"
         >
           <p className="font-medium">
-            已安全落盘：应用 {result.applied_headings?.length ?? 0} 条标题修订；复审剩余{" "}
+            已安全落盘：应用 {result.applied_headings?.length ?? 0} 条标题修订、{" "}
+            {result.applied_captions?.length ?? 0} 条题注、{" "}
+            {result.applied_caption_references?.length ?? 0} 条正文引用；复审剩余{" "}
             {result.audit.total} 条（可自动修复 {result.audit.fixable_count} 条）。
           </p>
           <p className="mt-1 text-[11px]">
@@ -233,6 +239,13 @@ export function StructureOutlineCard({
             {result.safety.object_loss_detected ? "是" : "否"} · 修订对比稿改动{" "}
             {result.redline.text_changes} 处文本 / {result.redline.format_changes} 处格式
           </p>
+          {result.relations_summary ? (
+            <p className="mt-1 text-[11px]" data-testid="structure-relations-summary">
+              图表关系复检：重号 {result.relations_summary.duplicate_number} · 章号错位{" "}
+              {result.relations_summary.caption_chapter_mismatch} · 跳号{" "}
+              {result.relations_summary.numbering_gap}
+            </p>
+          ) : null}
           <div className="mt-1.5 flex flex-wrap gap-2">
             <button
               type="button"

@@ -79,6 +79,41 @@ class DiagnoseArtifactOut(ArtifactBriefOut):
     created_at: str | None = None
 
 
+class CaptionDiagnosisOut(BaseModel):
+    id: str
+    locator: str
+    kind: Literal["figure", "table"]
+    textbox: bool = False
+    textbox_index: int | None = None
+    old_number: str
+    new_number: str
+    chapter: int | None = None
+    seq: int
+    current_text: str
+    suggested_text: str
+    action: Literal["keep", "renumber"]
+    reason: str
+
+
+class CaptionReferenceOut(BaseModel):
+    id: str
+    locator: str
+    kind: Literal["figure", "table"]
+    old_number: str
+    new_number: str
+    caption_id: str
+    caption_locator: str
+    occurrence_index: int = 0
+    start: int
+    end: int
+    current_token: str
+    suggested_token: str
+    replacement_text: str
+    current_text: str
+    suggested_text: str
+    reason: str
+
+
 class StructureDiagnoseOut(BaseModel):
     task_id: str
     diagnosis_id: str
@@ -98,6 +133,8 @@ class StructureDiagnoseOut(BaseModel):
     sections: list[SectionRoleOut] = Field(default_factory=list)
     headings: list[HeadingDiagnosisOut] = Field(default_factory=list)
     non_body_locators: list[str] = Field(default_factory=list)
+    captions: list[CaptionDiagnosisOut] = Field(default_factory=list)
+    caption_references: list[CaptionReferenceOut] = Field(default_factory=list)
     outline: list[OutlineNodeOut] = Field(default_factory=list)
     diagnosis: StructureDiagnosisOut
     validation_warnings: list[str] = Field(default_factory=list)
@@ -114,12 +151,29 @@ class StructureApplyItemIn(BaseModel):
     )
 
 
+class CaptionApplyItemIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = Field(default=None, description="诊断 captions/caption_references 中的条目 id")
+    locator: str | None = Field(default=None, description="段落 locator（未传 id 时使用）")
+    accepted: bool = Field(default=True, description="是否勾选应用该条")
+    textbox: bool | None = Field(default=None, description="是否图形文本框题注（可选过滤）")
+    textbox_index: int | None = Field(default=None, description="图形文本框序号（可选过滤）")
+    occurrence_index: int | None = Field(default=None, description="引用出现序号（可选过滤）")
+
+
 class StructureApplyIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     diagnosis_id: str | None = Field(default=None, description="诊断快照 id；为空取最近一次")
     items: list[StructureApplyItemIn] | None = Field(
         default=None, description="用户确认后的标题条目；为空则应用全部须改动标题"
+    )
+    captions: list[CaptionApplyItemIn] | None = Field(
+        default=None, description="用户确认后的图表题注条目；为空默认应用全部题注重编号"
+    )
+    caption_references: list[CaptionApplyItemIn] | None = Field(
+        default=None, description="用户确认后的正文图表引用联动条目；为空默认应用全部"
     )
 
 
@@ -174,6 +228,22 @@ class ApplySafetyOut(BaseModel):
     paragraph_count_after: int = 0
 
 
+class RelationsSummaryOut(BaseModel):
+    duplicate_number: int = 0
+    caption_chapter_mismatch: int = 0
+    numbering_gap: int = 0
+    out_of_order: int = 0
+    dangling_citation: int = 0
+    caption_without_object: int = 0
+    total_issues: int = 0
+    issue_counts: dict[str, int] = Field(default_factory=dict)
+    figures: int = 0
+    tables: int = 0
+    captions: int = 0
+    citations: int = 0
+    issues: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class StructureApplyOut(BaseModel):
     task_id: str
     diagnosis_id: str
@@ -182,6 +252,11 @@ class StructureApplyOut(BaseModel):
     redline: RedlineBriefOut
     applied_headings: list[AppliedHeadingOut] = Field(default_factory=list)
     skipped_headings: list[SkippedHeadingOut] = Field(default_factory=list)
+    applied_captions: list[dict[str, Any]] = Field(default_factory=list)
+    skipped_captions: list[dict[str, Any]] = Field(default_factory=list)
+    applied_caption_references: list[dict[str, Any]] = Field(default_factory=list)
+    skipped_caption_references: list[dict[str, Any]] = Field(default_factory=list)
+    relations_summary: RelationsSummaryOut | None = None
     skipped: list[dict[str, Any]] = Field(default_factory=list)
     changes: list[dict[str, Any]] = Field(default_factory=list)
     structure_changes: list[dict[str, Any]] = Field(default_factory=list)
@@ -244,12 +319,26 @@ def structure_apply(
         max_bytes,
         diagnosis_id=payload.diagnosis_id,
         items=[item.model_dump() for item in payload.items] if payload.items is not None else None,
+        captions=(
+            [item.model_dump(exclude_none=True) for item in payload.captions]
+            if payload.captions is not None
+            else None
+        ),
+        caption_references=(
+            [item.model_dump(exclude_none=True) for item in payload.caption_references]
+            if payload.caption_references is not None
+            else None
+        ),
     )
     session.commit()
     return StructureApplyOut.model_validate(result)
 
 
 __all__ = [
+    "CaptionApplyItemIn",
+    "CaptionDiagnosisOut",
+    "CaptionReferenceOut",
+    "RelationsSummaryOut",
     "StructureApplyIn",
     "StructureApplyItemIn",
     "StructureApplyOut",
