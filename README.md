@@ -7,9 +7,11 @@
 - 落地计划（0.1–0.5）：[论文规范工作台-Agent-0.1-0.5-实施计划.md](docs/plans/论文规范工作台-Agent-0.1-0.5-实施计划.md)
 - 版本演进记录：[CHANGELOG.md](CHANGELOG.md)
 
-> 当前版本：**v1.3.0**（M6 收口）。在 v1.2 四步工作台基础上新增 C 端个人账号（JWT）与跨用户隔离、点数钱包与兑换码充值闭环、
-> 线上限流/僵尸作业回收/产物自动 GC 三大防线、段落级 AI 辅助红绿色差确认与自动保存/自动体检，并接入 Playwright Chromium 真实浏览器 E2E 门禁；
-> 热区大文件完成拆解，`types.ts` 直接复用 OpenAPI 自动生成 DTO。
+> 当前版本：**v1.4.0**（AI 全文结构诊断与安全落盘收口）。新增「全文结构诊断 → 大纲确认 → 批量安全落盘」闭环，
+> 支持图表题注按章重编号与正文引用联动、题注居中与文本框自适应防截断、目录域 XML 脏标记 + Word COM/LibreOffice 实算刷新，
+> 以及 Word 自动编号（`w:numPr`）解析与落盘屏蔽、同级标题跳号自纠；`docx_engine` 继续执行媒体/文本框/正文零删改安全守卫。
+> 此前 v1.3.0 已具备 C 端个人账号（JWT）与跨用户隔离、点数钱包与兑换码充值闭环、线上限流/僵尸作业回收/产物自动 GC 三大防线、
+> 段落级 AI 辅助红绿色差确认与自动保存/自动体检，以及 Playwright Chromium 真实浏览器 E2E 门禁。
 > 核心链路默认使用本地 SQLite + mock 模型，**无外部依赖、零配置可跑**；LibreOffice 仅用于可选的
 > PDF/截图渲染，缺失时自动降级为 DOCX 预览与 `redline-diff.docx` 交付。
 > 历史细节见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/issue-tracking.md](docs/issue-tracking.md)。

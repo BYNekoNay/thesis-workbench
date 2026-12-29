@@ -7429,7 +7429,7 @@
   "info": {
     "description": "把学校规范变成带证据的规则，把论文变成可审计的任务。",
     "title": "论文规范工作台 API",
-    "version": "1.3.0"
+    "version": "1.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
