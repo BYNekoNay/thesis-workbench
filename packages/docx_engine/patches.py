@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -571,6 +573,198 @@ def _rewrite_text_preserving_runs(
         )
 
 
+_VML_NS = "urn:schemas-microsoft-com:vml"
+_WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+_A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_WPS_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+_VML_TEXTBOX_CONTAINER_TAGS = frozenset(
+    {
+        f"{{{_VML_NS}}}shape",
+        f"{{{_VML_NS}}}rect",
+        f"{{{_VML_NS}}}roundrect",
+        f"{{{_VML_NS}}}oval",
+    }
+)
+_CSS_LENGTH_TO_PT = {
+    "pt": 1.0,
+    "in": 72.0,
+    "cm": 72.0 / 2.54,
+    "mm": 72.0 / 25.4,
+    "px": 0.75,
+    "pc": 12.0,
+}
+_VML_WIDTH_RE = re.compile(
+    r"(?i)(?P<prefix>(?:^|;)\s*width\s*:\s*)(?P<num>[0-9]*\.?[0-9]+)\s*(?P<unit>pt|in|cm|mm|px|pc)\b"
+)
+
+
+def _format_css_length(value: float, unit: str) -> str:
+    text = f"{value:.4f}".rstrip("0").rstrip(".")
+    return f"{text}{unit}"
+
+
+def _text_display_units(text: str) -> float:
+    """估算题注显示宽度：中日韩全角字符按 2、其余 ASCII 按 1 计。"""
+    units = 0.0
+    for char in text:
+        if unicodedata.combining(char):
+            continue
+        if unicodedata.east_asian_width(char) in {"W", "F", "A"}:
+            units += 2.0
+        else:
+            units += 1.0
+    return units
+
+
+def _scale_vml_width_style(style: str, factor: float) -> tuple[str, float, float] | None:
+    match = _VML_WIDTH_RE.search(style)
+    if match is None:
+        return None
+    unit = match.group("unit").lower()
+    old_value = float(match.group("num"))
+    scale = _CSS_LENGTH_TO_PT.get(unit)
+    if scale is None:
+        return None
+    new_value = old_value * factor
+    new_style = (
+        style[: match.start("num")] + _format_css_length(new_value, unit) + style[match.end() :]
+    )
+    return new_style, old_value * scale, new_value * scale
+
+
+def _scale_drawingml_extent(element: Any, factor: float) -> tuple[int, int] | None:
+    raw_cx = element.get("cx")
+    if raw_cx is None:
+        return None
+    try:
+        old_cx = int(str(raw_cx))
+    except (TypeError, ValueError):
+        return None
+    if old_cx <= 0:
+        return None
+    new_cx = max(old_cx + 1, math.ceil(old_cx * factor))
+    element.set("cx", str(new_cx))
+    return old_cx, new_cx
+
+
+def _enable_drawingml_sp_auto_fit(wsp: Any) -> bool:
+    for candidate in wsp.iter():
+        if candidate.tag not in {f"{{{_WPS_NS}}}bodyPr", f"{{{_A_NS}}}bodyPr"}:
+            continue
+        for child in list(candidate):
+            if child.tag in {
+                f"{{{_A_NS}}}noAutofit",
+                f"{{{_A_NS}}}normAutofit",
+                f"{{{_A_NS}}}spAutoFit",
+            }:
+                candidate.remove(child)
+        candidate.append(OxmlElement("a:spAutoFit"))
+        return True
+    return False
+
+
+def _widen_textbox_container(box: Any, factor: float) -> dict[str, Any] | None:
+    """按显示宽度增量等比加宽 w:txbxContent 所属的 VML / DrawingML 容器。"""
+    update: dict[str, Any] = {}
+
+    cursor = box.getparent()
+    while cursor is not None:
+        if cursor.tag in _VML_TEXTBOX_CONTAINER_TAGS:
+            style = cursor.get("style")
+            if isinstance(style, str) and style:
+                scaled = _scale_vml_width_style(style, factor)
+                if scaled is not None:
+                    new_style, old_pt, new_pt = scaled
+                    cursor.set("style", new_style)
+                    update["vml_width_before_pt"] = round(old_pt, 3)
+                    update["vml_width_after_pt"] = round(new_pt, 3)
+            break
+        cursor = cursor.getparent()
+
+    cursor = box.getparent()
+    while cursor is not None:
+        if cursor.tag == f"{{{_WPS_NS}}}wsp":
+            old_ext_cx: int | None = None
+            for descendant in cursor.iter():
+                if descendant.tag == f"{{{_A_NS}}}xfrm":
+                    extent = descendant.find(f"{{{_A_NS}}}ext")
+                    if extent is not None:
+                        scaled_ext = _scale_drawingml_extent(extent, factor)
+                        if scaled_ext is not None:
+                            old_ext_cx, new_ext_cx = scaled_ext
+                            update["drawing_ext_before_cx"] = old_ext_cx
+                            update["drawing_ext_after_cx"] = new_ext_cx
+                    break
+            auto_fit = _enable_drawingml_sp_auto_fit(cursor)
+            if auto_fit:
+                update["sp_auto_fit"] = True
+            # 同步外层 wp:anchor / wp:inline 的 wp:extent，保持与形状几何一致。
+            anchor_cursor = cursor.getparent()
+            while anchor_cursor is not None:
+                if anchor_cursor.tag in {
+                    f"{{{_WP_NS}}}anchor",
+                    f"{{{_WP_NS}}}inline",
+                }:
+                    extent = anchor_cursor.find(f"{{{_WP_NS}}}extent")
+                    if extent is not None:
+                        try:
+                            anchor_cx = int(str(extent.get("cx")))
+                        except (TypeError, ValueError):
+                            anchor_cx = None
+                        if anchor_cx is not None and (
+                            old_ext_cx is None or anchor_cx == old_ext_cx
+                        ):
+                            scaled_anchor = _scale_drawingml_extent(extent, factor)
+                            if scaled_anchor is not None:
+                                update["anchor_extent_before_cx"] = scaled_anchor[0]
+                                update["anchor_extent_after_cx"] = scaled_anchor[1]
+                    break
+                anchor_cursor = anchor_cursor.getparent()
+            break
+        cursor = cursor.getparent()
+
+    if not update:
+        return None
+    return update
+
+
+def _set_caption_alignment_and_indent(
+    paragraph: Any,
+    caption_text: str,
+    rules: Mapping[str, Any] | None,
+) -> None:
+    """题注重写后按规则包居中（默认居中）并清除首行/左缩进及其字符单位残留。"""
+    prefix = "figures" if caption_text.lstrip().startswith("图") else "tables"
+    raw_alignment = _patch_rule_value(rules, f"{prefix}.caption.alignment")
+    alignment_name = (
+        str(raw_alignment).strip().lower()
+        if isinstance(raw_alignment, str) and raw_alignment.strip()
+        else "center"
+    )
+    if alignment_name not in _ALIGNMENTS:
+        alignment_name = "center"
+    paragraph_format = paragraph.paragraph_format
+    paragraph_format.alignment = _ALIGNMENTS[alignment_name]
+    paragraph_format.first_line_indent = Pt(0)
+    paragraph_format.left_indent = Pt(0)
+    p_pr = paragraph._p.get_or_add_pPr()
+    ind = p_pr.find(qn("w:ind"))
+    if ind is None:
+        return
+    for attr in (
+        "w:firstLineChars",
+        "w:leftChars",
+        "w:rightChars",
+        "w:hangingChars",
+        "w:startChars",
+        "w:endChars",
+        "w:hanging",
+    ):
+        ind.attrib.pop(qn(attr), None)
+    ind.set(qn("w:firstLine"), "0")
+    ind.set(qn("w:left"), "0")
+
+
 def _apply_heading_switch_runs(
     paragraph: Any,
     style_name: str,
@@ -890,6 +1084,7 @@ def _apply_one(
             new_caption,
             error_prefix="caption_text",
         )
+        _set_caption_alignment_and_indent(target, new_caption, rules)
     elif operation.op == "rewrite_reference_text":
         if kind != "paragraph":
             raise PatchError("invalid_target", "rewrite_reference_text 只能作用于正文段落")
@@ -912,7 +1107,15 @@ def _apply_one(
         # 这里按"旧文字"在该段落的所有文本框里定位并改写；AlternateContent 的
         # Choice/Fallback 两份副本都要改，否则 Word 可能显示没改的那份。
         old = str(operation.old_value or "").strip()
-        new = str(value)
+        new = str(value).strip()
+        old_units = _text_display_units(old)
+        new_units = _text_display_units(new)
+        widen_factor = (
+            max(1.2, (new_units / old_units) * 1.2)
+            if old_units > 0 and new_units > old_units
+            else 1.0
+        )
+        width_updates: list[dict[str, Any]] = []
         rewritten = 0
         for box in target._p.iter(qn("w:txbxContent")):
             for candidate in box.findall(qn("w:p")):
@@ -923,15 +1126,21 @@ def _apply_one(
                 if nodes:
                     nodes[0].text = new
                     nodes[0].set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-                    for extra in nodes[1:]:
-                        extra.text = ""  # pyright: ignore[reportAttributeAccessIssue]
+                    for extra_node in nodes[1:]:
+                        extra_node.text = ""  # pyright: ignore[reportAttributeAccessIssue]
                 else:
                     from docx.text.paragraph import Paragraph
 
                     Paragraph(candidate, target._parent).add_run(new)
+                if widen_factor > 1.0:
+                    width_update = _widen_textbox_container(box, widen_factor)
+                    if width_update:
+                        width_updates.append(width_update)
                 rewritten += 1
         if rewritten == 0:
             raise PatchError("textbox_caption_missing", f"文本框里找不到题注 {old!r}")
+        if width_updates:
+            extra["textbox_width_updates"] = width_updates
     elif operation.op == "delete_paragraph":
         if kind != "paragraph":
             raise PatchError("invalid_target", "delete_paragraph 只能作用于正文段落")

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import parse_xml
 from docx.oxml.ns import qn
+from docx.shared import Pt
 
 from app.agent.structure_diagnose import (
     HeadingDiagnosis,
@@ -198,3 +201,158 @@ def test_rewrite_caption_rejects_core_title_tampering(tmp_path: Path) -> None:
         )
     assert exc_info.value.code == "caption_core_changed"
     assert not (tmp_path / "bad.docx").exists()
+
+
+def test_rewrite_space_padded_left_caption_centers_and_clears_indent(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "left_caption.docx"
+    document = Document()
+    paragraph = document.add_paragraph()
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    paragraph.paragraph_format.first_line_indent = Pt(24)
+    paragraph.paragraph_format.left_indent = Pt(12)
+    paragraph.add_run("                          ")
+    paragraph.add_run("表3.1菜单表")
+    assert paragraph._p.pPr is not None
+    ind = paragraph._p.pPr.find(qn("w:ind"))
+    assert ind is not None
+    ind.set(qn("w:firstLineChars"), "200")
+    ind.set(qn("w:leftChars"), "100")
+    document.save(str(source))
+
+    ir = _parse(source)
+    caption_node = next(
+        node
+        for node in ir.of_kind(NodeKind.paragraph)
+        if (node.text or "").strip() == "表3.1菜单表"
+    )
+    target = tmp_path / "centered.docx"
+    apply_patch(
+        source=source,
+        target=target,
+        operations=[
+            PatchOperation(
+                op="rewrite_caption_text",
+                target_locator=caption_node.locator.uri,
+                old_value="表3.1菜单表",
+                new_value="表 2.1 菜单表",
+                rule_id="test.caption",
+            )
+        ],
+    )
+
+    patched_doc = Document(str(target))
+    patched = next(p for p in patched_doc.paragraphs if p.text.strip() == "表 2.1 菜单表")
+    assert patched.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert patched.paragraph_format.first_line_indent == Pt(0)
+    assert patched.paragraph_format.left_indent == Pt(0)
+    assert patched._p.pPr is not None
+    jc = patched._p.pPr.find(qn("w:jc"))
+    assert jc is not None
+    assert jc.get(qn("w:val")) == "center"
+    patched_ind = patched._p.pPr.find(qn("w:ind"))
+    assert patched_ind is not None
+    assert patched_ind.get(qn("w:firstLineChars")) is None
+    assert patched_ind.get(qn("w:leftChars")) is None
+    assert patched_ind.get(qn("w:firstLine")) == "0"
+    assert patched_ind.get(qn("w:left")) == "0"
+
+
+def test_rewrite_textbox_widens_vml_and_drawingml_to_avoid_clipping(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "narrow_textbox.docx"
+    document = Document()
+    holder = document.add_paragraph()
+    namespaces = (
+        'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:v="urn:schemas-microsoft-com:vml" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+    )
+    vml_run = parse_xml(
+        f"<w:r {namespaces}><w:pict>"
+        '<v:shape id="tb-vml" style="position:absolute;left:0;width:41.4pt;height:27.85pt">'
+        "<v:textbox><w:txbxContent><w:p><w:r><w:rPr><w:b/></w:rPr>"
+        "<w:t>图3.5实体联系图</w:t></w:r></w:p></w:txbxContent></v:textbox>"
+        "</v:shape></w:pict></w:r>"
+    )
+    drawing_run = parse_xml(
+        f"<w:r {namespaces}><w:drawing><wp:inline>"
+        '<wp:extent cx="525780" cy="353695"/>'
+        '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+        '<wps:wsp><wps:cNvSpPr txBox="1"/>'
+        '<wps:spPr><a:xfrm><a:off x="100" y="200"/>'
+        '<a:ext cx="525780" cy="353695"/></a:xfrm></wps:spPr>'
+        "<wps:txbx><w:txbxContent><w:p><w:r><w:rPr><w:b/></w:rPr>"
+        "<w:t>图3.5实体联系图</w:t></w:r></w:p></w:txbxContent></wps:txbx>"
+        "<wps:bodyPr><a:noAutofit/></wps:bodyPr>"
+        "</wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+    )
+    holder._p.append(vml_run)
+    holder._p.append(drawing_run)
+    document.save(str(source))
+
+    ir = _parse(source)
+    textbox_node = next(
+        node for node in ir.of_kind(NodeKind.paragraph) if node.meta.get("textbox_captions")
+    )
+    target = tmp_path / "wide_textbox.docx"
+    apply_patch(
+        source=source,
+        target=target,
+        operations=[
+            PatchOperation(
+                op="rewrite_textbox",
+                target_locator=textbox_node.locator.uri,
+                old_value="图3.5实体联系图",
+                new_value="图 4.1 实体联系图",
+                rule_id="test.textbox",
+            )
+        ],
+    )
+
+    patched_doc = Document(str(target))
+    patched_holder = next(
+        p for p in patched_doc.paragraphs if next(p._p.iter(qn("w:txbxContent")), None) is not None
+    )
+    vml_ns = "urn:schemas-microsoft-com:vml"
+    vml_shape = next(patched_holder._p.iter(f"{{{vml_ns}}}shape"))
+    style = vml_shape.get("style")
+    assert style is not None
+    width_match = re.search(r"width:([0-9.]+)pt", style)
+    assert width_match is not None
+    new_vml_width = float(width_match.group(1))
+    assert new_vml_width > 41.4
+    assert new_vml_width >= 41.4 * 1.2
+
+    wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    wp_extent = next(patched_holder._p.iter(f"{{{wp_ns}}}extent"))
+    a_extents = list(patched_holder._p.iter(f"{{{a_ns}}}ext"))
+    assert len(a_extents) == 1
+    a_ext = a_extents[0]
+    new_anchor_cx = int(wp_extent.get("cx") or "0")
+    new_shape_cx = int(a_ext.get("cx") or "0")
+    assert new_anchor_cx == new_shape_cx
+    assert new_shape_cx > 525780
+    assert new_shape_cx >= int(525780 * 1.2)
+    assert wp_extent.get("cy") == "353695"
+    assert a_ext.get("cy") == "353695"
+
+    off = next(patched_holder._p.iter(f"{{{a_ns}}}off"))
+    assert off.get("x") == "100"
+    assert off.get("y") == "200"
+    assert len(list(patched_holder._p.iter(f"{{{a_ns}}}spAutoFit"))) == 1
+    assert len(list(patched_holder._p.iter(f"{{{a_ns}}}noAutofit"))) == 0
+    assert len(list(patched_holder._p.iter(qn("w:drawing")))) == 1
+    assert len(list(patched_holder._p.iter(qn("w:pict")))) == 1
+
+    box_texts = [
+        "".join(t.text or "" for t in box.iter(qn("w:t")))
+        for box in patched_holder._p.iter(qn("w:txbxContent"))
+    ]
+    assert box_texts == ["图 4.1 实体联系图", "图 4.1 实体联系图"]
+    assert len(list(patched_holder._p.iter(qn("w:b")))) >= 2
