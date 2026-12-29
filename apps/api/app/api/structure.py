@@ -257,6 +257,8 @@ class StructureApplyOut(BaseModel):
     applied_caption_references: list[dict[str, Any]] = Field(default_factory=list)
     skipped_caption_references: list[dict[str, Any]] = Field(default_factory=list)
     relations_summary: RelationsSummaryOut | None = None
+    toc_refreshed: bool = False
+    toc_refresh_method: Literal["word_com", "libreoffice", "dirty_flag_only"] = "dirty_flag_only"
     skipped: list[dict[str, Any]] = Field(default_factory=list)
     changes: list[dict[str, Any]] = Field(default_factory=list)
     structure_changes: list[dict[str, Any]] = Field(default_factory=list)

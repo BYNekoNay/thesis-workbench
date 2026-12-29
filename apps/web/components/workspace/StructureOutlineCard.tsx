@@ -246,6 +246,19 @@ export function StructureOutlineCard({
               {result.relations_summary.numbering_gap}
             </p>
           ) : null}
+          {result.toc_refresh_method === "dirty_flag_only" ? (
+            <p className="mt-1 text-[11px] text-amber-800" data-testid="structure-toc-refresh-hint">
+              目录域已写入脏标记但未实算刷新：请在 Word 中右键目录 → 更新域 → 更新整个目录。
+            </p>
+          ) : (
+            <p
+              className="mt-1 text-[11px] text-emerald-800"
+              data-testid="structure-toc-refresh-result"
+            >
+              目录已通过 {result.toc_refresh_method === "word_com" ? "Word COM" : "LibreOffice"}{" "}
+              实算刷新。
+            </p>
+          )}
           <div className="mt-1.5 flex flex-wrap gap-2">
             <button
               type="button"

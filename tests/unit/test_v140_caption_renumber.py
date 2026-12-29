@@ -356,3 +356,37 @@ def test_rewrite_textbox_widens_vml_and_drawingml_to_avoid_clipping(
     ]
     assert box_texts == ["图 4.1 实体联系图", "图 4.1 实体联系图"]
     assert len(list(patched_holder._p.iter(qn("w:b")))) >= 2
+
+
+def test_bare_figure_caption_number_is_reserved_without_duplicate(tmp_path: Path) -> None:
+    path = _make_caption_docx(tmp_path / "bare.docx")
+    document = Document(str(path))
+    document.add_paragraph("5 系统实现", style="Heading 1")
+    object_paragraph = document.add_paragraph()
+    object_paragraph.add_run()._r.append(parse_xml(f'<w:pict xmlns:w="{_W_NS}"/>'))
+    document.add_paragraph("5.1 已审核的资源管理界面")
+    document.add_paragraph("图 5.2 资源管理界面")
+    document.save(str(path))
+
+    ir = _parse(path)
+    heading = next(
+        node for node in ir.of_kind(NodeKind.paragraph) if (node.text or "").strip() == "5 系统实现"
+    )
+    diagnosis = StructureDiagnosis(
+        sections=[SectionRoleItem(section_index=0, role="body", reason="正文")],
+        headings=[
+            HeadingDiagnosis(
+                locator=heading.locator.uri,
+                level=1,
+                current_text="5 系统实现",
+                suggested_text="5 系统实现",
+                action="keep",
+                reason="无需修改",
+            )
+        ],
+        non_body_locators=[],
+    )
+    captions, _references = build_caption_diagnosis(ir, diagnosis)
+    target = next(c for c in captions if c.current_text == "图 5.2 资源管理界面")
+    assert target.new_number == "5.2"
+    assert target.action == "keep"

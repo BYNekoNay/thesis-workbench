@@ -247,3 +247,17 @@ def test_cross_page_ratio_is_consumed_in_the_right_direction(
 
     monkeypatch.setattr("document_ir.relations.CROSS_PAGE_TABLE_RATIO", 0.5)
     assert [item for item in build_relations(ir).issues if item.code == "table_cross_page"]
+
+
+def test_toc_page_entry_is_not_treated_as_dangling_citation(tmp_path: Path) -> None:
+    """Word 刷新后的目录条目（图名 + 页码）不是正文引用，不应报 dangling_citation。"""
+    from docx import Document
+
+    path = tmp_path / "toc-entry.docx"
+    document = Document()
+    document.add_heading("4 系统设计", level=1)
+    document.add_paragraph("4.3.1 E-R关系图\t15")
+    document.save(str(path))
+
+    report = build_relations(_ir(path))
+    assert not any(issue.code == "dangling_citation" for issue in report.issues)

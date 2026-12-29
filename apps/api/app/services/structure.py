@@ -46,6 +46,7 @@ from docx_engine import parse_docx
 from docx_engine.patches import PatchError, PatchOperation, apply_patch
 from docx_engine.redline import build_redline_docx
 from docx_engine.text_diff import diff_document_ir
+from docx_engine.toc_refresh import TocRefreshResult, refresh_toc_fields
 from rule_engine import PackStatus, RulePack, audit_document
 
 _NUMBER_PREFIX_RE = re.compile(r"^\s*\d+(?:\.\d+)*\.?\s*")
@@ -350,13 +351,23 @@ def _validate_heading_change(
         return
     old_match = _NUMBER_PREFIX_RE.match(old)
     new_match = _NUMBER_PREFIX_RE.match(new)
-    if old_match is None or new_match is None:
+    if new_match is None:
         raise DomainError(
             f"{locator} 拟对非编号标题或正文段落改字，已拒绝",
             code="structure_text_tampering",
             status_code=422,
             details={"locator": locator, "original": old, "suggested": new},
         )
+    if old_match is None:
+        # 标题样式已确认但原稿漏写编号：仅当新文本是「补编号 + 原核心标题」时放行。
+        if new[new_match.end() :].strip() != old:
+            raise DomainError(
+                f"{locator} 拟改动标题编号之外的空格/文字，已拒绝",
+                code="structure_text_tampering",
+                status_code=422,
+                details={"locator": locator, "original": old, "suggested": new},
+            )
+        return
     if old[old_match.end() :] != new[new_match.end() :]:
         raise DomainError(
             f"{locator} 拟改动标题编号之外的空格/文字，已拒绝",
@@ -1051,6 +1062,13 @@ def apply_task_structure(
         relations_report = build_relations(final_ir)
         relations_summary = _relations_summary(relations_report)
 
+        # XML 脏标记已随 apply_patch 写盘；此处再尝试静默实算刷新目录/域。
+        # 失败/无 Office 环境自动降级为 dirty_flag_only，不阻断落盘。
+        toc_result = refresh_toc_fields(final_target)
+        if toc_result.refreshed:
+            final_bytes_sha = hashlib.sha256(final_target.read_bytes()).hexdigest()
+            final_size = final_target.stat().st_size
+
         # 一次对象完整性校验已通过，保存最终稿与红绿修订对比稿。
         key = hashlib.sha256(
             canonical_json(
@@ -1073,6 +1091,12 @@ def apply_task_structure(
         if existing_artifact is not None:
             artifact = existing_artifact
             reused = True
+            existing_content = existing_artifact.content or {}
+            toc_result = TocRefreshResult(
+                bool(existing_content.get("toc_refreshed", toc_result.refreshed)),
+                str(existing_content.get("toc_refresh_method", toc_result.method)),
+                toc_result.detail,
+            )
         else:
             with final_target.open("rb") as handle:
                 stored = storage.save(task_id, artifact_name, handle, max_bytes=max_bytes)
@@ -1097,6 +1121,8 @@ def apply_task_structure(
                     "layout_operation_count": len(layout_ops),
                     "op_counts": op_counts,
                     "changes": final_changes[:250],
+                    "toc_refreshed": toc_result.refreshed,
+                    "toc_refresh_method": toc_result.method,
                 },
                 confirmed=False,
                 role=None,
@@ -1255,6 +1281,8 @@ def apply_task_structure(
         "applied_caption_references": applied_caption_references,
         "skipped_caption_references": skipped_caption_references,
         "relations_summary": relations_summary,
+        "toc_refreshed": toc_result.refreshed,
+        "toc_refresh_method": toc_result.method,
         "skipped": (
             list(layout_skipped) + skipped_headings + skipped_captions + skipped_caption_references
         )[:200],

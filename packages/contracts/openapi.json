@@ -5931,6 +5931,21 @@
           "task_id": {
             "title": "Task Id",
             "type": "string"
+          },
+          "toc_refresh_method": {
+            "default": "dirty_flag_only",
+            "enum": [
+              "word_com",
+              "libreoffice",
+              "dirty_flag_only"
+            ],
+            "title": "Toc Refresh Method",
+            "type": "string"
+          },
+          "toc_refreshed": {
+            "default": false,
+            "title": "Toc Refreshed",
+            "type": "boolean"
           }
         },
         "required": [

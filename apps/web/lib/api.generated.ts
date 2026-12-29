@@ -1053,6 +1053,8 @@ export type StructureApplyOut = {
   skipped_headings?: Array<SkippedHeadingOut>;
   structure_changes?: Array<Record<string, unknown>>;
   task_id: string;
+  toc_refresh_method?: "dirty_flag_only" | "libreoffice" | "word_com";
+  toc_refreshed?: boolean;
 };
 
 export type StructureDiagnoseOut = {

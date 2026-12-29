@@ -692,7 +692,9 @@ def build_caption_diagnosis(
     for ordinal, node in enumerate(paragraphs):
         meta = node.meta or {}
         text = node.text or ""
-        if meta.get("caption_candidate"):
+        is_caption_candidate = bool(meta.get("caption_candidate"))
+        box_captions = meta.get("textbox_captions") or []
+        if is_caption_candidate:
             parsed = _caption_parts(text)
             if parsed is not None and parsed[0] in _PREFIX_BY_KIND.values():
                 prefix = parsed[0]
@@ -705,7 +707,23 @@ def build_caption_diagnosis(
                     textbox=False,
                     textbox_index=None,
                 )
-        box_captions = meta.get("textbox_captions") or []
+        elif (
+            ordinal > 0
+            and not box_captions
+            and bool((paragraphs[ordinal - 1].meta or {}).get("has_object"))
+        ):
+            # 原稿存在紧跟图片对象且漏写「图」前缀的裸编号题注（如「5.8 资源管理界面」）：
+            # build_relations 仍会将其识别为 figure 题注，这里同步占用一个序号槽位，
+            # 避免后续规范题注重编号时与裸编号题注撞号。
+            bare_match = re.match(r"^\s*(\d+)[.．](\d+)(?![\d.．])\s*\S", text)
+            chapter = chapters[ordinal]
+            if (
+                bare_match is not None
+                and chapter is not None
+                and int(bare_match.group(1)) == chapter
+            ):
+                seq = counters.get(("figure", chapter), 0) + 1
+                counters[("figure", chapter)] = seq
         if isinstance(box_captions, list):
             for box_index, box_text in enumerate(box_captions):
                 if not isinstance(box_text, str):

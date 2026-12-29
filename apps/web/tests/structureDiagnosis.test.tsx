@@ -145,6 +145,8 @@ const applyResult: StructureApplyOut = {
     paragraph_count_after: 573,
   },
   elapsed_ms: 20,
+  toc_refreshed: false,
+  toc_refresh_method: "dirty_flag_only",
 };
 
 function fakeController(overrides: Partial<StructureDiagnosisController> = {}) {
@@ -375,6 +377,25 @@ describe("v1.4.0-alpha 结构诊断大纲树与批量应用", () => {
     expect(html).toContain('data-testid="structure-caption-checkbox"');
     expect(html).toContain('data-testid="structure-reference-checkbox"');
     expect(html).toContain("图表关系复检：重号 0");
+    expect(html).toContain('data-testid="structure-toc-refresh-hint"');
+    expect(html).toContain("右键目录 → 更新域 → 更新整个目录");
     expect(html).toContain("确认批量应用（已勾选 3 项）");
+  });
+
+  it("目录实算刷新成功后展示刷新方式而不提示手工更新", () => {
+    const html = renderToStaticMarkup(
+      <StructureOutlineCard
+        controller={fakeController({
+          result: {
+            ...applyResult,
+            toc_refreshed: true,
+            toc_refresh_method: "word_com",
+          },
+        })}
+      />,
+    );
+    expect(html).toContain('data-testid="structure-toc-refresh-result"');
+    expect(html).toContain("Word COM");
+    expect(html).not.toContain('data-testid="structure-toc-refresh-hint"');
   });
 });

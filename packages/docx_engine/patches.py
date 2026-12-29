@@ -448,13 +448,14 @@ def _rewrite_heading_text_preserving_runs(
         return
     old_match = prefix_re.match(old)
     new_match = prefix_re.match(new)
-    if old_match is None or new_match is None:
+    adding_prefix = old_match is None
+    if new_match is None or (adding_prefix and new[new_match.end() :].strip() != old):
         raise PatchError(
             "heading_number_required",
             "标题文本修订只允许修改开头编号与编号后空格",
             details={"old": old, "new": new},
         )
-    tail_old = old[old_match.end() :]
+    tail_old = old if old_match is None else old[old_match.end() :]
     tail_new = new[new_match.end() :]
     if not tail_old or tail_old != tail_new:
         raise PatchError(
@@ -472,9 +473,6 @@ def _rewrite_heading_text_preserving_runs(
     # 当前文本可能带首尾空白；按实际文本长度定位前导编号的结束位置。
     leading_ws = len(current) - len(current.lstrip())
     actual_old = current.strip()
-    actual_old_match = prefix_re.match(actual_old)
-    assert actual_old_match is not None
-    cut_old = leading_ws + actual_old_match.end()
     text_nodes = list(target._p.iter(qn("w:t")))
     full = "".join(node.text or "" for node in text_nodes)
     if full.strip() != old:
@@ -484,6 +482,33 @@ def _rewrite_heading_text_preserving_runs(
             details={"current": full},
         )
     new_prefix = new[: new_match.end()]
+    if adding_prefix:
+        # 原稿标题完全漏写编号：在核心标题起点插入新编号前缀，不删改任何已有 w:t。
+        insert_at = len(full) - len(full.lstrip())
+        cursor = 0
+        inserted = False
+        for node in text_nodes:
+            value = node.text or ""
+            if insert_at <= cursor + len(value):
+                local = insert_at - cursor
+                node.text = value[:local] + new_prefix + value[local:]
+                node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                inserted = True
+                break
+            cursor += len(value)
+        if not inserted:
+            raise PatchError("heading_prefix_missing", "没有找到可写入标题编号前缀的文本节点")
+        if (target.text or "").strip() != new:
+            raise PatchError(
+                "heading_rewrite_failed",
+                "标题编号文本没有按预期写入",
+                details={"current": target.text or "", "expected": new},
+            )
+        return
+    assert old_match is not None
+    actual_old_match = prefix_re.match(actual_old)
+    assert actual_old_match is not None
+    cut_old = leading_ws + actual_old_match.end()
     # 构造每个文本节点的切片范围 [start, end)。
     ranges: list[tuple[Any, int, int]] = []
     cursor = 0
@@ -1184,14 +1209,42 @@ def _has_updateable_fields(document: Any) -> bool:
     return False
 
 
-def _enable_update_fields(document: Any) -> None:
+_UPDATE_FIELD_DIRTY_RE = re.compile(r"^\s*(?:TOC|PAGEREF|REF)\b", re.IGNORECASE)
 
+
+def _mark_refreshable_field_dirty(body: Any) -> None:
+    """给正文中 TOC / PAGEREF / REF 复杂域的 begin fldChar 写入 w:dirty=true。"""
+    stack: list[dict[str, Any]] = []
+    fld_char_tag = qn("w:fldChar")
+    instr_text_tag = qn("w:instrText")
+    fld_char_type = qn("w:fldCharType")
+    dirty_attr = qn("w:dirty")
+    for element in body.iter():
+        if element.tag == fld_char_tag:
+            kind = element.get(fld_char_type)
+            if kind == "begin":
+                stack.append({"begin": element, "parts": [], "marked": False})
+            elif kind in {"separate", "end"} and stack:
+                frame = stack[-1]
+                if not frame["marked"]:
+                    instruction = "".join(frame["parts"]).strip()
+                    if _UPDATE_FIELD_DIRTY_RE.match(instruction):
+                        frame["begin"].set(dirty_attr, "true")
+                        frame["marked"] = True
+                if kind == "end":
+                    stack.pop()
+        elif element.tag == instr_text_tag and stack:
+            stack[-1]["parts"].append(element.text or "")
+
+
+def _enable_update_fields(document: Any) -> None:
     settings = document.settings.element
     existing = settings.find(qn("w:updateFields"))
     if existing is None:
         existing = OxmlElement("w:updateFields")
         settings.append(existing)
     existing.set(qn("w:val"), "true")
+    _mark_refreshable_field_dirty(document.element.body)
 
 
 def _normalize_zip(path: Path) -> None:

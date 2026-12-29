@@ -277,6 +277,9 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
 
     for index, node in enumerate(ir.nodes):
         if node.kind is NodeKind.paragraph:
+            if node.meta.get("is_toc"):
+                # Word 实算刷新后的目录条目（如 "4.3.1 E-R关系图\t15"）不是正文，跳过引用扫描。
+                continue
             if node.level == 1:
                 chapter_match = CHAPTER_HEADING_RE.match(node.text or "")
                 current_chapter = int(chapter_match.group(1)) if chapter_match is not None else None

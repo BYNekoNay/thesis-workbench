@@ -117,6 +117,8 @@ def test_structure_diagnose_captions_and_apply_renumber_with_references(
         assert body["relations_summary"]["duplicate_number"] == 0
         assert body["relations_summary"]["caption_chapter_mismatch"] == 0
         assert body["relations_summary"]["numbering_gap"] == 0
+        assert body["toc_refreshed"] is False
+        assert body["toc_refresh_method"] == "dirty_flag_only"
         assert body["safety"]["media_intact"] is True
         assert body["safety"]["body_deleted_chars"] == 0
         assert body["safety"]["paragraph_count_before"] == body["safety"]["paragraph_count_after"]
