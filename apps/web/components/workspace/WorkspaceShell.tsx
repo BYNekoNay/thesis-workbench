@@ -54,6 +54,14 @@ export function shouldShowApprovedBanner(params: {
   );
 }
 
+export function shouldShowExportPreviewModal(params: {
+  exportPreviewData: unknown | null;
+  exportPreviewOpen?: boolean;
+}): boolean {
+  // 第 4 步进入时会静默预取导出预览以供终审 Checklist 使用，但不得自动弹层。
+  return Boolean(params.exportPreviewData && params.exportPreviewOpen);
+}
+
 export function WorkspaceShell() {
   const loader = useTaskLoader();
   const highlight = useLocatorHighlight();
@@ -707,7 +715,7 @@ export function WorkspaceShell() {
         />
       ) : null}
 
-      {state.exportPreviewData ? (
+      {state.exportPreviewData && shouldShowExportPreviewModal(state) ? (
         <ExportModal
           preview={state.exportPreviewData}
           busy={state.busy !== null}

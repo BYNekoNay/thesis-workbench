@@ -93,6 +93,7 @@ export function useAudit(loader: AuditLoader) {
           relations: null,
           exported: null,
           exportPreviewData: null,
+          exportPreviewOpen: false,
           changeset: null,
           changesetVerify: null,
           conflictGuide: null,

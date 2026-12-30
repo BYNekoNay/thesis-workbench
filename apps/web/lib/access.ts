@@ -31,3 +31,29 @@ export async function openArtifactDownload(
   anchor.click();
   anchor.remove();
 }
+
+/** 拉取自包含 HTML 审计报告并通过 Blob URL 在新标签页打开（可打印/另存）。 */
+export async function openExportReport(taskId: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  const token = apiToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(
+    fileUrl(`/api/v1/tasks/${encodeURIComponent(taskId)}/export-report`),
+    { headers },
+  );
+  if (!response.ok) {
+    throw new Error(`审计报告生成失败（${response.status}）`);
+  }
+  const html = await response.text();
+  const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = blobUrl;
+  anchor.target = "_blank";
+  anchor.rel = "noopener noreferrer";
+  anchor.download = "audit-report.html";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+}

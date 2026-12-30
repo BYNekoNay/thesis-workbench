@@ -256,18 +256,45 @@ def _tbl_pr(table: Any) -> Any:
     return tbl_pr
 
 
+_TBL_PR_ORDER = (
+    "w:tblStyle",
+    "w:tblpPr",
+    "w:tblOverlap",
+    "w:bidiVisual",
+    "w:tblStyleRowBandSize",
+    "w:tblStyleColBandSize",
+    "w:tblW",
+    "w:jc",
+    "w:tblCellSpacing",
+    "w:tblInd",
+    "w:tblBorders",
+    "w:shd",
+    "w:tblLayout",
+    "w:tblCellMar",
+    "w:tblLook",
+    "w:tblCaption",
+    "w:tblDescription",
+)
+_TR_PR_ORDER = (
+    "w:cnfStyle",
+    "w:divId",
+    "w:gridBefore",
+    "w:gridAfter",
+    "w:wBefore",
+    "w:wAfter",
+    "w:cantSplit",
+    "w:trHeight",
+    "w:tblHeader",
+    "w:tblCellSpacing",
+    "w:jc",
+    "w:hidden",
+)
+
+
 def _insert_tbl_borders(tbl_pr: Any, borders: Any) -> None:
-    """按 OOXML 顺序把 tblBorders 放到 tblW/jc/tblInd 之后。"""
-    ordered = (
-        "w:tblStyle",
-        "w:tblpPr",
-        "w:tblW",
-        "w:jc",
-        "w:tblCellSpacing",
-        "w:tblInd",
-    )
+    """按 OOXML 顺序把 tblBorders 放到表级属性正确位置。"""
     anchor = None
-    for tag in ordered:
+    for tag in _TBL_PR_ORDER[: _TBL_PR_ORDER.index("w:tblBorders")]:
         node = tbl_pr.find(qn(tag))
         if node is not None:
             anchor = node
@@ -277,12 +304,54 @@ def _insert_tbl_borders(tbl_pr: Any, borders: Any) -> None:
         anchor.addnext(borders)
 
 
+def _set_table_center_alignment(tbl_pr: Any) -> None:
+    """仅写 w:tblPr/w:jc=center，遵守 OOXML 子节点顺序。"""
+    existing = tbl_pr.find(qn("w:jc"))
+    if existing is not None:
+        existing.set(qn("w:val"), "center")
+        return
+    node = OxmlElement("w:jc")
+    node.set(qn("w:val"), "center")
+    index = _TBL_PR_ORDER.index("w:jc")
+    for child in list(tbl_pr):
+        tag_index = next(
+            (i for i, tag in enumerate(_TBL_PR_ORDER) if child.tag == qn(tag)),
+            len(_TBL_PR_ORDER),
+        )
+        if tag_index > index:
+            child.addprevious(node)
+            return
+    tbl_pr.append(node)
+
+
+def _set_tr_flag(tr_pr: Any, tag: str) -> None:
+    """在 trPr 中写入布尔开关（cantSplit / tblHeader），并去重保持顺序。"""
+    for stale in list(tr_pr.findall(qn(tag))):
+        tr_pr.remove(stale)
+    node = OxmlElement(tag)
+    index = _TR_PR_ORDER.index(tag)
+    for child in list(tr_pr):
+        tag_index = next(
+            (i for i, name in enumerate(_TR_PR_ORDER) if child.tag == qn(name)),
+            len(_TR_PR_ORDER),
+        )
+        if tag_index > index:
+            child.addprevious(node)
+            return
+    tr_pr.append(node)
+
+
 def _set_three_line_borders(table: Any) -> None:
-    """把表格改成三线表：顶线、表头下线、底线，其余框线设为 nil。"""
+    """把表格改成学术三线表：1.5pt 顶/底线、0.75pt 表头栏线，其余框线 nil。
+
+    同步写入表格居中、首行跨页重复表头与全表行禁止跨页截断；只改纯样式 XML，
+    不触碰任何单元格文字、图片或合并结构。
+    """
 
     if not table.rows:
         return
     tbl_pr = _tbl_pr(table)
+    _set_table_center_alignment(tbl_pr)
     existing = tbl_pr.find(qn("w:tblBorders"))
     if existing is not None:
         tbl_pr.remove(existing)
@@ -291,7 +360,7 @@ def _set_three_line_borders(table: Any) -> None:
         node = OxmlElement(f"w:{edge}")
         if edge in {"top", "bottom"}:
             node.set(qn("w:val"), "single")
-            node.set(qn("w:sz"), "8")
+            node.set(qn("w:sz"), "12")
             node.set(qn("w:color"), "000000")
         else:
             node.set(qn("w:val"), "nil")
@@ -309,6 +378,12 @@ def _set_three_line_borders(table: Any) -> None:
             tc_pr = cell._tc.get_or_add_tcPr()
             for node in list(tc_pr.findall(_tc_borders)):
                 tc_pr.remove(node)
+
+    # 首行表头：跨页重复 + 栏目线（0.75pt）。
+    header_tr_pr = table.rows[0]._tr.get_or_add_trPr()
+    _set_tr_flag(header_tr_pr, "w:tblHeader")
+    for row in table.rows:
+        _set_tr_flag(row._tr.get_or_add_trPr(), "w:cantSplit")
 
     # 表头下线是第三条线；放在首行每个单元格的下边框上，不影响其他内部行。
     # 合并表头会让 row.cells 重复返回同一个 tc，按 id(cell._tc) 去重，避免重复写入 tcBorders。
@@ -331,7 +406,7 @@ def _set_three_line_borders(table: Any) -> None:
             tc_pr.insert(0, tc_borders)
         bottom = OxmlElement("w:bottom")
         bottom.set(qn("w:val"), "single")
-        bottom.set(qn("w:sz"), "8")
+        bottom.set(qn("w:sz"), "6")
         bottom.set(qn("w:color"), "000000")
         tc_borders.append(bottom)
 

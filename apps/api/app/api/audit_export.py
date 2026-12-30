@@ -19,11 +19,12 @@
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -38,9 +39,14 @@ from app.models.agent import (
     IssueDecisionRow,
     ModelCallRow,
 )
+from app.persistence.artifacts import load_active_ir
 from app.persistence.model_calls import model_calls_for_task
 from app.persistence.store import TaskStore, canonical_json, sha256_text, utcnow
+from app.storage.local import LocalArtifactStore
 from document_ir import DocumentIR, DocumentParseError
+from rule_engine import PackStatus, RulePack, audit_document
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["audit"])
 
@@ -300,8 +306,15 @@ def _all_events(store: TaskStore, task_id: str) -> list[EventRow]:
 # ------------------------------------------------------------------ 构建
 
 
-def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
-    """构造完整审计记录；REST 接口与导出打包共用同一份数据。"""
+def build_audit_export(
+    session: Session, task_id: str, storage: LocalArtifactStore | None = None
+) -> AuditExportOut:
+    """构造完整审计记录；REST 接口与导出打包共用同一份数据。
+
+    只读的 ``/audit/run`` 不落 Artifact；若任务尚无持久化审计报告，则基于当前
+    已确认规则包与有效基线 DocumentIR 现场计算一次汇总，避免导出报告与终审
+    Checklist 的 P0–P3 数据恒为空。
+    """
     store = TaskStore(session)
     task = store.require_task(task_id)
 
@@ -368,6 +381,20 @@ def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
     model_calls_data = [_model_call_summary(row) for row in model_calls]
 
     latest_audit = audit_reports[-1]["content"] if audit_reports else None
+    if latest_audit is None:
+        try:
+            pack_row = store.current_rule_pack(task_id)
+            if pack_row is not None:
+                pack = RulePack.from_dict(pack_row.content)
+                if pack.status is PackStatus.confirmed:
+                    ir = load_active_ir(session, task_id, storage)
+                    live_report = audit_document(ir, pack)
+                    latest_audit = {
+                        "counts": live_report.counts,
+                        "checksum": live_report.checksum,
+                    }
+        except Exception:
+            logger.warning("live audit fallback failed for task %s", task_id, exc_info=True)
     summary = {
         "artifacts": len(artifacts),
         "documents": len(documents),
@@ -444,11 +471,12 @@ def build_audit_export(session: Session, task_id: str) -> AuditExportOut:
 )
 def export_task_audit(
     task_id: str,
+    request: Request,
     session: SessionDep,
     response: Response,
     download: Annotated[bool, Query(description="加上附件下载头")] = False,
 ) -> AuditExportOut:
-    result = build_audit_export(session, task_id)
+    result = build_audit_export(session, task_id, storage=request.app.state.artifact_store)
     if download:
         safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in task_id)
         response.headers["Content-Disposition"] = (

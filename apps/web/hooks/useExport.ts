@@ -11,17 +11,20 @@ export function useExport(loader: ExportLoader) {
   const { state, dispatch } = useWorkspace();
   const act = useWorkspaceAct();
 
-  async function handleOpenExportPreview() {
+  async function handleOpenExportPreview(openModal = true) {
     const taskId = state.task?.task.id;
     if (!taskId) return;
     await act("读取导出预览", async () => {
       const previewData = await workbench.exportPreview(taskId);
-      dispatch({ type: "patch", patch: { exportPreviewData: previewData } });
+      dispatch({
+        type: "patch",
+        patch: { exportPreviewData: previewData, exportPreviewOpen: openModal },
+      });
     });
   }
 
   const closeExportPreview = () => {
-    dispatch({ type: "patch", patch: { exportPreviewData: null } });
+    dispatch({ type: "patch", patch: { exportPreviewOpen: false } });
   };
 
   async function handleConfirmExport(acknowledgedRisks: boolean) {
@@ -30,7 +33,10 @@ export function useExport(loader: ExportLoader) {
     await act("导出打包", async () => {
       // 只提交导出确认单（透传风险勾选），由用户在待确认里批准后生成导出包。
       await workbench.requestExport(taskId, false, acknowledgedRisks);
-      dispatch({ type: "patch", patch: { exportPreviewData: null } });
+      dispatch({
+        type: "patch",
+        patch: { exportPreviewData: null, exportPreviewOpen: false },
+      });
       await loader.loadTask(taskId);
       dispatch({
         type: "patch",

@@ -5,7 +5,11 @@ import { TaskHeader } from "@/components/task/TaskHeader";
 import { TaskSidebar } from "@/components/task/TaskSidebar";
 import { Launchpad } from "@/components/workspace/Launchpad";
 import { WorkbenchStatusBar } from "@/components/workspace/WorkbenchStatusBar";
-import { shouldShowApprovedBanner, WorkspaceShell } from "@/components/workspace/WorkspaceShell";
+import {
+  shouldShowApprovedBanner,
+  shouldShowExportPreviewModal,
+  WorkspaceShell,
+} from "@/components/workspace/WorkspaceShell";
 import type {
   Artifact,
   AuditReport,
@@ -334,6 +338,25 @@ describe("Workbench shell components", () => {
       shouldShowApprovedBanner({ ...base, step: "export", appliedArtifactId: "a-patched" }),
     ).toBe(false);
     expect(shouldShowApprovedBanner({ ...base, step: "audit", guideKind: "review_required" })).toBe(
+      false,
+    );
+  });
+
+  it("第 4 步静默预取导出预览时不自动弹出导出确认弹层", () => {
+    expect(
+      shouldShowExportPreviewModal({
+        exportPreviewData: { warnings: [] },
+        exportPreviewOpen: false,
+      }),
+    ).toBe(false);
+    expect(shouldShowExportPreviewModal({ exportPreviewData: { warnings: [] } })).toBe(false);
+    expect(
+      shouldShowExportPreviewModal({
+        exportPreviewData: { warnings: [] },
+        exportPreviewOpen: true,
+      }),
+    ).toBe(true);
+    expect(shouldShowExportPreviewModal({ exportPreviewData: null, exportPreviewOpen: true })).toBe(
       false,
     );
   });

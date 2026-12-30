@@ -2995,6 +2995,13 @@
             "title": "Pending Suggestions",
             "type": "integer"
           },
+          "preflight_checks": {
+            "items": {
+              "$ref": "#/components/schemas/PreflightCheckItem"
+            },
+            "title": "Preflight Checks",
+            "type": "array"
+          },
           "redline_diff": {
             "additionalProperties": true,
             "title": "Redline Diff",
@@ -4240,6 +4247,55 @@
           }
         },
         "title": "PatchChangeSetItemsIn",
+        "type": "object"
+      },
+      "PreflightCheckItem": {
+        "properties": {
+          "count": {
+            "default": 0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locator"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "warn",
+              "fail"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "status",
+          "detail"
+        ],
+        "title": "PreflightCheckItem",
         "type": "object"
       },
       "RedeemIn": {
@@ -9857,6 +9913,48 @@
           }
         },
         "summary": "导出预览：将包含哪些文件、是否有未确认/高风险项",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/export-report": {
+      "get": {
+        "operationId": "export_task_report_api_v1_tasks__task_id__export_report_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "生成可打印的自包含交稿审计报告（HTML）",
         "tags": [
           "exports"
         ]

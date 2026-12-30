@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PreflightChecklist } from "@/components/common/PreflightChecklist";
 import { RedlineSummary } from "@/components/common/RedlineSummary";
 import type { ExportPreview } from "@/lib/types";
 import { displayArtifactName } from "@/lib/workspace/display";
@@ -22,7 +23,7 @@ export function ExportModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
+      <div className="w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h3 className="text-base font-semibold text-slate-900">导出打包预览</h3>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-600">
@@ -55,6 +56,8 @@ export function ExportModal({
             </ul>
             <RedlineSummary redline={preview.redline_diff} testId="export-modal-redline" />
           </div>
+
+          <PreflightChecklist checks={preview.preflight_checks ?? []} />
 
           {preview.warnings.length > 0 ? (
             <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-amber-800">

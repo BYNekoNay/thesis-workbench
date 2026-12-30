@@ -18,6 +18,13 @@ from typing import Any
 
 from document_ir import DocumentIR, NodeKind
 from document_ir.layout import CROSS_PAGE_TABLE_RATIO, estimate_layout
+from document_ir.references import (
+    extract_reference_entries,
+    has_fullwidth_reference_marker,
+    has_reference_type_marker,
+    is_web_reference,
+    reference_has_year,
+)
 
 CAPTION_RE = re.compile(r"^\s*(图|表|式)\s*[（(]?(\d+)(?:\s*[-–—.]\s*(\d+))?[）)]?")
 CHAPTER_HEADING_RE = re.compile(r"^\s*(?:第\s*)?(\d+)\s*(?:章)?\s*")
@@ -117,6 +124,8 @@ class RelationIssue:
     locator: str
     node_id: str | None = None
     details: dict[str, Any] = field(default_factory=dict)
+    # 所有关系体检项均为只读告警，工具不自动改写正文文字。
+    auto_fixable: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -126,6 +135,7 @@ class RelationIssue:
             "locator": self.locator,
             "node_id": self.node_id,
             "details": self.details,
+            "auto_fixable": self.auto_fixable,
         }
 
 
@@ -269,6 +279,7 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
     caption_items: list[Caption] = []
     citations: list[Citation] = []
     markers: list[int] = []
+    cited_sequence: list[tuple[int, str, str]] = []
     entries: list[int] = []
     issues: list[RelationIssue] = []
     current_chapter: int | None = None
@@ -403,7 +414,10 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
                     continue
                 if index in reference_indices:
                     continue
-                markers.extend(expand_reference_markers(text))
+                markers_here = expand_reference_markers(text)
+                for marker in markers_here:
+                    cited_sequence.append((marker, node.locator.uri, node.id))
+                markers.extend(markers_here)
 
         for kind, node_kind in OBJECT_KIND.items():
             if node.kind is node_kind:
@@ -598,6 +612,10 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
             )
         )
 
+    # GB/T 7714 文献条目格式只读体检 + 正文首次引用递增核验（绝不自动改字）。
+    issues.extend(_reference_format_issues(ir))
+    issues.extend(_citation_order_issues(cited_sequence))
+
     # 版式估算：只把"可能跨页"标成 needs_review，不冒充精确分页。
     layout = estimate_layout(ir)
     cross_page = 0
@@ -687,6 +705,104 @@ def build_relations(ir: DocumentIR) -> RelationsReport:
         counts=counts,
         checksum=checksum,
     )
+
+
+def _reference_entry_label(number: int | None, index: int) -> str:
+    return f"[{number}]" if number is not None else f"第 {index} 条"
+
+
+def _reference_format_issues(ir: DocumentIR) -> list[RelationIssue]:
+    """GB/T 7714 条目格式只读体检：缺类型标识、全角标识、缺出版年份。"""
+    issues: list[RelationIssue] = []
+    for entry in extract_reference_entries(ir):
+        label = _reference_entry_label(entry.number, entry.index)
+        base_details: dict[str, Any] = {
+            "index": entry.index,
+            "number": entry.number,
+            "auto_fixable": False,
+        }
+        if not has_reference_type_marker(entry.text):
+            issues.append(
+                RelationIssue(
+                    code="reference_missing_type_marker",
+                    severity="P2",
+                    message=(
+                        f"参考文献 {label} 缺少 GB/T 7714 文献类型标识"
+                        "（如 [J]/[M]/[C]/[D]/[N]/[R]/[S]/[P]/[EB/OL]）"
+                    ),
+                    locator=entry.locator,
+                    node_id=entry.node_id,
+                    details=dict(base_details),
+                    auto_fixable=False,
+                )
+            )
+        if has_fullwidth_reference_marker(entry.text):
+            issues.append(
+                RelationIssue(
+                    code="reference_fullwidth_punctuation",
+                    severity="P2",
+                    message=(
+                        f"参考文献 {label} 混用全角方括号或全角字母/数字标识，"
+                        "建议按 GB/T 7714 改为半角写法"
+                    ),
+                    locator=entry.locator,
+                    node_id=entry.node_id,
+                    details=dict(base_details),
+                    auto_fixable=False,
+                )
+            )
+        if not is_web_reference(entry.text) and not reference_has_year(entry.text):
+            issues.append(
+                RelationIssue(
+                    code="reference_missing_year",
+                    severity="P2",
+                    message=f"参考文献 {label} 缺少 4 位出版年份（19xx/20xx）",
+                    locator=entry.locator,
+                    node_id=entry.node_id,
+                    details=dict(base_details),
+                    auto_fixable=False,
+                )
+            )
+    return issues
+
+
+def _citation_order_issues(
+    cited_sequence: list[tuple[int, str, str]],
+) -> list[RelationIssue]:
+    """正文首次引用 [n] 应按递增顺序出现；仅报告不重排正文。"""
+    issues: list[RelationIssue] = []
+    seen: set[int] = set()
+    first_order: list[int] = []
+    max_seen = 0
+    for marker, locator, node_id in cited_sequence:
+        if marker <= 0 or marker in seen:
+            continue
+        seen.add(marker)
+        first_order.append(marker)
+        observed = list(first_order)
+        if marker < max_seen:
+            issues.append(
+                RelationIssue(
+                    code="reference_citation_out_of_order",
+                    severity="P2",
+                    message=(
+                        f"正文首次引用 [{marker}] 出现在 [{max_seen}] 之后，"
+                        "参考文献首次引用序号未按递增顺序出现"
+                    ),
+                    locator=locator,
+                    node_id=node_id,
+                    details={
+                        "marker": marker,
+                        "previous_max": max_seen,
+                        "first_seen_order": observed,
+                        "auto_fixable": False,
+                    },
+                    auto_fixable=False,
+                )
+            )
+        else:
+            max_seen = marker
+    return issues
 
 
 def _reference_section(ir: DocumentIR) -> tuple[list[Any], bool]:

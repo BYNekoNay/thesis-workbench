@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LocatorChip } from "@/components/common/LocatorChip";
 import { Pill } from "@/components/common/Pill";
+import { PreflightChecklist } from "@/components/common/PreflightChecklist";
 import { RedlineSummary } from "@/components/common/RedlineSummary";
 import { DocumentPreview, type PreviewSelectionAction } from "@/components/preview/DocumentPreview";
 import { TextDiffViewer } from "@/components/workspace/TextDiffViewer";
@@ -10,7 +11,7 @@ import { VisualDiffPanel } from "@/components/workspace/VisualDiffPanel";
 import type { ExportController } from "@/hooks/useExport";
 import type { LocatorHighlightController } from "@/hooks/useLocatorHighlight";
 import type { ProposalsController } from "@/hooks/useProposals";
-import { openArtifactDownload } from "@/lib/access";
+import { openArtifactDownload, openExportReport } from "@/lib/access";
 import {
   artifactKindLabel,
   changesetKindLabel,
@@ -59,7 +60,31 @@ export function StepCompareExport({
 }) {
   const { state } = useWorkspace();
   const [compareTab, setCompareTab] = useState<"text" | "visual">("text");
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const previewRequestedRef = useRef(false);
   const task = state.task;
+
+  useEffect(() => {
+    if (!state.task || state.exportPreviewData || state.busy || state.changesetBusy) return;
+    if (previewRequestedRef.current) return;
+    previewRequestedRef.current = true;
+    void exportCtl.handleOpenExportPreview(false);
+  }, [exportCtl, state.busy, state.changesetBusy, state.exportPreviewData, state.task]);
+
+  async function handleOpenReport() {
+    if (!task) return;
+    setReportLoading(true);
+    setReportError(null);
+    try {
+      await openExportReport(task.task.id);
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : "审计报告生成失败");
+    } finally {
+      setReportLoading(false);
+    }
+  }
+
   if (!task) {
     return (
       <section className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
@@ -118,6 +143,13 @@ export function StepCompareExport({
             </span>
           </p>
         ) : null}
+
+        <div className="mt-3">
+          <PreflightChecklist
+            checks={state.exportPreviewData?.preflight_checks ?? []}
+            onLocate={highlight.scrollToLocator}
+          />
+        </div>
 
         <div className="mt-3 grid gap-3 md:grid-cols-2">
           <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
@@ -243,7 +275,21 @@ export function StepCompareExport({
               >
                 直接提交导出确认
               </button>
+              <button
+                type="button"
+                data-testid="open-audit-report"
+                disabled={reportLoading}
+                onClick={() => void handleOpenReport()}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {reportLoading ? "正在生成审计报告…" : "查看/下载审计报告"}
+              </button>
             </div>
+            {reportError ? (
+              <p className="mt-1.5 text-[11px] text-rose-700" role="alert">
+                {reportError}
+              </p>
+            ) : null}
             <p className="mt-2 text-[11px] leading-5 text-slate-500">
               审计计数：P0 {counts.P0} / P1 {counts.P1} / P2 {counts.P2} / P3 {counts.P3}；
               导出前建议先在第 3 步复核残余问题。

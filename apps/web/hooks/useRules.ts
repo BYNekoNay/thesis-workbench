@@ -92,6 +92,7 @@ export function useRules(loader: RulesLoader, chat: RulesChat) {
             relations: null,
             exported: null,
             exportPreviewData: null,
+            exportPreviewOpen: false,
             suggestions: [],
             changeset: null,
             changesetVerify: null,

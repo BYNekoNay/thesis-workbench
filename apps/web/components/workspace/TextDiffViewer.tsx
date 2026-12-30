@@ -106,7 +106,7 @@ export function visibleDiffParagraphs(
 
 const DELETE_CLASS = "bg-red-100 text-red-900 line-through decoration-red-600 decoration-2";
 const INSERT_CLASS =
-  "bg-emerald-100 text-emerald-900 underline decoration-emerald-600 decoration-2";
+  "diff-insert bg-emerald-100 text-emerald-900 underline decoration-emerald-600 decoration-2 dark:bg-emerald-500/20 dark:text-emerald-300";
 
 function keyedSpans(spans: DiffSpan[]): Array<{ key: string; span: DiffSpan }> {
   let cursor = 0;

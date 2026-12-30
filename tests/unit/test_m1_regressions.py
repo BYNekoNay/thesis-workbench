@@ -193,6 +193,9 @@ def test_three_line_borders_writes_single_tc_borders_for_merged_header(tmp_path:
     stale = OxmlElement("w:tcBorders")
     header_tc_pr.append(stale)
     document.save(str(source))
+    original_texts = [
+        [cell.text for cell in row.cells] for row in docx.Document(str(source)).tables[0].rows
+    ]
 
     target = tmp_path / "merged-header-fixed.docx"
     apply_patch(
@@ -210,11 +213,55 @@ def test_three_line_borders_writes_single_tc_borders_for_merged_header(tmp_path:
     )
 
     fixed = docx.Document(str(target))
-    header_row = fixed.tables[0].rows[0]
+    fixed_table = fixed.tables[0]
+    assert [[cell.text for cell in row.cells] for row in fixed_table.rows] == original_texts
+
+    tbl = fixed_table._tbl
+    tbl_pr = tbl.tblPr
+    borders = tbl_pr.find(qn("w:tblBorders"))
+    assert borders is not None
+    edge_expectations = {
+        "top": ("single", "12"),
+        "bottom": ("single", "12"),
+        "left": ("nil", None),
+        "right": ("nil", None),
+        "insideH": ("nil", None),
+        "insideV": ("nil", None),
+    }
+    for edge, (expected_val, expected_sz) in edge_expectations.items():
+        node = borders.find(qn(f"w:{edge}"))
+        assert node is not None, edge
+        assert node.get(qn("w:val")) == expected_val
+        assert node.get(qn("w:sz")) == expected_sz
+        if expected_sz is not None:
+            assert node.get(qn("w:color")) == "000000"
+
+    jc_nodes = tbl_pr.findall(qn("w:jc"))
+    assert len(jc_nodes) == 1
+    assert jc_nodes[0].get(qn("w:val")) == "center"
+    child_tags = [child.tag for child in list(tbl_pr)]
+    assert child_tags.index(qn("w:jc")) < child_tags.index(qn("w:tblBorders"))
+
+    first_tr_pr = fixed_table.rows[0]._tr.get_or_add_trPr()
+    second_tr_pr = fixed_table.rows[1]._tr.get_or_add_trPr()
+    assert len(first_tr_pr.findall(qn("w:tblHeader"))) == 1
+    assert len(first_tr_pr.findall(qn("w:cantSplit"))) == 1
+    assert len(second_tr_pr.findall(qn("w:cantSplit"))) == 1
+    assert not second_tr_pr.findall(qn("w:tblHeader"))
+
+    header_row = fixed_table.rows[0]
     tc_prs = {id(cell._tc): cell._tc.get_or_add_tcPr() for cell in header_row.cells}
     assert len(tc_prs) == 1, "合并表头是同一个 tc"
     for tc_pr in tc_prs.values():
-        assert len(tc_pr.findall(qn("w:tcBorders"))) == 1
+        tc_borders_list = tc_pr.findall(qn("w:tcBorders"))
+        assert len(tc_borders_list) == 1
+        bottom = tc_borders_list[0].find(qn("w:bottom"))
+        assert bottom is not None
+        assert bottom.get(qn("w:val")) == "single"
+        assert bottom.get(qn("w:sz")) == "6"
+        assert bottom.get(qn("w:color")) == "000000"
+    for cell in fixed_table.rows[1].cells:
+        assert not cell._tc.get_or_add_tcPr().findall(qn("w:tcBorders"))
 
 
 # ------------------------------------------------------------------ 9. preview rowspan

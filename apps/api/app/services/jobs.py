@@ -288,8 +288,8 @@ def _exec_export_build(
                 ),
             )
             session.commit()
-        audit = build_audit_export(session, task_id)
-        preview = _preview(store, task, audit, storage=deps.storage)
+        audit = build_audit_export(session, task_id, storage=deps.storage)
+        preview = _preview(store, task, audit, session=session, storage=deps.storage)
         if preview.requires_acknowledgement and not acknowledged_risks:
             raise ConflictError(
                 "导出包包含未确认节点或 P0/P1 风险，请显式确认 acknowledged_risks=true",

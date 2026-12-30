@@ -524,6 +524,7 @@ export type ExportPreviewOut = {
   derived: Record<string, unknown> | null;
   pending_confirmation: Record<string, unknown> | null;
   pending_suggestions: number;
+  preflight_checks?: Array<PreflightCheckItem>;
   redline_diff?: Record<string, unknown>;
   requires_acknowledgement: boolean;
   rule_pack: Record<string, unknown> | null;
@@ -740,6 +741,15 @@ export type ParagraphDiffItem = {
 export type PatchChangeSetItemsIn = {
   decisions?: Array<ChangeSetItemDecisionIn>;
   selected_item_ids?: Array<string> | null;
+};
+
+export type PreflightCheckItem = {
+  count?: number;
+  detail: string;
+  key: string;
+  label: string;
+  locator?: string | null;
+  status: "fail" | "pass" | "warn";
 };
 
 export type RedeemIn = {

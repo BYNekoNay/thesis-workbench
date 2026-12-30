@@ -133,6 +133,7 @@ def test_export_requires_acknowledgement_then_bundles_audit(
         "changes.md",
         "documents/source.docx",
         "documents/result.docx",
+        "reports/audit-report.html",
     }
 
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -207,6 +208,7 @@ def test_export_without_thesis_still_produces_audit_bundle(
         "audit.json",
         "changes.json",
         "changes.md",
+        "reports/audit-report.html",
     }
 
 
@@ -379,3 +381,73 @@ def test_redline_generation_failure_degrades_without_blocking_export(
     assert manifest["redline_diff"]["reason"] == "generation_failed"
     assert manifest["redline_diff"]["error"] == "redline boom"
     assert changes["redline_diff"]["reason"] == "generation_failed"
+
+
+def test_export_preview_reports_seven_item_preflight_checklist(
+    agent_client: TestClient, tmp_path: Path
+) -> None:
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+    preview = agent_client.get(f"/api/v1/tasks/{task_id}/export-preview")
+    assert preview.status_code == 200, preview.text
+    checks = preview.json()["preflight_checks"]
+    assert [item["key"] for item in checks] == [
+        "p0_blockers",
+        "object_integrity",
+        "text_protection",
+        "toc_refresh",
+        "residual_marks",
+        "numbering_closure",
+        "layout_risk",
+    ]
+    for item in checks:
+        assert item["label"]
+        assert item["status"] in {"pass", "warn", "fail"}
+        assert item["detail"]
+        assert isinstance(item["count"], int)
+        assert "locator" in item
+    by_key = {item["key"]: item for item in checks}
+    assert by_key["object_integrity"]["status"] == "pass"
+    assert by_key["text_protection"]["status"] == "pass"
+    assert by_key["text_protection"]["count"] == 0
+    assert "删 0 字 / 增 0 字" in by_key["text_protection"]["detail"]
+
+
+def test_export_preview_and_bundle_include_audit_report(
+    agent_client: TestClient, tmp_path: Path
+) -> None:
+    task_id = _prepare_rules_task(agent_client, tmp_path)
+    preview = agent_client.get(f"/api/v1/tasks/{task_id}/export-preview").json()
+
+    report = agent_client.get(f"/api/v1/tasks/{task_id}/export-report")
+    assert report.status_code == 200, report.text
+    assert report.headers["content-type"].startswith("text/html")
+    html = report.text
+    assert "<!DOCTYPE html>" in html
+    assert "@media print" in html
+    assert "论文规范体检与修复审计报告" in html
+    assert "交稿前 60 秒终审 Checklist（7 项）" in html
+    assert "P0–P3 体检汇总" in html
+    assert "对象零丢失凭证" in html
+    assert preview["source"]["sha256"] in html
+    assert "thesis.docx" in html
+    assert "<script" not in html.lower()
+    assert '"schema_version"' not in html
+
+    created = agent_client.post(
+        f"/api/v1/tasks/{task_id}/exports", json={"acknowledged_risks": True}
+    )
+    assert created.status_code == 201, created.text
+    data = _download(agent_client, created.json()["artifact"]["id"])
+    assert "reports/audit-report.html" in _zip_names(data)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        report_bytes = archive.read("reports/audit-report.html")
+    assert manifest["audit_report"] == "reports/audit-report.html"
+    assert len(manifest["preflight_checks"]) == 7
+    entry = next(
+        item for item in manifest["contents"] if item["name"] == "reports/audit-report.html"
+    )
+    assert entry["sha256"] == hashlib.sha256(report_bytes).hexdigest()
+    bundle_html = report_bytes.decode("utf-8")
+    assert "论文规范体检与修复审计报告" in bundle_html
+    assert "交稿前 60 秒终审 Checklist（7 项）" in bundle_html

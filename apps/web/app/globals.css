@@ -497,6 +497,7 @@ body {
   color: #fca5a5;
 }
 
+[data-theme="dark"] .text-emerald-900,
 [data-theme="dark"] .text-emerald-800,
 [data-theme="dark"] .text-emerald-700,
 [data-theme="dark"] .text-emerald-600 {
@@ -524,6 +525,11 @@ body {
 [data-theme="dark"] .text-indigo-800,
 [data-theme="dark"] .text-indigo-700 {
   color: #a5b4fc;
+}
+
+[data-theme="dark"] .diff-insert {
+  background-color: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
 }
 
 [data-theme="dark"] .border-rose-200,

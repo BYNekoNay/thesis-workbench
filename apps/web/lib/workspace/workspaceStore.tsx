@@ -49,6 +49,7 @@ export type WorkspaceState = {
   relations: RelationsReport | null;
   exported: ExportBundle | null;
   exportPreviewData: ExportPreview | null;
+  exportPreviewOpen: boolean;
   suggestions: Suggestion[];
   suggestionHint: string | null;
   unsupportedArtifact: Artifact | null;
@@ -88,6 +89,7 @@ export const initialWorkspaceState: WorkspaceState = {
   relations: null,
   exported: null,
   exportPreviewData: null,
+  exportPreviewOpen: false,
   suggestions: [],
   suggestionHint: null,
   unsupportedArtifact: null,
@@ -146,6 +148,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         relations: null,
         exported: null,
         exportPreviewData: null,
+        exportPreviewOpen: false,
         edits: [],
         manualItems: [],
         suggestions: [],
