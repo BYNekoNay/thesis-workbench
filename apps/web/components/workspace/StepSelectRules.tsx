@@ -114,7 +114,7 @@ export function StepSelectRules({
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="space-y-3">
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section className="rounded-lg border border-slate-200/80 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900">1. 选规范</h2>
             <button
@@ -192,7 +192,7 @@ export function StepSelectRules({
           ) : null}
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section className="rounded-lg border border-slate-200/80 bg-white p-4">
           <h2 className="text-sm font-semibold text-slate-900">内置规则包库</h2>
           <p className="mt-1 text-xs leading-5 text-slate-600">
             国标、工科、人文社科与校级规范包开箱即用；点击应用后会生成待确认规则包，确认后参与体检与修复。
@@ -230,7 +230,7 @@ export function StepSelectRules({
           </div>
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section className="rounded-lg border border-slate-200/80 bg-white p-4">
           <SpecExtractPanel
             taskId={task.task.id}
             artifacts={task.artifacts}
@@ -238,7 +238,7 @@ export function StepSelectRules({
           />
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section className="rounded-lg border border-slate-200/80 bg-white p-4">
           <h2 className="text-sm font-semibold text-slate-900">涉及变更集的确认单</h2>
           <p className="mt-1 text-xs leading-5 text-slate-600">
             当生产环境要求审批时，确认卡会出现在这里。变更集卡（kind=changeset_review）展示关联

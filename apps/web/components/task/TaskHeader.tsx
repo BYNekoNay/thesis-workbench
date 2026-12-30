@@ -1,90 +1,78 @@
-import type { ReactNode } from "react";
-import type { HealthReport, Task, TaskDetail } from "@/lib/types";
-import { apiBaseUrl } from "@/lib/workbench";
+"use client";
+
+import { type ReactNode, useState } from "react";
+import type { Task, TaskDetail } from "@/lib/types";
+import type { WorkspaceStep } from "@/lib/workspace/workspaceStore";
 import { FileField } from "../common/FileField";
 
+export const WORKBENCH_STEPS: Array<{
+  key: WorkspaceStep;
+  index: string;
+  title: string;
+}> = [
+  { key: "rules", index: "1", title: "选规范" },
+  { key: "write", index: "2", title: "写论文" },
+  { key: "audit", index: "3", title: "体检修复" },
+  { key: "export", index: "4", title: "对比导出" },
+];
+
 export function TaskHeader({
-  health,
   task,
   tasks,
   templateFile,
   thesisFile,
   fileKey,
   busy,
-  error,
-  notice,
+  step,
+  pendingCount,
+  changesetStatus,
+  exportReady,
+  drawerOpen,
   onPickTemplate,
   onPickThesis,
   onUpload,
   onNewTask,
   onCreateTask,
   onSwitchTask,
+  onStepChange,
+  onOpenRules,
+  onToggleDrawer,
   headerExtra,
 }: {
-  health: HealthReport | null;
   task: TaskDetail | null;
   tasks: Task[];
   templateFile: File | null;
   thesisFile: File | null;
   fileKey: number;
   busy: string | null;
-  error: string | null;
-  notice: string | null;
+  step: WorkspaceStep;
+  pendingCount: number;
+  changesetStatus: string | null;
+  exportReady: boolean;
+  drawerOpen: boolean;
   onPickTemplate: (file: File | null) => void;
   onPickThesis: (file: File | null) => void;
   onUpload: () => void;
   onNewTask: () => void;
   onCreateTask: () => void;
   onSwitchTask: (taskId: string) => void;
+  onStepChange: (step: WorkspaceStep) => void;
+  onOpenRules: () => void;
+  onToggleDrawer: () => void;
   headerExtra?: ReactNode;
 }) {
+  const [uploadOpen, setUploadOpen] = useState(false);
+
   return (
     <>
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-            论文规范工作台
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
-            上传论文，直接对话
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            后端 {apiBaseUrl()}；AI 自己调用工具查证，需要外发或写文件时会停下来等你授权。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          {headerExtra}
-          <span
-            className={`h-2.5 w-2.5 rounded-full ${
-              health?.status === "ok"
-                ? "bg-emerald-500"
-                : health?.status === "degraded"
-                  ? "bg-amber-500"
-                  : "bg-rose-500"
-            }`}
-          />
-          <span className="text-slate-600">
-            {health ? `API ${health.status} · ${health.version}` : "API 未连接"}
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-900 text-[11px] font-bold text-white">
+            论
           </span>
-          {task ? (
-            <button
-              type="button"
-              onClick={onNewTask}
-              className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
-            >
-              新建任务
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="create-task"
-              disabled={busy !== null}
-              onClick={onCreateTask}
-              className="rounded bg-slate-900 px-2 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              创建任务
-            </button>
-          )}
+          <span className="hidden text-[13px] font-semibold tracking-tight text-slate-900 sm:inline">
+            论文工作台
+          </span>
           {tasks.length > 0 ? (
             <select
               aria-label="切换历史任务"
@@ -92,7 +80,7 @@ export function TaskHeader({
               onChange={(event) => {
                 if (event.target.value) onSwitchTask(event.target.value);
               }}
-              className="max-w-[220px] rounded border border-slate-300 px-2 py-1 text-xs text-slate-700"
+              className="ml-1 h-7 max-w-[190px] rounded-md border border-slate-200 bg-slate-50 px-1.5 text-[11px] text-slate-600 outline-none transition hover:border-slate-300 focus:border-slate-400"
             >
               <option value="">切换历史任务…</option>
               {tasks.map((item) => (
@@ -102,50 +90,175 @@ export function TaskHeader({
               ))}
             </select>
           ) : null}
+          {task ? (
+            <button
+              type="button"
+              onClick={onNewTask}
+              className="h-7 rounded-md border border-slate-200 px-2 text-[11px] text-slate-600 transition hover:bg-slate-50"
+            >
+              新建任务
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="create-task"
+              disabled={busy !== null}
+              onClick={onCreateTask}
+              className="h-7 rounded-md bg-slate-900 px-2.5 text-[11px] font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
+            >
+              创建任务
+            </button>
+          )}
+        </div>
+
+        <nav
+          aria-label="工作台步骤"
+          className="flex min-w-0 flex-1 items-center justify-center px-1"
+        >
+          <div className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg bg-slate-100 p-0.5 [scrollbar-width:none]">
+            {WORKBENCH_STEPS.map((item) => {
+              const active = step === item.key;
+              const badge =
+                item.key === "rules" && pendingCount > 0
+                  ? `${pendingCount} 条待确认`
+                  : item.key === "audit" && changesetStatus
+                    ? `ChangeSet ${changesetStatus}`
+                    : item.key === "export" && exportReady
+                      ? "导出包可下载"
+                      : null;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  data-testid={`step-${item.key}`}
+                  disabled={!task}
+                  onClick={() => onStepChange(item.key)}
+                  className={`flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
+                    active
+                      ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/80"
+                      : "text-slate-500 hover:bg-white/70 hover:text-slate-800"
+                  } disabled:cursor-not-allowed disabled:opacity-45`}
+                >
+                  <span>
+                    {item.index} {item.title}
+                  </span>
+                  {badge ? (
+                    <span className="max-w-[105px] truncate rounded-full bg-slate-900/5 px-1.5 py-0.5 text-[9px] font-normal text-slate-500">
+                      {badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {task ? (
+            <>
+              <button
+                type="button"
+                data-testid="header-upload-toggle"
+                onClick={() => setUploadOpen(true)}
+                className="h-7 rounded-md border border-slate-200 px-2 text-[11px] text-slate-600 transition hover:bg-slate-50"
+              >
+                上传/替换文件
+              </button>
+              <button
+                type="button"
+                data-testid="header-open-rules"
+                onClick={onOpenRules}
+                className="h-7 rounded-md border border-slate-200 px-2 text-[11px] text-slate-600 transition hover:bg-slate-50"
+                title="规则包快捷入口"
+              >
+                规则包
+              </button>
+            </>
+          ) : null}
+          {headerExtra}
+          {task ? (
+            <button
+              type="button"
+              data-testid="toggle-drawer"
+              onClick={onToggleDrawer}
+              aria-expanded={drawerOpen}
+              title={drawerOpen ? "收起右侧抽屉" : "打开右侧抽屉：对话 Agent / 润色建议 / 修改提案"}
+              className={`h-7 rounded-md border px-2 text-[11px] font-medium transition ${
+                drawerOpen
+                  ? "border-slate-900 bg-slate-900 text-white"
+                  : "border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              AI 助手
+            </button>
+          ) : null}
         </div>
       </header>
 
-      {error ? (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-          {error}
-        </div>
-      ) : null}
-      {notice ? (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-          {notice}
-        </div>
-      ) : null}
-
-      <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-        <div className="flex flex-wrap items-end gap-3">
-          <FileField
-            key={`template-${fileKey}`}
-            label="学校模板（.docx）"
-            accept=".docx"
-            file={templateFile}
-            onPick={onPickTemplate}
-          />
-          <FileField
-            key={`thesis-${fileKey}`}
-            label="论文原稿（.docx / .pdf）"
-            accept=".docx,.pdf"
-            file={thesisFile}
-            inputId="thesis-file-input"
-            onPick={onPickThesis}
-          />
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={onUpload}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+      {task && uploadOpen ? (
+        <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-900/35 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="上传或替换文件"
+            className="w-full max-w-xl rounded-xl border border-slate-200 bg-white p-4 shadow-2xl"
           >
-            {busy === "上传文件" ? "上传并解析中…" : "上传并解析"}
-          </button>
-          <p className="min-w-0 flex-1 truncate text-[11px] text-slate-500">
-            {task ? `当前任务：${task.task.goal}` : "还没有任务：选好文件点上传，会自动创建一个。"}
-          </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">上传 / 替换文件</h2>
+                <p className="mt-1 text-[11px] leading-5 text-slate-500">
+                  为当前任务补充或替换学校模板与论文原稿；既有版本会保留在左侧版本历史中。
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭上传弹窗"
+                onClick={() => setUploadOpen(false)}
+                className="rounded-md px-1.5 py-0.5 text-xs text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <FileField
+                key={`template-${fileKey}`}
+                label="学校模板（.docx）"
+                accept=".docx"
+                file={templateFile}
+                onPick={onPickTemplate}
+              />
+              <FileField
+                key={`thesis-${fileKey}`}
+                label="论文原稿（.docx / .pdf）"
+                accept=".docx,.pdf"
+                file={thesisFile}
+                inputId="thesis-file-input"
+                onPick={onPickThesis}
+              />
+            </div>
+            <div className="mt-4 flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setUploadOpen(false)}
+                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => {
+                  onUpload();
+                  setUploadOpen(false);
+                }}
+                className="rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {busy === "上传文件" ? "上传并解析中…" : "上传并解析"}
+              </button>
+            </div>
+          </div>
         </div>
-      </section>
+      ) : null}
     </>
   );
 }

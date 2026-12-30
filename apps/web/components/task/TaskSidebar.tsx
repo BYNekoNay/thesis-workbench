@@ -1,42 +1,103 @@
-import { openArtifactDownload } from "@/lib/access";
-import type { Artifact, TaskDetail } from "@/lib/types";
-import { fileUrl } from "@/lib/workbench";
-import { Pill, STEP_STATUS, TASK_STATUS, taskTone } from "../common/Pill";
+"use client";
 
-function isPreviewable(artifact: Artifact): boolean {
-  return (artifact.filename ?? "").toLowerCase().endsWith(".docx");
+import { useMemo } from "react";
+import { openArtifactDownload } from "@/lib/access";
+import type { Artifact, PreviewDocument, Task, TaskDetail } from "@/lib/types";
+import { fileUrl } from "@/lib/workbench";
+import { versionArtifactsOf } from "@/lib/workspace/selectors";
+import { Pill, TASK_STATUS, taskTone } from "../common/Pill";
+
+const VERSION_LABEL: Record<string, string> = {
+  source_file: "原稿",
+  edited_docx: "修改稿",
+  patched_docx: "排版稿",
+  rewritten_docx: "润色稿",
+  redline_docx: "红线稿",
+};
+
+export type PreviewOutlineEntry = {
+  locator: string;
+  text: string;
+  level: number;
+};
+
+export function extractPreviewOutline(preview: PreviewDocument | null): PreviewOutlineEntry[] {
+  if (!preview) return [];
+  const entries: PreviewOutlineEntry[] = [];
+  for (const block of preview.blocks) {
+    if (block.kind !== "heading" || !block.locator) continue;
+    const text = (block.text ?? "").trim();
+    if (!text) continue;
+    entries.push({
+      locator: block.locator,
+      text,
+      level: Math.max(1, Math.min(block.level ?? 1, 4)),
+    });
+  }
+  return entries;
 }
 
-function ArtifactRow({
+function artifactMetaTitle(artifact: Artifact): string {
+  return `${artifact.kind} · ${artifact.origin} · sha256 ${artifact.sha256} · ${artifact.size_bytes} B${
+    artifact.role ? ` · 角色 ${artifact.role}` : ""
+  }`;
+}
+
+function isPreviewable(artifact: Artifact): boolean {
+  return (artifact.filename ?? artifact.name ?? "").toLowerCase().endsWith(".docx");
+}
+
+function VersionRow({
   artifact,
-  onPreview,
+  active,
+  activatable,
+  onPreviewArtifact,
+  onActivateArtifact,
 }: {
   artifact: Artifact;
-  onPreview: (artifact: Artifact) => void;
+  active: boolean;
+  activatable: boolean;
+  onPreviewArtifact: (artifact: Artifact) => void;
+  onActivateArtifact: (artifact: Artifact) => void;
 }) {
-  const previewable = artifact.kind === "source_file" && isPreviewable(artifact);
+  const previewable = isPreviewable(artifact);
   return (
-    <li className="flex flex-wrap items-center justify-between gap-2 py-2">
-      <div className="min-w-0">
-        <p className="truncate text-sm font-medium text-slate-800">{artifact.name}</p>
-        <p className="text-xs text-slate-500">
-          {artifact.kind} · {artifact.origin} · {artifact.sha256.slice(0, 12)} ·{" "}
-          {artifact.size_bytes} B{artifact.role ? ` · 角色 ${artifact.role}` : ""}
-        </p>
+    <li
+      title={artifactMetaTitle(artifact)}
+      className={`rounded-md border px-2 py-1.5 ${
+        active ? "border-emerald-200 bg-emerald-50/60" : "border-slate-200 bg-white"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-1.5">
+        <span className="min-w-0 truncate text-[11px] font-medium text-slate-800">
+          {VERSION_LABEL[artifact.kind] ?? artifact.kind}
+          {activatable ? "" : " · 只读"}
+        </span>
+        {active ? <Pill tone="green">当前</Pill> : null}
       </div>
-      <div className="flex items-center gap-2">
-        {previewable ? (
+      <p className="mt-0.5 truncate text-[10px] text-slate-400">{artifact.name}</p>
+      <div className="mt-1 flex flex-wrap items-center gap-1">
+        <button
+          type="button"
+          disabled={!previewable}
+          title={previewable ? "在线预览此版本" : "仅支持 DOCX 版本在线预览，PDF 请下载后查看"}
+          onClick={() => onPreviewArtifact(artifact)}
+          className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          预览
+        </button>
+        {activatable && !active ? (
           <button
             type="button"
-            onClick={() => onPreview(artifact)}
-            className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+            onClick={() => onActivateArtifact(artifact)}
+            className="rounded border border-emerald-300 px-1.5 py-0.5 text-[10px] text-emerald-700 hover:bg-emerald-50"
           >
-            阅读
+            回到此版本
           </button>
         ) : null}
         {artifact.download_path ? (
           <a
-            className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+            className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50"
             href={fileUrl(artifact.download_path)}
             onClick={(event) => {
               event.preventDefault();
@@ -51,191 +112,224 @@ function ArtifactRow({
   );
 }
 
-const VERSION_KINDS = new Set(["source_file", "edited_docx", "patched_docx", "rewritten_docx"]);
-
-const VERSION_LABEL: Record<string, string> = {
-  source_file: "原稿",
-  edited_docx: "修改稿",
-  patched_docx: "排版稿",
-  rewritten_docx: "润色稿",
-};
-
-function VersionList({
-  task,
-  onPreviewArtifact,
-  onActivateArtifact,
-}: {
-  task: TaskDetail;
-  onPreviewArtifact: (artifact: Artifact) => void;
-  onActivateArtifact: (artifact: Artifact) => void;
-}) {
-  const versions = task.artifacts
-    .filter(
-      (item) => VERSION_KINDS.has(item.kind) && item.download_path && item.origin !== "inline",
-    )
-    .sort((a, b) => a.created_at.localeCompare(b.created_at));
-  if (versions.length === 0) return null;
-
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <h2 className="text-sm font-semibold text-slate-900">版本历史</h2>
-      <p className="mt-1 text-[11px] text-slate-500">预览与导出使用当前版本</p>
-      <ul className="mt-2 space-y-2">
-        {versions.map((artifact) => {
-          const active = artifact.id === task.task.active_artifact_id;
-          const previewable = isPreviewable(artifact);
-          return (
-            <li
-              key={artifact.id}
-              className={`rounded-lg border p-2 ${
-                active ? "border-emerald-300 bg-emerald-50/60" : "border-slate-200"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <p className="min-w-0 truncate text-xs font-medium text-slate-800">
-                  {VERSION_LABEL[artifact.kind] ?? artifact.kind} · {artifact.name}
-                </p>
-                {active ? <Pill tone="green">当前</Pill> : null}
-              </div>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                {artifact.created_at.slice(0, 19).replace("T", " ")} · {artifact.sha256.slice(0, 8)}
-              </p>
-              <div className="mt-1 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={!previewable}
-                  title={
-                    previewable ? "在线预览此版本" : "仅支持 DOCX 版本在线预览，PDF 请下载后查看"
-                  }
-                  onClick={() => onPreviewArtifact(artifact)}
-                  className="rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  预览
-                </button>
-                {!active ? (
-                  <button
-                    type="button"
-                    onClick={() => onActivateArtifact(artifact)}
-                    className="rounded border border-emerald-300 px-2 py-1 text-[11px] text-emerald-700 hover:bg-emerald-50"
-                  >
-                    回到此版本
-                  </button>
-                ) : null}
-                {artifact.download_path ? (
-                  <a
-                    className="rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
-                    href={fileUrl(artifact.download_path)}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      void openArtifactDownload(artifact.id, artifact.download_path);
-                    }}
-                  >
-                    下载
-                  </a>
-                ) : null}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
 export function TaskSidebar({
   task,
+  tasks,
+  preview,
+  collapsed,
+  onToggleCollapsed,
+  onSwitchTask,
   onPreviewArtifact,
   onActivateArtifact,
+  onFocusLocator,
   onOpenRules,
   onPauseTask,
   onResumeTask,
 }: {
-  task: TaskDetail;
+  task: TaskDetail | null;
+  tasks: Task[];
+  preview: PreviewDocument | null;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+  onSwitchTask: (taskId: string) => void;
   onPreviewArtifact: (artifact: Artifact) => void;
   onActivateArtifact: (artifact: Artifact) => void;
-  onOpenRules: () => void;
-  onPauseTask: () => void;
-  onResumeTask: () => void;
+  onFocusLocator: (locator: string) => void;
+  onOpenRules?: () => void;
+  onPauseTask?: () => void;
+  onResumeTask?: () => void;
 }) {
+  const versionRows = useMemo(() => {
+    if (!task) return [];
+    const versions = versionArtifactsOf(task).map((artifact) => ({
+      artifact,
+      activatable: true,
+    }));
+    const redlines = task.artifacts
+      .filter(
+        (item) =>
+          item.kind === "redline_docx" && Boolean(item.download_path) && item.origin !== "inline",
+      )
+      .map((artifact) => ({ artifact, activatable: false }));
+    return [...versions, ...redlines];
+  }, [task]);
+  const outline = useMemo(() => extractPreviewOutline(preview), [preview]);
+  const history = useMemo(() => tasks.slice(0, 12), [tasks]);
+
   return (
-    <aside className="flex flex-col gap-3 lg:min-h-0 lg:overflow-y-auto">
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <p className="text-[11px] uppercase tracking-wide text-slate-500">任务</p>
-        <p className="mt-1 text-sm font-medium text-slate-900">{task.task.goal}</p>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Pill tone={taskTone(task.task.status)}>
-            {TASK_STATUS[task.task.status] ?? task.task.status}
-          </Pill>
-          {task.task.content_review ? <Pill tone="blue">含润色</Pill> : null}
-          {task.task.status === "paused" ? (
-            <button
-              type="button"
-              onClick={onResumeTask}
-              className="rounded border border-emerald-300 px-2 py-1 text-[11px] text-emerald-700 hover:bg-emerald-50"
-            >
-              继续任务
-            </button>
-          ) : task.task.status === "running" ? (
-            <button
-              type="button"
-              onClick={onPauseTask}
-              className="rounded border border-amber-300 px-2 py-1 text-[11px] text-amber-700 hover:bg-amber-50"
-            >
-              暂停任务
-            </button>
-          ) : null}
+    <aside
+      data-testid="workbench-sidebar"
+      data-collapsed={collapsed ? "true" : "false"}
+      className={`flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white transition-[width] duration-150 ${
+        collapsed ? "w-11" : "w-60"
+      }`}
+    >
+      {collapsed ? (
+        <div className="flex h-full flex-col items-center gap-2 py-2">
           <button
             type="button"
-            onClick={onOpenRules}
-            className="ml-auto rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+            aria-label="展开工作台边栏"
+            aria-expanded={false}
+            onClick={onToggleCollapsed}
+            className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-xs text-slate-500 hover:bg-slate-50 hover:text-slate-800"
           >
-            规则包
+            »
           </button>
+          <span className="mt-2 text-[10px] font-medium tracking-[0.22em] text-slate-400 [writing-mode:vertical-rl]">
+            工作台
+          </span>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-slate-100 px-2.5">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
+              工作台
+            </span>
+            <button
+              type="button"
+              aria-label="收起工作台边栏"
+              aria-expanded={true}
+              onClick={onToggleCollapsed}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-xs text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              «
+            </button>
+          </div>
 
-      {task.steps.length > 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <h2 className="text-sm font-semibold text-slate-900">流水线步骤</h2>
-          <ol className="mt-2 space-y-1">
-            {task.steps.map((step) => (
-              <li key={step.id} className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-slate-600">
-                  {step.seq}. {step.name}
-                </span>
-                <Pill
-                  tone={
-                    step.status === "completed"
-                      ? "green"
-                      : step.status === "failed"
-                        ? "red"
-                        : step.status === "running"
-                          ? "blue"
-                          : "slate"
-                  }
-                >
-                  {STEP_STATUS[step.status] ?? step.status}
-                </Pill>
-              </li>
-            ))}
-          </ol>
-        </div>
-      ) : null}
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
+            {task ? (
+              <>
+                <section className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      任务
+                    </span>
+                    <Pill tone={taskTone(task.task.status)}>
+                      {TASK_STATUS[task.task.status] ?? task.task.status}
+                    </Pill>
+                  </div>
+                  <p
+                    className="truncate text-[11px] font-medium text-slate-700"
+                    title={task.task.goal}
+                  >
+                    {task.task.goal}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {task.task.content_review ? <Pill tone="blue">含润色</Pill> : null}
+                    {task.task.status === "paused" && onResumeTask ? (
+                      <button
+                        type="button"
+                        onClick={onResumeTask}
+                        className="rounded border border-emerald-300 px-1.5 py-0.5 text-[10px] text-emerald-700 hover:bg-emerald-50"
+                      >
+                        继续任务
+                      </button>
+                    ) : task.task.status === "running" && onPauseTask ? (
+                      <button
+                        type="button"
+                        onClick={onPauseTask}
+                        className="rounded border border-amber-300 px-1.5 py-0.5 text-[10px] text-amber-700 hover:bg-amber-50"
+                      >
+                        暂停任务
+                      </button>
+                    ) : null}
+                    {onOpenRules ? (
+                      <button
+                        type="button"
+                        onClick={onOpenRules}
+                        className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50"
+                      >
+                        规则包
+                      </button>
+                    ) : null}
+                  </div>
+                </section>
 
-      <VersionList
-        task={task}
-        onPreviewArtifact={onPreviewArtifact}
-        onActivateArtifact={onActivateArtifact}
-      />
+                <section className="border-t border-slate-100 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-[11px] font-semibold text-slate-700">文档版本切换</h2>
+                    <span className="text-[10px] text-slate-400">{versionRows.length}</span>
+                  </div>
+                  {versionRows.length > 0 ? (
+                    <ul className="mt-1.5 space-y-1.5">
+                      {versionRows.map(({ artifact, activatable }) => (
+                        <VersionRow
+                          key={artifact.id}
+                          artifact={artifact}
+                          active={artifact.id === task.task.active_artifact_id}
+                          activatable={activatable}
+                          onPreviewArtifact={onPreviewArtifact}
+                          onActivateArtifact={onActivateArtifact}
+                        />
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1.5 text-[10px] leading-4 text-slate-400">暂无文档版本</p>
+                  )}
+                </section>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">产物</h2>
-        <ul className="mt-1 divide-y divide-slate-100">
-          {task.artifacts.map((artifact) => (
-            <ArtifactRow key={artifact.id} artifact={artifact} onPreview={onPreviewArtifact} />
-          ))}
-        </ul>
-      </div>
+                <section className="border-t border-slate-100 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-[11px] font-semibold text-slate-700">文档目录大纲</h2>
+                    <span className="text-[10px] text-slate-400">{outline.length}</span>
+                  </div>
+                  {outline.length > 0 ? (
+                    <ul className="mt-1.5 space-y-0.5" data-testid="sidebar-outline">
+                      {outline.map((entry) => (
+                        <li key={`${entry.locator}-${entry.text}`}>
+                          <button
+                            type="button"
+                            title={`${entry.locator} · ${entry.text}`}
+                            onClick={() => onFocusLocator(entry.locator)}
+                            className="block w-full truncate rounded px-1.5 py-0.5 text-left text-[10px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+                            style={{ paddingLeft: `${6 + Math.min(entry.level - 1, 3) * 9}px` }}
+                          >
+                            {entry.text}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1.5 text-[10px] leading-4 text-slate-400">
+                      暂无目录大纲；上传并预览论文后自动提取标题块。
+                    </p>
+                  )}
+                </section>
+              </>
+            ) : (
+              <section>
+                <h2 className="text-[11px] font-semibold text-slate-700">最近任务</h2>
+                {history.length > 0 ? (
+                  <ul className="mt-1.5 space-y-1">
+                    {history.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => onSwitchTask(item.id)}
+                          className="block w-full rounded-md border border-slate-200 px-2 py-1.5 text-left transition hover:border-slate-300 hover:bg-slate-50"
+                        >
+                          <span className="block truncate text-[11px] text-slate-600">
+                            {item.goal}
+                          </span>
+                          <span className="mt-0.5 flex items-center gap-1.5">
+                            <Pill tone={taskTone(item.status)}>
+                              {TASK_STATUS[item.status] ?? item.status}
+                            </Pill>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1.5 text-[10px] leading-4 text-slate-400">
+                    暂无历史任务，从中间启动台开始。
+                  </p>
+                )}
+              </section>
+            )}
+          </div>
+        </>
+      )}
     </aside>
   );
 }

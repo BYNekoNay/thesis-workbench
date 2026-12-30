@@ -57,6 +57,7 @@ function sourceLabel(source: string | undefined): { text: string; tone: string }
 
 export function UsageSummaryDialog({
   taskId,
+  compact = false,
   initialOpen = false,
   initialFocusRedeem = false,
   initialSummary = null,
@@ -68,6 +69,7 @@ export function UsageSummaryDialog({
   initialRedeemError = null,
 }: {
   taskId: string | null;
+  compact?: boolean;
   initialOpen?: boolean;
   initialFocusRedeem?: boolean;
   initialSummary?: UsageSummaryOut | null;
@@ -143,16 +145,24 @@ export function UsageSummaryDialog({
         type="button"
         data-testid="usage-badge"
         onClick={openFromBadge}
-        className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50"
+        className={`inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-50 ${
+          compact ? "h-7 px-2 text-[11px]" : "px-2.5 py-1"
+        }`}
         title="查看个人额度钱包与 AI Token 用量明细"
       >
         <span className="font-medium">Token</span>
-        <span className="font-mono text-[11px]">
-          {balance !== null ? `余额 ${formatInt(balance)} · ` : ""}
-          {taskId && taskTotal !== null
-            ? `本任务 ${formatInt(taskTotal)} · 个人累计 ${formatInt(personalTotal)}`
-            : `个人累计 ${formatInt(personalTotal)}`}
-        </span>
+        {compact ? (
+          balance !== null ? (
+            <span className="font-mono text-[10px]">{formatInt(balance)}</span>
+          ) : null
+        ) : (
+          <span className="font-mono text-[11px]">
+            {balance !== null ? `余额 ${formatInt(balance)} · ` : ""}
+            {taskId && taskTotal !== null
+              ? `本任务 ${formatInt(taskTotal)} · 个人累计 ${formatInt(personalTotal)}`
+              : `个人累计 ${formatInt(personalTotal)}`}
+          </span>
+        )}
         <span aria-hidden="true" className="text-slate-400">
           ▾
         </span>

@@ -84,7 +84,7 @@ export function StepWriteThesisView({
 
   return (
     <div className="space-y-4">
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="rounded-lg border border-slate-200/80 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">2. 写论文</h2>
@@ -214,7 +214,7 @@ export function StepWriteThesisView({
             onSelect={onSelect}
             onChange={onChange}
           />
-          <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <section className="min-w-0 rounded-lg border border-slate-200/80 bg-white p-4">
             <DraftBlockEditor
               doc={localDoc}
               selected={selected}

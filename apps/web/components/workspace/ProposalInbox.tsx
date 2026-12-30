@@ -69,7 +69,7 @@ export function ProposalInbox({
   }
 
   return (
-    <aside className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+    <aside className="flex h-full min-h-0 flex-col overflow-hidden bg-white">
       <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2">
         <div className="flex flex-wrap gap-1">
           {TABS.map((tab) => (

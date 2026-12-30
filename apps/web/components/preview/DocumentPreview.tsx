@@ -47,8 +47,8 @@ export function DocumentPreview({
   const appliedCount = edits.filter((edit) => edit.status === "applied").length;
 
   return (
-    <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-200 px-4 py-3">
+    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200/80 bg-slate-100/80">
+      <div className="shrink-0 border-b border-slate-200 bg-white/95 px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-baseline gap-2">
             <h2 className="text-sm font-semibold text-slate-900">论文预览</h2>
@@ -167,101 +167,111 @@ export function DocumentPreview({
         )}
       </div>
 
-      <div ref={previewScrollRef} className="flex-1 overflow-y-auto px-6 py-4">
+      <div ref={previewScrollRef} className="flex-1 overflow-y-auto bg-slate-100/80 px-4 py-5">
         {locatorMiss ? (
-          <p className="mx-auto mb-2 w-fit rounded-full bg-slate-100 px-3 py-1 text-[11px] text-slate-500">
+          <p className="mx-auto mb-2 w-fit rounded-full bg-white/90 px-3 py-1 text-[11px] text-slate-500 shadow-sm">
             预览中找不到 {locatorMiss}（可能是节属性、页眉页脚或空段落）
           </p>
         ) : null}
         {preview ? (
-          preview.blocks.map((block) => {
-            const blockEdits = block.locator
-              ? openEdits.filter((edit) => edit.locator === block.locator)
-              : [];
-            const pendingEdits = blockEdits.filter((edit) => edit.status === "pending");
-            const acceptedEdits = blockEdits.filter((edit) => edit.status === "accepted");
-            const appliedEdits = blockEdits.filter((edit) => edit.status === "applied");
-            const tint =
-              appliedEdits.length > 0
-                ? "bg-emerald-50 ring-1 ring-emerald-400"
-                : acceptedEdits.length > 0
-                  ? "bg-emerald-50/60 ring-1 ring-emerald-300"
-                  : pendingEdits.length > 0
-                    ? "bg-rose-50 ring-1 ring-rose-300"
-                    : block.locator && block.locator === highlightLocator
-                      ? "bg-amber-100 ring-1 ring-amber-300"
-                      : "bg-transparent";
-            return (
-              <div
-                key={block.seq}
-                data-locator={block.locator}
-                className={`rounded px-1 transition-colors duration-700 ${tint}`}
-              >
-                <PreviewBlockView block={block} taskId={taskId} artifactId={preview.artifact_id} />
-                {pendingEdits.map((pendingEdit) => (
-                  <div
-                    key={pendingEdit.id}
-                    className="mb-3 rounded-lg border border-rose-200 bg-rose-50/70 p-2.5"
-                  >
-                    <p className="text-[11px] font-medium text-rose-700">
-                      {pendingEdit.operation === "delete"
-                        ? "AI 建议删除这一段"
-                        : pendingEdit.operation === "set_style"
-                          ? "AI 建议设为标题样式"
-                          : pendingEdit.operation === "rewrite_textbox"
-                            ? "AI 建议修改图形文本框里的题注"
-                            : "AI 建议修改这一段"}
-                    </p>
-                    {pendingEdit.operation === "set_style" ? null : (
-                      <p className="mt-1 text-xs leading-6 text-rose-700 line-through">
-                        {pendingEdit.original || "（空段落）"}
+          <div className="mx-auto min-h-full max-w-[820px] rounded-sm bg-white px-7 py-8 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_14px_36px_-18px_rgba(15,23,42,0.28)] ring-1 ring-slate-200/80">
+            {preview.blocks.map((block) => {
+              const blockEdits = block.locator
+                ? openEdits.filter((edit) => edit.locator === block.locator)
+                : [];
+              const pendingEdits = blockEdits.filter((edit) => edit.status === "pending");
+              const acceptedEdits = blockEdits.filter((edit) => edit.status === "accepted");
+              const appliedEdits = blockEdits.filter((edit) => edit.status === "applied");
+              const tint =
+                appliedEdits.length > 0
+                  ? "bg-emerald-50 ring-1 ring-emerald-400"
+                  : acceptedEdits.length > 0
+                    ? "bg-emerald-50/60 ring-1 ring-emerald-300"
+                    : pendingEdits.length > 0
+                      ? "bg-rose-50 ring-1 ring-rose-300"
+                      : block.locator && block.locator === highlightLocator
+                        ? "bg-amber-100 ring-1 ring-amber-300"
+                        : "bg-transparent";
+              return (
+                <div
+                  key={block.seq}
+                  data-locator={block.locator}
+                  className={`rounded px-1 transition-colors duration-700 ${tint}`}
+                >
+                  <PreviewBlockView
+                    block={block}
+                    taskId={taskId}
+                    artifactId={preview.artifact_id}
+                  />
+                  {pendingEdits.map((pendingEdit) => (
+                    <div
+                      key={pendingEdit.id}
+                      className="mb-3 rounded-lg border border-rose-200 bg-rose-50/70 p-2.5"
+                    >
+                      <p className="text-[11px] font-medium text-rose-700">
+                        {pendingEdit.operation === "delete"
+                          ? "AI 建议删除这一段"
+                          : pendingEdit.operation === "set_style"
+                            ? "AI 建议设为标题样式"
+                            : pendingEdit.operation === "rewrite_textbox"
+                              ? "AI 建议修改图形文本框里的题注"
+                              : "AI 建议修改这一段"}
                       </p>
-                    )}
-                    {pendingEdit.operation === "delete" ? (
-                      <p className="text-xs leading-6 text-slate-500">（整段删除）</p>
-                    ) : pendingEdit.operation === "set_style" ? (
-                      <p className="text-xs leading-6 text-emerald-700">
-                        改为「{pendingEdit.suggested}」，文字不变
-                      </p>
-                    ) : (
-                      <p className="text-xs leading-6 text-emerald-700">{pendingEdit.suggested}</p>
-                    )}
-                    {pendingEdit.reason ? (
-                      <p className="mt-1 text-[11px] text-slate-500">理由：{pendingEdit.reason}</p>
-                    ) : null}
-                    <div className="mt-1.5 flex gap-2">
-                      <button
-                        type="button"
-                        disabled={busyEditId === pendingEdit.id}
-                        onClick={() => onDecideEdit(pendingEdit, "accepted")}
-                        className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                      >
-                        {busyEditId === pendingEdit.id ? "处理中…" : "接受修改"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyEditId === pendingEdit.id}
-                        onClick={() => onDecideEdit(pendingEdit, "rejected")}
-                        className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                      >
-                        拒绝
-                      </button>
+                      {pendingEdit.operation === "set_style" ? null : (
+                        <p className="mt-1 text-xs leading-6 text-rose-700 line-through">
+                          {pendingEdit.original || "（空段落）"}
+                        </p>
+                      )}
+                      {pendingEdit.operation === "delete" ? (
+                        <p className="text-xs leading-6 text-slate-500">（整段删除）</p>
+                      ) : pendingEdit.operation === "set_style" ? (
+                        <p className="text-xs leading-6 text-emerald-700">
+                          改为「{pendingEdit.suggested}」，文字不变
+                        </p>
+                      ) : (
+                        <p className="text-xs leading-6 text-emerald-700">
+                          {pendingEdit.suggested}
+                        </p>
+                      )}
+                      {pendingEdit.reason ? (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          理由：{pendingEdit.reason}
+                        </p>
+                      ) : null}
+                      <div className="mt-1.5 flex gap-2">
+                        <button
+                          type="button"
+                          disabled={busyEditId === pendingEdit.id}
+                          onClick={() => onDecideEdit(pendingEdit, "accepted")}
+                          className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {busyEditId === pendingEdit.id ? "处理中…" : "接受修改"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyEditId === pendingEdit.id}
+                          onClick={() => onDecideEdit(pendingEdit, "rejected")}
+                          className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                        >
+                          拒绝
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-                {acceptedEdits.map((acceptedEdit) => (
-                  <p key={acceptedEdit.id} className="mb-3 ml-1 text-[11px] text-emerald-700">
-                    已接受，点上方「应用已接受的修改」写入副本
-                  </p>
-                ))}
-                {appliedEdits.map((appliedEdit) => (
-                  <p key={appliedEdit.id} className="mb-3 ml-1 text-[11px] text-emerald-700">
-                    已写入副本
-                  </p>
-                ))}
-              </div>
-            );
-          })
+                  ))}
+                  {acceptedEdits.map((acceptedEdit) => (
+                    <p key={acceptedEdit.id} className="mb-3 ml-1 text-[11px] text-emerald-700">
+                      已接受，点上方「应用已接受的修改」写入副本
+                    </p>
+                  ))}
+                  {appliedEdits.map((appliedEdit) => (
+                    <p key={appliedEdit.id} className="mb-3 ml-1 text-[11px] text-emerald-700">
+                      已写入副本
+                    </p>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
         ) : unsupportedArtifact ? (
           <div className="mt-20 flex flex-col items-center gap-3 text-center">
             <p className="text-sm text-slate-600">

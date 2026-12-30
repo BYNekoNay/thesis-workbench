@@ -159,7 +159,7 @@ export function StepAuditFix({
     const verify = state.changesetVerify?.changeset_id === cs.id ? state.changesetVerify : null;
     return (
       <section
-        className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        className="rounded-lg border border-slate-200/80 bg-white p-4"
         data-testid="changeset-panel"
       >
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -414,7 +414,7 @@ export function StepAuditFix({
       <StructureOutlineCard controller={structure} onLocate={highlight.scrollToLocator} />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
         <div className="space-y-3">
-          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <section className="rounded-lg border border-slate-200/80 bg-white p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">3. 体检勾选修复</h2>
               <div className="flex gap-2">
@@ -561,7 +561,7 @@ export function StepAuditFix({
 
           {changeset ? renderChangesetPanel(changeset) : null}
 
-          <details className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <details className="rounded-lg border border-slate-200/80 bg-white p-4">
             <summary className="cursor-pointer text-sm font-semibold text-slate-900">
               人工项（{openManual.length}）与关系问题（{issueCount}）
             </summary>
@@ -654,7 +654,7 @@ export function StepAuditFix({
           </details>
         </div>
 
-        <div className="min-h-[360px] lg:max-h-[calc(100vh-11rem)]">
+        <div className="h-[calc(100vh-13rem)] min-h-[360px] overflow-hidden">
           <DocumentPreview
             preview={state.preview}
             taskId={task.task.id}

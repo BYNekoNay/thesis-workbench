@@ -34,7 +34,7 @@ export function ChatPanel({
   ) => void;
 }) {
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50/40 shadow-sm">
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
       <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3 py-2.5">
         <h2 className="text-sm font-semibold text-slate-900">对话</h2>
         <span className="text-[11px] text-slate-500">{messages.length} 条</span>
