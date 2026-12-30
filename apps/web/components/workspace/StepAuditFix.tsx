@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { LocatorChip } from "@/components/common/LocatorChip";
+import { LOCATABLE_PATTERN, LocatorChip } from "@/components/common/LocatorChip";
 import { Pill, severityTone } from "@/components/common/Pill";
 import { DocumentPreview } from "@/components/preview/DocumentPreview";
 import type { AuditController } from "@/hooks/useAudit";
@@ -11,6 +11,7 @@ import { useStructureDiagnosis } from "@/hooks/useStructureDiagnosis";
 import type { TaskLoaderController } from "@/hooks/useTaskLoader";
 import type { ChangeSet, ChangeSetItem } from "@/lib/types";
 import { workbench } from "@/lib/workbench";
+import { changesetKindLabel, displayArtifactName, operationLabel } from "@/lib/workspace/display";
 import {
   auditCountsOf,
   changesetConfirmationOf,
@@ -57,13 +58,6 @@ function changesetTone(status: string) {
   if (status === "applied") return "green" as const;
   if (status === "approved" || status === "pending_review") return "blue" as const;
   if (status === "stale" || status === "rejected") return "red" as const;
-  return "slate" as const;
-}
-
-function itemTone(status: string) {
-  if (status === "accepted" || status === "applied") return "green" as const;
-  if (status === "rejected") return "red" as const;
-  if (status === "proposed") return "amber" as const;
   return "slate" as const;
 }
 
@@ -165,19 +159,21 @@ export function StepAuditFix({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold text-slate-900">当前 ChangeSet</h3>
+              <h3 className="text-sm font-semibold text-slate-900">当前变更集</h3>
               <Pill tone={changesetTone(cs.status)}>
                 {CHANGESET_STATUS_LABEL[cs.status] ?? cs.status}
               </Pill>
-              <span className="text-[11px] text-slate-500">{cs.kind}</span>
+              <span className="text-[11px] text-slate-500">{changesetKindLabel(cs.kind)}</span>
             </div>
             <p className="mt-1 text-xs text-slate-600">
               {cs.title}
               {cs.summary ? ` · ${cs.summary}` : ""}
             </p>
-            <p className="mt-0.5 text-[11px] text-slate-400">
-              id: <span className="font-mono">{cs.id}</span> · 基线{" "}
-              <span className="font-mono">{cs.base_sha256.slice(0, 10)}</span>
+            <p
+              className="mt-0.5 text-[11px] text-slate-400"
+              title={`变更集 ID：${cs.id} · 基线：${cs.base_sha256}`}
+            >
+              原稿保持不变，修改先进入草稿，批准后写入派生稿。
             </p>
           </div>
           <span className="text-[11px] text-slate-500">
@@ -187,7 +183,7 @@ export function StepAuditFix({
 
         {cs.status === "stale" || state.conflictGuide?.kind === "base_stale" ? (
           <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800">
-            <p>论文基线已变更，当前草稿已过期（409 changeset_base_stale），无法直接应用。</p>
+            <p>论文基线已变更，当前草稿已过期，无法直接应用。</p>
             <button
               type="button"
               disabled={busy}
@@ -224,15 +220,17 @@ export function StepAuditFix({
                     />
                     <span>{ITEM_STATUS_LABEL[item.status] ?? item.status}</span>
                   </label>
-                  <Pill tone={itemTone(item.status)}>{item.status}</Pill>
                   {item.severity ? (
                     <Pill tone={severityTone(item.severity)}>{item.severity}</Pill>
                   ) : null}
                   {item.risk && item.risk !== "low" ? (
                     <Pill tone={item.risk === "high" ? "red" : "amber"}>风险 {item.risk}</Pill>
                   ) : null}
-                  <span className="text-[11px] text-slate-500">
-                    {item.operation} · {item.source}
+                  <span
+                    className="text-[11px] text-slate-500"
+                    title={`${item.operation} · ${item.source}`}
+                  >
+                    {operationLabel(item.operation)}
                   </span>
                   {canEdit && item.status !== "rejected" ? (
                     <button
@@ -387,23 +385,26 @@ export function StepAuditFix({
         </div>
 
         {verify ? (
-          <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-[11px] leading-5 text-slate-600">
+          <div
+            className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-[11px] leading-5 text-slate-600"
+            title={`校验和：${verify.checksum}`}
+          >
             复核结果：已解决 {verify.resolved.length} 条 · 残余 {verify.remaining.length} 条 ·
-            需人工 {verify.needs_review.length} 条 · 校验和{" "}
-            <span className="font-mono">{verify.checksum.slice(0, 12)}</span>
+            需人工 {verify.needs_review.length} 条
           </div>
         ) : null}
 
         {state.conflictGuide?.kind === "render_unavailable" &&
         state.conflictGuide.changesetId === cs.id ? (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-800">
-            当前环境未启用 LibreOffice 渲染（409 render_unavailable），已降级为 DOCX
-            块级预览与下载；可在第 4 步下载派生稿。
+            当前环境未启用页面渲染，已降级为 DOCX 块级预览与下载；可在第 4 步下载派生稿。
           </div>
         ) : null}
 
         {appliedArtifact ? (
-          <p className="mt-2 text-[11px] text-slate-400">当前派生稿：{appliedArtifact.name}</p>
+          <p className="mt-2 text-[11px] text-slate-400" title={appliedArtifact.name}>
+            当前派生稿：{displayArtifactName(appliedArtifact.name)}
+          </p>
         ) : null}
       </section>
     );
@@ -412,10 +413,14 @@ export function StepAuditFix({
   return (
     <div className="space-y-4">
       <StructureOutlineCard controller={structure} onLocate={highlight.scrollToLocator} />
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
+      <div className="grid gap-4 lg:grid-cols-[minmax(320px,350px)_minmax(0,1fr)]">
         <div className="space-y-3">
-          <section className="rounded-lg border border-slate-200/80 bg-white p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <section
+            className={`rounded-lg border border-slate-200/80 bg-white p-4 ${
+              report ? "flex max-h-[calc(100vh-14rem)] flex-col" : ""
+            }`}
+          >
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">3. 体检勾选修复</h2>
               <div className="flex gap-2">
                 <button
@@ -428,7 +433,7 @@ export function StepAuditFix({
                 </button>
               </div>
             </div>
-            <div className="mt-3 grid grid-cols-5 gap-1.5 text-center">
+            <div className="mt-3 grid shrink-0 grid-cols-5 gap-1.5 text-center">
               {(["P0", "P1", "P2", "P3"] as const).map((level) => (
                 <button
                   key={level}
@@ -471,7 +476,7 @@ export function StepAuditFix({
               </p>
             ) : (
               <>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>
                     当前筛选 {visibleFindings.length} 条 · 可自动修复规则 {fixablePaths.length} 条
                   </span>
@@ -494,15 +499,32 @@ export function StepAuditFix({
                     </button>
                   </div>
                 </div>
-                <ul className="mt-2 max-h-80 space-y-2 overflow-auto pr-1">
+                <ul className="mt-2 min-h-[160px] flex-1 space-y-2 overflow-auto pr-1">
                   {visibleFindings.map((finding, index) => {
                     const fixable = Boolean(finding.fixable && finding.rule_path);
                     const checked = fixable && selectedPaths.has(finding.rule_path);
+                    const locatable = LOCATABLE_PATTERN.test(finding.locator);
                     const key = `${finding.id || finding.rule_path}-${index}`;
                     return (
+                      // biome-ignore lint/a11y/useKeyWithClickEvents: 整卡点击为快捷定位，键盘可用卡片内定位按钮
                       <li
                         key={key}
-                        className="rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                        title={
+                          locatable
+                            ? `点击在右侧预览中定位 · ${finding.rule_path}`
+                            : finding.rule_path
+                        }
+                        onClick={(event) => {
+                          if (!locatable) return;
+                          const target = event.target as HTMLElement;
+                          if (target.closest("button, input, label, a")) return;
+                          highlight.scrollToLocator(finding.locator);
+                        }}
+                        className={`rounded-lg border border-slate-200 px-2.5 py-2 text-xs ${
+                          locatable
+                            ? "cursor-pointer transition hover:border-sky-200 hover:bg-sky-50/30"
+                            : ""
+                        }`}
                       >
                         <div className="flex items-start gap-2">
                           <input
@@ -515,9 +537,10 @@ export function StepAuditFix({
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Pill tone={severityTone(finding.severity)}>{finding.severity}</Pill>
-                              <span className="break-all text-[11px] text-slate-500">
-                                {finding.rule_path}
-                              </span>
+                              <LocatorChip
+                                locator={finding.locator}
+                                onLocate={highlight.scrollToLocator}
+                              />
                               {fixable ? (
                                 <span className="rounded bg-emerald-50 px-1 text-[10px] text-emerald-700">
                                   可自动修复
@@ -529,19 +552,13 @@ export function StepAuditFix({
                               )}
                             </div>
                             <p className="mt-1 leading-5 text-slate-700">{finding.message}</p>
-                            <div className="mt-1">
-                              <LocatorChip
-                                locator={finding.locator}
-                                onLocate={highlight.scrollToLocator}
-                              />
-                            </div>
                           </div>
                         </div>
                       </li>
                     );
                   })}
                 </ul>
-                <div className="mt-3 border-t border-slate-100 pt-3">
+                <div className="sticky bottom-0 z-10 -mx-4 -mb-4 mt-3 shrink-0 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-4px_12px_-8px_rgba(15,23,42,0.12)] backdrop-blur">
                   <button
                     type="button"
                     disabled={busy || selectedPaths.size === 0}
@@ -551,8 +568,7 @@ export function StepAuditFix({
                     生成体检修复 ChangeSet 草稿（已勾选 {selectedPaths.size} 条规则）
                   </button>
                   <p className="mt-1 text-[11px] leading-5 text-slate-400">
-                    流程：POST /changesets 生成草稿 → 勾选/拒绝变更项 → POST confirm → 批准
-                    changeset_review 确认单 → POST apply。
+                    生成草稿后可逐项核对、批准并应用到派生稿，原稿保持不变。
                   </p>
                 </div>
               </>
@@ -585,10 +601,10 @@ export function StepAuditFix({
                     <li
                       key={`${issue.code}-${issue.locator}-${issue.message}`}
                       className="rounded border border-slate-200 px-2 py-1.5"
+                      title={issue.code}
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Pill tone={severityTone(issue.severity)}>{issue.severity}</Pill>
-                        <span className="text-[11px] text-slate-500">{issue.code}</span>
                         <LocatorChip locator={issue.locator} onLocate={highlight.scrollToLocator} />
                       </div>
                       <p className="mt-1 leading-5 text-slate-700">{issue.message}</p>
@@ -600,12 +616,15 @@ export function StepAuditFix({
                 <p className="text-[11px] font-medium text-slate-600">人工核对项</p>
                 <ul className="mt-1 space-y-1.5">
                   {openManual.map((item) => (
-                    <li key={item.id} className="rounded border border-slate-200 px-2 py-1.5">
+                    <li
+                      key={item.id}
+                      className="rounded border border-slate-200 px-2 py-1.5"
+                      title={item.code}
+                    >
                       <div className="flex flex-wrap items-center gap-1.5">
                         {item.severity ? (
                           <Pill tone={severityTone(item.severity)}>{item.severity}</Pill>
                         ) : null}
-                        <span className="text-[11px] text-slate-500">{item.code}</span>
                         {item.locator ? (
                           <LocatorChip
                             locator={item.locator}

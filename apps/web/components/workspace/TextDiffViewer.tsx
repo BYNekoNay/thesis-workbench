@@ -343,8 +343,7 @@ export function TextDiffViewer({
           data-testid="diff-no-thesis"
           className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-6 text-center text-xs leading-6 text-slate-500"
         >
-          尚无论文原稿（409 no_thesis_artifact）：请先上传论文，或在第 2
-          步在线写论文并编译后再查看全稿色差 Diff。
+          尚无论文原稿：请先上传论文，或在第 2 步在线写论文并编译后再查看全稿色差 Diff。
         </div>
       ) : null}
 

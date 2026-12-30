@@ -16,6 +16,16 @@ export const WORKBENCH_STEPS: Array<{
   { key: "export", index: "4", title: "对比导出" },
 ];
 
+const CHANGESET_BADGE_LABEL: Record<string, string> = {
+  draft: "草稿",
+  pending_review: "待批准",
+  approved: "已批准",
+  applied: "已应用",
+  rejected: "已拒绝",
+  stale: "已过期",
+  superseded: "已替换",
+};
+
 export function TaskHeader({
   task,
   tasks,
@@ -122,7 +132,7 @@ export function TaskHeader({
                 item.key === "rules" && pendingCount > 0
                   ? `${pendingCount} 条待确认`
                   : item.key === "audit" && changesetStatus
-                    ? `ChangeSet ${changesetStatus}`
+                    ? `变更集 · ${CHANGESET_BADGE_LABEL[changesetStatus] ?? "处理中"}`
                     : item.key === "export" && exportReady
                       ? "导出包可下载"
                       : null;

@@ -45,7 +45,19 @@ export function WorkspaceShell() {
   const { state, dispatch } = useWorkspace();
   const task = state.task;
   const guideRef = useRef<HTMLDivElement | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
+  const lastTaskIdRef = useRef<string | null>(null);
+  const taskId = task?.task.id ?? null;
+
+  useEffect(() => {
+    const previous = lastTaskIdRef.current;
+    if (!taskId) {
+      setSidebarCollapsed(true);
+    } else if (previous !== taskId) {
+      setSidebarCollapsed(false);
+    }
+    lastTaskIdRef.current = taskId;
+  }, [taskId]);
 
   const pendingCount = pendingConfirmationsOf(task, state.messages).length;
   const guide = state.conflictGuide;
@@ -187,20 +199,20 @@ export function WorkspaceShell() {
                     <div>
                       <p className="font-medium">
                         {guide.kind === "review_required"
-                          ? "需要批准确认单才能继续（409 changeset_review_required）"
+                          ? "需要批准确认单才能继续"
                           : guide.kind === "base_stale"
-                            ? "论文基线已变更，当前草稿已过期（409 changeset_base_stale）"
+                            ? "论文基线已变更，当前草稿已过期"
                             : guide.kind === "render_unavailable"
-                              ? "当前环境未启用 LibreOffice 渲染（409 render_unavailable）"
+                              ? "当前环境未启用页面渲染"
                               : guide.kind === "rule_pack_not_confirmed"
-                                ? "规则包尚未确认（409 rule_pack_not_confirmed）"
+                                ? "规则包尚未确认"
                                 : guide.kind === "no_accepted_items"
-                                  ? "没有已采纳的可修项（409 changeset_no_accepted_items）"
+                                  ? "没有已采纳的可修项"
                                   : guide.kind === "nothing_to_fix"
-                                    ? "没有可自动修复的违规项（409 nothing_to_fix）"
+                                    ? "没有可自动修复的违规项"
                                     : guide.kind === "not_applicable"
-                                      ? "当前变更集无可应用的变更项（409 changeset_not_applicable）"
-                                      : "本任务模型用量已达上限（409 llm_budget_exceeded）"}
+                                      ? "当前变更集无可应用的变更项"
+                                      : "本任务模型用量已达上限"}
                       </p>
                       <p className="text-[11px] opacity-90">{state.notice ?? guide.message}</p>
                       {guide.kind === "budget_exceeded" ? (

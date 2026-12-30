@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { RedlineSummary } from "@/components/common/RedlineSummary";
 import type { ExportPreview } from "@/lib/types";
+import { displayArtifactName } from "@/lib/workspace/display";
 
 export function ExportModal({
   preview,
@@ -33,14 +34,23 @@ export function ExportModal({
           <div className="rounded-lg bg-slate-50 p-3">
             <p className="font-medium text-slate-800">导出内容概要：</p>
             <ul className="mt-1.5 list-disc space-y-1 pl-4">
-              <li>原稿：{preview.source?.name ? String(preview.source.name) : "（无）"}</li>
-              <li>
-                最新派生稿：
-                {preview.derived?.name ? String(preview.derived.name) : "与原稿相同"}
+              <li title={preview.source?.name ? `原稿：${String(preview.source.name)}` : undefined}>
+                原稿：
+                {preview.source?.name ? displayArtifactName(String(preview.source.name)) : "（无）"}
               </li>
-              <li>审计校验和：{preview.audit_checksum.slice(0, 12)}</li>
-              <li>
-                待决定润色建议：{preview.pending_suggestions} 条（可在右侧「润色建议」面板审阅）
+              <li
+                title={
+                  preview.derived?.name ? `派生稿：${String(preview.derived.name)}` : undefined
+                }
+              >
+                最新派生稿：
+                {preview.derived?.name
+                  ? displayArtifactName(String(preview.derived.name))
+                  : "与原稿相同"}
+              </li>
+              <li title={`审计校验和：${preview.audit_checksum}`}>
+                审计校验已完成 · 待决定润色建议：{preview.pending_suggestions}{" "}
+                条（可在右侧「润色建议」面板审阅）
               </li>
             </ul>
             <RedlineSummary redline={preview.redline_diff} testId="export-modal-redline" />

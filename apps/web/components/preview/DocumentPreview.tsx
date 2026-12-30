@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import { openArtifactDownload } from "@/lib/access";
 import type { Artifact, EditProposal, PreviewDocument } from "@/lib/types";
 import { fileUrl } from "@/lib/workbench";
+import { displayArtifactName } from "@/lib/workspace/display";
 import { PreviewBlockView } from "./PreviewBlockView";
 
 export function DocumentPreview({
@@ -52,8 +53,8 @@ export function DocumentPreview({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-baseline gap-2">
             <h2 className="text-sm font-semibold text-slate-900">论文预览</h2>
-            <span className="text-[11px] text-slate-500">
-              {preview ? preview.filename : "尚未上传"}
+            <span className="text-[11px] text-slate-500" title={preview?.filename}>
+              {preview ? displayArtifactName(preview.filename) : "尚未上传"}
             </span>
           </div>
           <span className="text-[11px] text-slate-500">
@@ -75,9 +76,10 @@ export function DocumentPreview({
                   unsupportedArtifact.download_path,
                 );
               }}
+              title={unsupportedArtifact.name}
               className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
             >
-              下载原文件（{unsupportedArtifact.name}）
+              下载原文件（{displayArtifactName(unsupportedArtifact.name)}）
             </a>
           ) : null}
           {editedArtifact?.download_path ? (
@@ -87,15 +89,16 @@ export function DocumentPreview({
                 event.preventDefault();
                 void openArtifactDownload(editedArtifact.id, editedArtifact.download_path);
               }}
+              title={editedArtifact.name}
               className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
             >
-              下载最新修复副本（{editedArtifact.name}）
+              下载最新修复副本（{displayArtifactName(editedArtifact.name)}）
             </a>
           ) : null}
         </div>
         {unsupportedArtifact ? (
           <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
-            「{unsupportedArtifact.name}」是 PDF
+            「{displayArtifactName(unsupportedArtifact.name)}」是 PDF
             文件：暂不支持在线预览与样式/页边距/页眉页脚等版式审计，
             仅能进行文本与结构核查。请下载原文件人工核对版式。
           </p>
@@ -109,8 +112,8 @@ export function DocumentPreview({
         ) : null}
         {editedArtifact && preview && preview.artifact_id !== editedArtifact.id ? (
           <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
-            当前预览的是 {preview.filename}，不是最新副本；已应用的修改在 {editedArtifact.name}{" "}
-            里，点上方「下载最新修复副本」查看。
+            当前预览的是 {displayArtifactName(preview.filename)}，不是最新副本；已应用的修改在{" "}
+            {displayArtifactName(editedArtifact.name)} 里，点上方「下载最新修复副本」查看。
           </p>
         ) : null}
         {openEdits.length > 0 ? (

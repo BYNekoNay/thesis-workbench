@@ -122,7 +122,12 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case "patch":
       return { ...state, ...action.patch };
     case "setStep":
-      return { ...state, step: action.step };
+      return {
+        ...state,
+        step: action.step,
+        // 第 3 步需要把横向空间让给体检列表与白纸预览，进入时默认收起 AI 抽屉。
+        drawerOpen: action.step === "audit" ? false : state.drawerOpen,
+      };
     case "setDrawerOpen":
       return { ...state, drawerOpen: action.open };
     case "setDrawerTab":
@@ -161,6 +166,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         changesetBusy: false,
         conflictGuide: null,
         drawerTab: "chat",
+        drawerOpen: false,
       };
     default:
       return state;

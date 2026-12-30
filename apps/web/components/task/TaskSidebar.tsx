@@ -4,16 +4,9 @@ import { useMemo } from "react";
 import { openArtifactDownload } from "@/lib/access";
 import type { Artifact, PreviewDocument, Task, TaskDetail } from "@/lib/types";
 import { fileUrl } from "@/lib/workbench";
+import { artifactKindLabel, displayArtifactName, locatorLabel } from "@/lib/workspace/display";
 import { versionArtifactsOf } from "@/lib/workspace/selectors";
 import { Pill, TASK_STATUS, taskTone } from "../common/Pill";
-
-const VERSION_LABEL: Record<string, string> = {
-  source_file: "原稿",
-  edited_docx: "修改稿",
-  patched_docx: "排版稿",
-  rewritten_docx: "润色稿",
-  redline_docx: "红线稿",
-};
 
 export type PreviewOutlineEntry = {
   locator: string;
@@ -38,7 +31,7 @@ export function extractPreviewOutline(preview: PreviewDocument | null): PreviewO
 }
 
 function artifactMetaTitle(artifact: Artifact): string {
-  return `${artifact.kind} · ${artifact.origin} · sha256 ${artifact.sha256} · ${artifact.size_bytes} B${
+  return `${artifact.name} · ${artifact.kind} · ${artifact.origin} · sha256 ${artifact.sha256} · ${artifact.size_bytes} B${
     artifact.role ? ` · 角色 ${artifact.role}` : ""
   }`;
 }
@@ -70,12 +63,14 @@ function VersionRow({
     >
       <div className="flex items-center justify-between gap-1.5">
         <span className="min-w-0 truncate text-[11px] font-medium text-slate-800">
-          {VERSION_LABEL[artifact.kind] ?? artifact.kind}
+          {artifactKindLabel(artifact.kind)}
           {activatable ? "" : " · 只读"}
         </span>
         {active ? <Pill tone="green">当前</Pill> : null}
       </div>
-      <p className="mt-0.5 truncate text-[10px] text-slate-400">{artifact.name}</p>
+      <p className="mt-0.5 truncate text-[10px] text-slate-400">
+        {displayArtifactName(artifact.name)}
+      </p>
       <div className="mt-1 flex flex-wrap items-center gap-1">
         <button
           type="button"
@@ -279,7 +274,7 @@ export function TaskSidebar({
                         <li key={`${entry.locator}-${entry.text}`}>
                           <button
                             type="button"
-                            title={`${entry.locator} · ${entry.text}`}
+                            title={`${entry.text} · ${locatorLabel(entry.locator)} · ${entry.locator}`}
                             onClick={() => onFocusLocator(entry.locator)}
                             className="block w-full truncate rounded px-1.5 py-0.5 text-left text-[10px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
                             style={{ paddingLeft: `${6 + Math.min(entry.level - 1, 3) * 9}px` }}

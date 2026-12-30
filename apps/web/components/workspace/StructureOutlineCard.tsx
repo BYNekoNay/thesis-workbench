@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo } from "react";
-import { Pill } from "@/components/common/Pill";
 import type { StructureDiagnosisController } from "@/hooks/useStructureDiagnosis";
 import { openArtifactDownload } from "@/lib/access";
 import { StructureCaptionGroup } from "./StructureCaptionGroup";
@@ -45,7 +44,6 @@ export function StructureOutlineCard({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-slate-900">AI 全文结构诊断</h3>
-            <Pill tone="blue">v1.4.0-alpha</Pill>
           </div>
           <p className="mt-1 text-xs leading-5 text-slate-600">
             AI 一次通读全文识别节角色、真实标题层级与编号笔误；代码做数学自检与零丢失安全落盘。

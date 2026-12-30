@@ -140,10 +140,7 @@ export function StepSelectRules({
                     {RULE_STATUS_LABEL[pack.status] ?? pack.status}
                   </Pill>
                 </div>
-                <p>
-                  规则 {pack.rules.length} 条 · 校验和{" "}
-                  <span className="font-mono text-[11px]">{pack.checksum.slice(0, 12)}</span>
-                </p>
+                <p title={`校验和：${pack.checksum}`}>规则 {pack.rules.length} 条</p>
               </div>
             ) : (
               <p>
@@ -209,6 +206,7 @@ export function StepSelectRules({
                 type="button"
                 disabled={state.busy !== null || applyingPackId !== null}
                 onClick={() => void applyCatalogPack(item.id)}
+                title={item.id}
                 className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 text-left transition hover:border-slate-400 hover:bg-white disabled:opacity-50"
               >
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -220,7 +218,7 @@ export function StepSelectRules({
                 </div>
                 <p className="mt-1 text-[10px] leading-4 text-slate-500">{item.description}</p>
                 <p className="mt-1 text-[10px] text-slate-400">
-                  {applyingPackId === item.id ? "应用中…" : `应用 · ${item.id}`}
+                  {applyingPackId === item.id ? "应用中…" : "点击应用"}
                 </p>
               </button>
             ))}
@@ -241,15 +239,15 @@ export function StepSelectRules({
         <section className="rounded-lg border border-slate-200/80 bg-white p-4">
           <h2 className="text-sm font-semibold text-slate-900">涉及变更集的确认单</h2>
           <p className="mt-1 text-xs leading-5 text-slate-600">
-            当生产环境要求审批时，确认卡会出现在这里。变更集卡（kind=changeset_review）展示关联
-            changeset_id 与变更摘要，批准后自动刷新 ChangeSet 状态，可到第 3 步一键继续应用。
+            当生产环境要求审批时，确认卡会出现在这里。变更集确认卡展示变更摘要，批准后自动刷新变更集状态，可到第
+            3 步一键继续应用。
           </p>
           <button
             type="button"
             onClick={() => dispatch({ type: "setStep", step: "audit" })}
             className="mt-2 rounded border border-emerald-300 px-2.5 py-1 text-xs text-emerald-700 hover:bg-emerald-50"
           >
-            查看当前 ChangeSet（第 3 步）
+            查看变更集（第 3 步）
           </button>
         </section>
       </div>

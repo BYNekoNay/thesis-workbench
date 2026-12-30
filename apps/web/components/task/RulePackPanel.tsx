@@ -274,9 +274,8 @@ export function RulePackPanel({
           {pack ? (
             <>
               <Pill tone={STATUS_TONE[pack.status] ?? "slate"}>{pack.status}</Pill>
-              <span className="text-xs text-slate-500">
-                {pack.school || "未命名"} · v{pack.version} · {pack.rules.length} 条 ·{" "}
-                {pack.checksum.slice(0, 12)}
+              <span className="text-xs text-slate-500" title={`校验和：${pack.checksum}`}>
+                {pack.school || "未命名"} · v{pack.version} · {pack.rules.length} 条
               </span>
             </>
           ) : null}

@@ -128,7 +128,7 @@ export function StepWriteThesisView({
         </div>
         {draft?.compiled_artifact_id ? (
           <p className="mt-2 rounded bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800">
-            已编译为论文原稿（Artifact {draft.compiled_artifact_id}），可到审阅步骤继续体检与修复。
+            已编译为论文原稿，可到体检步骤继续体检与修复。
           </p>
         ) : null}
       </section>
@@ -139,7 +139,7 @@ export function StepWriteThesisView({
           data-testid="write-no-rule-pack"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900"
         >
-          <span>任务尚未选择规则包（409 no_rule_pack）：请先返回第 1 步选择并确认学校规范。</span>
+          <span>任务尚未选择规则包：请先返回第 1 步选择并确认学校规范。</span>
           <button
             type="button"
             onClick={onGoRules}
@@ -157,8 +157,8 @@ export function StepWriteThesisView({
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-800"
         >
           <span>
-            草稿已被其他编辑更新（409 draft_version_conflict）：当前最新版本为 v
-            {conflict.currentVersion ?? draft?.version ?? "—"}，自动保存已暂停，系统不会静默覆盖。
+            草稿已被其他编辑更新：当前最新版本为 v{conflict.currentVersion ?? draft?.version ?? "—"}
+            ，自动保存已暂停，系统不会静默覆盖。
           </span>
           <button
             type="button"

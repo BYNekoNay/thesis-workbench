@@ -11,6 +11,12 @@ import type { ExportController } from "@/hooks/useExport";
 import type { LocatorHighlightController } from "@/hooks/useLocatorHighlight";
 import type { ProposalsController } from "@/hooks/useProposals";
 import { openArtifactDownload } from "@/lib/access";
+import {
+  artifactKindLabel,
+  changesetKindLabel,
+  displayArtifactName,
+  operationLabel,
+} from "@/lib/workspace/display";
 import { redlineDiffFromManifest } from "@/lib/workspace/exportHelpers";
 import {
   auditCountsOf,
@@ -80,9 +86,14 @@ export function StepCompareExport({
       <section className="rounded-lg border border-slate-200/80 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-slate-900">4. 对比导出</h2>
-          <span className="text-[11px] text-slate-500">
+          <span
+            className="text-[11px] text-slate-500"
+            title={active ? `${active.name} · ${active.kind} · sha256 ${active.sha256}` : undefined}
+          >
             版本 {versionArtifactsOf(task).length} 个 · 当前版本{" "}
-            {active ? `${active.name}（${active.kind}）` : "未切换"}
+            {active
+              ? `${artifactKindLabel(active.kind)} · ${displayArtifactName(active.name)}`
+              : "未切换"}
           </span>
         </div>
         <p className="mt-1 text-xs leading-5 text-slate-600">
@@ -106,12 +117,16 @@ export function StepCompareExport({
                   <Pill tone={csTone(changeset.status)}>
                     {CS_STATUS_LABEL[changeset.status] ?? changeset.status}
                   </Pill>
-                  <span className="text-[11px] text-slate-500">{changeset.kind}</span>
+                  <span className="text-[11px] text-slate-500">
+                    {changesetKindLabel(changeset.kind)}
+                  </span>
                   <span className="text-[11px] text-slate-500">{changeset.title}</span>
                 </div>
-                <p className="text-[11px] leading-5 text-slate-600">
-                  id: <span className="font-mono">{changeset.id}</span> · 共{" "}
-                  {changeset.items.length} 项 · 已应用{" "}
+                <p
+                  className="text-[11px] leading-5 text-slate-600"
+                  title={`变更集 ID：${changeset.id} · 基线：${changeset.base_sha256}`}
+                >
+                  共 {changeset.items.length} 项 · 已应用{" "}
                   {changeset.items.filter((item) => item.status === "applied").length} 项
                 </p>
                 {appliedChanges.length > 0 ? (
@@ -119,20 +134,21 @@ export function StepCompareExport({
                     {appliedChanges.slice(0, 20).map((change) => (
                       <li
                         key={`${String(change.locator ?? "")}-${String(change.op ?? "")}-${String(change.new ?? "")}`}
+                        title={`${String(change.locator ?? "")} · ${String(change.op ?? "")}`}
                         className="flex flex-wrap items-center gap-1.5 rounded bg-white px-2 py-1 text-[11px] text-slate-600"
                       >
                         <LocatorChip
                           locator={String(change.locator ?? "")}
                           onLocate={highlight.scrollToLocator}
                         />
-                        <span>{String(change.op ?? "")}</span>
+                        <span>{operationLabel(change.op)}</span>
                       </li>
                     ))}
                   </ul>
                 ) : (
                   <p className="text-[11px] text-slate-500">
                     {changeset.status === "draft"
-                      ? "草稿尚未提交确认：请到第 3 步核对勾选并提交 changeset_review 确认单。"
+                      ? "草稿尚未提交确认：请到第 3 步核对勾选并提交确认单。"
                       : changeset.status === "pending_review"
                         ? "等待批准确认单：批准后状态会自动刷新，可在第 3 步一键继续应用。"
                         : changeset.status === "approved"
@@ -223,8 +239,11 @@ export function StepCompareExport({
             </p>
             <RedlineSummary redline={previewRedline} testId="export-preview-redline" />
             {pendingExport ? (
-              <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
-                <p>待批准导出确认单（{pendingExport.id}），批准后生成导出包。</p>
+              <div
+                className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800"
+                title={`确认单 ID：${pendingExport.id}`}
+              >
+                <p>待批准确认单，批准后生成导出包。</p>
                 <div className="mt-1 flex gap-2">
                   <button
                     type="button"
@@ -246,10 +265,13 @@ export function StepCompareExport({
               </div>
             ) : null}
             {exportArtifact ? (
-              <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-800">
-                <p>
-                  导出包已就绪：{exportArtifact.name}（{exportArtifact.size_bytes} B）
-                </p>
+              <div
+                className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-800"
+                title={`${exportArtifact.name} · ${exportArtifact.size_bytes} B${
+                  exportArtifact.sha256 ? ` · sha256 ${exportArtifact.sha256}` : ""
+                }`}
+              >
+                <p>导出包已就绪：{displayArtifactName(exportArtifact.name)}</p>
                 <RedlineSummary redline={exportedRedline} testId="export-result-redline" />
                 {exportArtifact.download_path ? (
                   <button
@@ -275,18 +297,18 @@ export function StepCompareExport({
             {latestDerived?.download_path ? (
               <button
                 type="button"
+                title={latestDerived.name}
                 onClick={() =>
                   void openArtifactDownload(latestDerived.id, latestDerived.download_path ?? null)
                 }
                 className="mt-2 rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] text-emerald-700 hover:bg-emerald-50"
               >
-                下载当前派生稿（DOCX）：{latestDerived.name}
+                下载当前派生稿（DOCX）：{displayArtifactName(latestDerived.name)}
               </button>
             ) : null}
             {state.conflictGuide?.kind === "render_unavailable" ? (
               <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-5 text-amber-800">
-                当前环境未启用 LibreOffice 渲染（409 render_unavailable），已降级为 DOCX
-                块级预览与下载，请直接下载 DOCX。
+                当前环境未启用页面渲染，已降级为 DOCX 块级预览与下载，请直接下载 DOCX。
               </p>
             ) : null}
           </div>

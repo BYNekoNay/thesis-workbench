@@ -14,7 +14,18 @@ import type {
   Task,
   TaskDetail,
 } from "@/lib/types";
-import { WorkspaceProvider } from "@/lib/workspace/workspaceStore";
+import {
+  artifactKindLabel,
+  changesetKindLabel,
+  displayArtifactName,
+  locatorLabel,
+  operationLabel,
+} from "@/lib/workspace/display";
+import {
+  initialWorkspaceState,
+  WorkspaceProvider,
+  workspaceReducer,
+} from "@/lib/workspace/workspaceStore";
 
 const noop = vi.fn();
 
@@ -178,7 +189,7 @@ describe("Workbench shell components", () => {
     expect(filled).toContain('data-testid="header-open-rules"');
     expect(filled).toContain('data-testid="toggle-drawer"');
     expect(filled).toContain("2 条待确认");
-    expect(filled).toContain("ChangeSet draft");
+    expect(filled).toContain("变更集 · 草稿");
     expect(filled).toContain("导出包可下载");
   });
 
@@ -249,9 +260,36 @@ describe("Workbench shell components", () => {
     expect(html).toContain("当前任务：按学校模板检查并润色我的论文");
     expect(html).toContain("规则包：工科通用论文规范 · 已确认");
     expect(html).toContain("P0:0 · P1:1 · P2:2 · P3:0");
-    expect(html).toContain("版本：thesis.docx");
+    expect(html).toContain("版本：原稿 · thesis.docx");
     expect(html).toContain("后端地址：");
     expect(html).toContain("v1.4.1");
+  });
+
+  it("进入体检步骤默认收起右侧 AI 抽屉，避免四栏挤压", () => {
+    const opened = workspaceReducer(
+      { ...initialWorkspaceState, drawerOpen: true, step: "write" },
+      { type: "setStep", step: "audit" },
+    );
+    expect(opened.step).toBe("audit");
+    expect(opened.drawerOpen).toBe(false);
+    const other = workspaceReducer(opened, { type: "setStep", step: "export" });
+    expect(other.step).toBe("export");
+  });
+
+  it("界面展示文案去掉哈希前缀、接口操作名与 locator 技术格式", () => {
+    expect(displayArtifactName("69272605:林虹雨.docx")).toBe("林虹雨.docx");
+    expect(displayArtifactName("edited-69272605.docx")).toBe("修改稿.docx");
+    expect(displayArtifactName("layout-e07ae8361199.docx")).toBe("排版稿.docx");
+    expect(displayArtifactName("changeset-abcdef123456.docx")).toBe("修改稿.docx");
+    expect(displayArtifactName("rewrite-abcdef123456.docx")).toBe("润色稿.docx");
+    expect(displayArtifactName("redline-69272605.docx")).toBe("红线稿.docx");
+    expect(displayArtifactName("structure-redline-abcdef123456.docx")).toBe("红线稿.docx");
+    expect(artifactKindLabel("patched_docx")).toBe("排版稿");
+    expect(operationLabel("rewrite_paragraph")).toBe("改写段落");
+    expect(changesetKindLabel("layout")).toBe("排版修复");
+    expect(locatorLabel("docx:body/p[2]")).toBe("第 2 段");
+    expect(locatorLabel("docx:body/tbl[1]")).toBe("第 1 个表格");
+    expect(locatorLabel("docx:references")).toBe("参考文献区");
   });
 
   it("WorkspaceShell 在无任务时渲染锁屏三栏骨架与启动台", () => {
@@ -264,6 +302,7 @@ describe("Workbench shell components", () => {
     expect(html).toContain("overflow-hidden");
     expect(html).toContain('data-testid="launchpad"');
     expect(html).toContain('data-testid="workbench-sidebar"');
+    expect(html).toContain('data-collapsed="true"');
     expect(html).toContain('data-testid="workbench-status-bar"');
     expect(html).toContain('data-testid="create-task"');
     expect(html).toContain("当前任务：未选择");

@@ -1,5 +1,6 @@
 import type { Artifact, AuditReport, HealthReport, RulePack, TaskDetail } from "@/lib/types";
 import { apiBaseUrl } from "@/lib/workbench";
+import { artifactKindLabel, displayArtifactName } from "@/lib/workspace/display";
 import { auditCountsOf } from "@/lib/workspace/selectors";
 
 const RULE_STATUS_LABEL: Record<string, string> = {
@@ -77,10 +78,17 @@ export function WorkbenchStatusBar({
         </span>
         <span className="hidden h-3 w-px bg-slate-200 md:inline" aria-hidden="true" />
         <span
-          className="hidden max-w-[170px] truncate md:inline"
-          title={activeArtifact ? `${activeArtifact.name} · ${activeArtifact.kind}` : "未激活版本"}
+          className="hidden max-w-[190px] truncate md:inline"
+          title={
+            activeArtifact
+              ? `${activeArtifact.name} · ${activeArtifact.kind} · sha256 ${activeArtifact.sha256} · ${activeArtifact.size_bytes} B`
+              : "未激活版本"
+          }
         >
-          版本：{activeArtifact?.name ?? "未激活"}
+          版本：
+          {activeArtifact
+            ? `${artifactKindLabel(activeArtifact.kind)} · ${displayArtifactName(activeArtifact.name)}`
+            : "未激活"}
         </span>
       </div>
     </footer>

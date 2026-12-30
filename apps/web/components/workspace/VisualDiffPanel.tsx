@@ -110,9 +110,7 @@ export function VisualDiffPanel({
       setPage(data.pages[0]?.page ?? 1);
     } catch (err) {
       if (err instanceof ApiError && err.code === "render_unavailable") {
-        setError(
-          "当前环境未启用 LibreOffice 渲染（409 render_unavailable），无法生成 PDF 页级视觉对比；请切换全功能 Docker 镜像。",
-        );
+        setError("当前环境未启用页面渲染，无法生成 PDF 页级视觉对比；请切换全功能 Docker 镜像。");
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }

@@ -136,9 +136,9 @@ export function ProposalInbox({
         {activeTab === "edits" ? (
           <div className="space-y-3 text-xs">
             <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] leading-5 text-slate-600">
-              修改提案由 AI 在审计/润色过程中产生：先逐条接受或拒绝，再点击下方按钮经由 ChangeSet
-              流程（创建草稿 → 提交 changeset_review 确认单 → 批准 → 应用）写入副本。 当前待决定{" "}
-              {pendingEditCount} 条，已接受 {acceptedEditCount} 条。
+              修改提案由 AI
+              在审计/润色过程中产生：先逐条接受或拒绝，再点击下方按钮生成变更集草稿（确认 → 批准 →
+              应用）写入副本。 当前待决定 {pendingEditCount} 条，已接受 {acceptedEditCount} 条。
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button

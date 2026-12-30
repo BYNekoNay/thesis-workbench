@@ -91,12 +91,12 @@ function PendingCard({
       ) : null}
       {changesetId ? (
         <div className="mt-1.5 rounded border border-amber-200 bg-white/70 px-2 py-1 text-[11px] leading-5 text-amber-900">
-          <p>
-            关联变更集：<span className="font-mono text-[10px]">{changesetId}</span>
+          <p title={`变更集 ID：${changesetId}`}>
+            关联变更集
             {itemCount > 0 ? ` · 共 ${itemCount} 项 · 已勾选 ${acceptedCount} 项` : ""}
           </p>
           <p className="text-[10px] text-amber-700">
-            批准后会自动刷新 ChangeSet 状态，可在「体检勾选修复」一键继续应用。
+            批准后会自动刷新变更集状态，可在「体检勾选修复」一键继续应用。
           </p>
           {onOpenChangeset ? (
             <button
@@ -118,8 +118,11 @@ function PendingCard({
               <li key={key} className="space-y-1">
                 {editable ? (
                   <>
-                    <span className="block font-mono text-[10px] text-amber-900">
-                      {String(item.label ?? item.id ?? "")}
+                    <span
+                      className="block text-[10px] text-amber-900"
+                      title={String(item.label ?? item.id ?? "")}
+                    >
+                      {String(item.label ?? "确认项")}
                     </span>
                     <input
                       value={editedDetails[key] ?? String(item.detail ?? "")}
