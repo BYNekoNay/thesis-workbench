@@ -27,7 +27,7 @@ import {
 } from "@/lib/workspace/selectors";
 import { useTheme } from "@/lib/workspace/theme";
 import { openWalletDialog } from "@/lib/workspace/walletDialogStore";
-import { useWorkspace } from "@/lib/workspace/workspaceStore";
+import { useWorkspace, type WorkspaceStep } from "@/lib/workspace/workspaceStore";
 import { CommandPalette, type PaletteCommand, shortcutActionFromKey } from "./CommandPalette";
 import { JobProgressBar } from "./JobProgressBar";
 import { Launchpad } from "./Launchpad";
@@ -39,6 +39,20 @@ import { StepWriteThesis } from "./StepWriteThesis";
 import { WorkbenchStatusBar } from "./WorkbenchStatusBar";
 
 const AUTH_ERROR_PATTERN = /401|403|鉴权|访问令牌|票据|ticket|unauthorized|forbidden/i;
+
+export function shouldShowApprovedBanner(params: {
+  step: WorkspaceStep;
+  changesetStatus: string | null | undefined;
+  appliedArtifactId: string | null | undefined;
+  guideKind: string | null | undefined;
+}): boolean {
+  return (
+    params.changesetStatus === "approved" &&
+    !params.appliedArtifactId &&
+    params.guideKind !== "review_required" &&
+    params.step !== "export"
+  );
+}
 
 export function WorkspaceShell() {
   const loader = useTaskLoader();
@@ -143,10 +157,12 @@ export function WorkspaceShell() {
   const reviewConfirmation = guide?.confirmationId
     ? task?.confirmations.find((item) => item.id === guide.confirmationId)
     : undefined;
-  const showApprovedBanner =
-    state.changeset?.status === "approved" &&
-    !state.changeset.applied_artifact_id &&
-    guide?.kind !== "review_required";
+  const showApprovedBanner = shouldShowApprovedBanner({
+    step: state.step,
+    changesetStatus: state.changeset?.status,
+    appliedArtifactId: state.changeset?.applied_artifact_id,
+    guideKind: guide?.kind,
+  });
 
   const paletteCommands: PaletteCommand[] = (() => {
     const commands: PaletteCommand[] = [];

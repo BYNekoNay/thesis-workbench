@@ -107,9 +107,15 @@ export function StepCompareExport({
         {renderPdfAvailable === false ? (
           <p
             data-testid="render-capability-notice"
-            className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-800"
+            className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50/60 px-2 py-0.5 text-[10px] leading-4 text-amber-800"
           >
-            当前环境未安装 LibreOffice，已自动启用 DOCX 预览与 Word 修订对比稿交付。
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400/80"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 truncate">
+              当前环境未安装 LibreOffice，已自动启用 DOCX 预览与 Word 修订对比稿交付。
+            </span>
           </p>
         ) : null}
 

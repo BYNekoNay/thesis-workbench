@@ -3,6 +3,10 @@ import { apiBaseUrl } from "@/lib/workbench";
 import { artifactKindLabel, displayArtifactName } from "@/lib/workspace/display";
 import { auditCountsOf } from "@/lib/workspace/selectors";
 
+function formatVersion(version: string): string {
+  return version.startsWith("v") ? version : `v${version}`;
+}
+
 const RULE_STATUS_LABEL: Record<string, string> = {
   draft: "草稿",
   confirmed: "已确认",
@@ -29,11 +33,24 @@ export function WorkbenchStatusBar({
   const dotClass = healthOk
     ? "bg-emerald-500"
     : healthDegraded
-      ? "bg-amber-500"
+      ? "bg-amber-400"
       : health
-        ? "bg-rose-500"
-        : "bg-slate-300";
-  const apiTitle = `后端地址：${apiBaseUrl()} · 版本：${health?.version ?? "未连接"}`;
+        ? "bg-rose-400"
+        : "bg-slate-400";
+  const healthLabel = !health
+    ? "API 未连接"
+    : healthOk
+      ? `服务就绪 · ${formatVersion(health.version)}`
+      : healthDegraded
+        ? `本地轻量模式 · ${formatVersion(health.version)}`
+        : `服务受限 · ${formatVersion(health.version)}`;
+  const rendererNote =
+    health?.capabilities?.render_pdf === false
+      ? " · 页面渲染：未安装 LibreOffice，已启用 DOCX 预览与 Word 修订对比稿交付"
+      : "";
+  const apiTitle = health
+    ? `后端地址：${apiBaseUrl()} · API ${health.status} · 版本：${health.version}${rendererNote}`
+    : `后端地址：${apiBaseUrl()} · API 未连接`;
 
   return (
     <footer
@@ -43,7 +60,7 @@ export function WorkbenchStatusBar({
       <div className="flex min-w-0 items-center gap-2">
         <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} title={apiTitle} />
         <span className="shrink-0 tabular-nums" title={apiTitle}>
-          {health ? `API ${health.status} · ${health.version}` : "API 未连接"}
+          {healthLabel}
         </span>
         <span className="h-3 w-px shrink-0 bg-slate-200" aria-hidden="true" />
         <span

@@ -1,10 +1,11 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { TaskHeader } from "@/components/task/TaskHeader";
 import { TaskSidebar } from "@/components/task/TaskSidebar";
 import { Launchpad } from "@/components/workspace/Launchpad";
 import { WorkbenchStatusBar } from "@/components/workspace/WorkbenchStatusBar";
-import { WorkspaceShell } from "@/components/workspace/WorkspaceShell";
+import { shouldShowApprovedBanner, WorkspaceShell } from "@/components/workspace/WorkspaceShell";
 import type {
   Artifact,
   AuditReport,
@@ -256,13 +257,85 @@ describe("Workbench shell components", () => {
     );
     expect(html).toContain('data-testid="workbench-status-bar"');
     expect(html).toContain("h-7");
-    expect(html).toContain("API ok · v1.4.1");
+    expect(html).toContain("服务就绪 · v1.4.1");
     expect(html).toContain("当前任务：按学校模板检查并润色我的论文");
     expect(html).toContain("规则包：工科通用论文规范 · 已确认");
     expect(html).toContain("P0:0 · P1:1 · P2:2 · P3:0");
     expect(html).toContain("版本：原稿 · thesis.docx");
     expect(html).toContain("后端地址：");
     expect(html).toContain("v1.4.1");
+  });
+
+  it("底部状态栏将 degraded 显示为本地轻量模式，并把原始状态与 LibreOffice 说明放到悬停提示", () => {
+    const html = renderToStaticMarkup(
+      <WorkbenchStatusBar
+        health={
+          {
+            status: "degraded",
+            version: "1.4.0",
+            capabilities: { render_pdf: false },
+          } as unknown as HealthReport
+        }
+        task={null}
+        rulePack={null}
+        audit={null}
+        activeArtifact={null}
+      />,
+    );
+    expect(html).toContain("本地轻量模式 · v1.4.0");
+    expect(html).not.toContain(">API degraded");
+    expect(html).toContain("API degraded");
+    expect(html).toContain("LibreOffice");
+    expect(html).toContain("bg-amber-400");
+    expect(html).toContain("当前任务：未选择");
+  });
+
+  it("底部状态栏未连接时保持用户可读的 API 未连接提示", () => {
+    const html = renderToStaticMarkup(
+      <WorkbenchStatusBar
+        health={null}
+        task={null}
+        rulePack={null}
+        audit={null}
+        activeArtifact={null}
+      />,
+    );
+    expect(html).toContain("API 未连接");
+    expect(html).not.toContain("服务受限");
+  });
+
+  it("深色主题补齐 red-* 色阶并压柔 -100 亮底徽章", () => {
+    const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf-8");
+    expect(css).toContain('[data-theme="dark"] .bg-red-50,');
+    expect(css).toContain('[data-theme="dark"] .bg-red-50\\/60,');
+    expect(css).toContain('[data-theme="dark"] .border-red-200');
+    expect(css).toContain('[data-theme="dark"] .text-red-800');
+    expect(css).toContain('[data-theme="dark"] .text-red-700');
+    for (const badge of ["rose", "sky", "emerald", "blue", "indigo"]) {
+      expect(css).toContain(`[data-theme="dark"] .bg-${badge}-100`);
+      expect(css).toMatch(
+        new RegExp(`\\[data-theme="dark"\\] \\.bg-${badge}-100[^{]*\\{[^}]*rgba\\(`),
+      );
+    }
+    expect(css).toContain('[data-theme="dark"] .text-sky-700');
+    expect(css).toContain('[data-theme="dark"] .text-blue-700');
+    expect(css).toContain('[data-theme="dark"] .text-indigo-700');
+  });
+
+  it("第 4 步不重复显示已批准变更集横幅，其他步骤保留提示", () => {
+    const base = {
+      changesetStatus: "approved",
+      appliedArtifactId: null,
+      guideKind: null,
+    };
+    expect(shouldShowApprovedBanner({ ...base, step: "audit" })).toBe(true);
+    expect(shouldShowApprovedBanner({ ...base, step: "export" })).toBe(false);
+    expect(
+      shouldShowApprovedBanner({ ...base, step: "export", appliedArtifactId: "a-patched" }),
+    ).toBe(false);
+    expect(shouldShowApprovedBanner({ ...base, step: "audit", guideKind: "review_required" })).toBe(
+      false,
+    );
   });
 
   it("进入体检步骤默认收起右侧 AI 抽屉，避免四栏挤压", () => {
