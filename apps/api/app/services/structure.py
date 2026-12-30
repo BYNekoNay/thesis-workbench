@@ -48,6 +48,7 @@ from docx_engine.patches import (
     PatchError,
     PatchOperation,
     apply_patch,
+    is_fixed_unnumbered_heading,
     trim_redundant_toc_gap_pages,
 )
 from docx_engine.redline import build_redline_docx
@@ -357,6 +358,13 @@ def _validate_heading_change(
         )
     if old == new:
         return
+    if is_fixed_unnumbered_heading(old) and _NUMBER_PREFIX_RE.match(new) is not None:
+        raise DomainError(
+            f"{locator} 属于固定不编号特殊章节，禁止添加数字章号前缀，已拒绝",
+            code="structure_fixed_heading_numbered",
+            status_code=422,
+            details={"locator": locator, "original": old, "suggested": new},
+        )
     old_match = _NUMBER_PREFIX_RE.match(old)
     new_match = _NUMBER_PREFIX_RE.match(new)
     if new_match is None:
@@ -587,6 +595,18 @@ def apply_task_structure(
                 {"locator": locator, "reason": "该段落已由题注链路处理，不按标题改写"}
             )
             continue
+        original_text = (node.text or "").strip()
+        if (
+            is_fixed_unnumbered_heading(original_text)
+            and _NUMBER_PREFIX_RE.match(target_text.strip()) is not None
+        ):
+            skipped_headings.append(
+                {
+                    "locator": locator,
+                    "reason": "固定不编号特殊章节禁止添加数字章号前缀，已拦截跳过",
+                }
+            )
+            continue
         if not is_heading_candidate(node):
             raise DomainError(
                 f"locator {locator} 不是可信标题候选，拒绝按标题修改（防篡改正文）",
@@ -594,7 +614,6 @@ def apply_task_structure(
                 status_code=422,
                 details={"locator": locator},
             )
-        original_text = (node.text or "").strip()
         _validate_heading_change(original_text, target_text, locator)
         current_level = (
             node.level if node.level in (1, 2, 3) else (_style_heading_level(node.style) or 0)

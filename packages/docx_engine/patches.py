@@ -73,6 +73,40 @@ _ALIGNMENTS = {
     "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
 }
 
+_SPECIAL_HEADING_WHITESPACE_RE = re.compile(r"[\s\u3000]+")
+_FIXED_UNNUMBERED_SPECIAL_HEADINGS = {
+    "摘要",
+    "中文摘要",
+    "英文摘要",
+    "abstract",
+    "目录",
+    "目次",
+    "结论",
+    "总结",
+    "结语",
+    "参考文献",
+    "致谢",
+    "谢辞",
+    "附录",
+}
+_FIXED_UNNUMBERED_APPENDIX_RE = re.compile(
+    r"^(?:附录(?:[A-Za-z]|\d+|[一二三四五六七八九十]+)?|appendix(?:[A-Za-z]|\d+|[ivx]+)?)$",
+    re.IGNORECASE,
+)
+
+
+def is_fixed_unnumbered_heading(text: str) -> bool:
+    """判断标题是否属于固定不编号的前置/后置特殊章节。
+
+    去除全部半角/全角空白后匹配：摘要、中文摘要、英文摘要、ABSTRACT、目录、目次、
+    结论、总结、结语、参考文献、致谢、谢辞、附录及 附录A / 附录1 等已有附录标签。
+    """
+    compact = _SPECIAL_HEADING_WHITESPACE_RE.sub("", text or "")
+    lowered = compact.lower()
+    if lowered in _FIXED_UNNUMBERED_SPECIAL_HEADINGS:
+        return True
+    return _FIXED_UNNUMBERED_APPENDIX_RE.match(lowered) is not None
+
 
 @dataclass(frozen=True, slots=True)
 class PatchOperation:
@@ -609,6 +643,12 @@ def _rewrite_heading_text_preserving_runs(
     new = new_text.strip()
     if not old or not new:
         raise PatchError("heading_text_empty", "标题文本不能为空")
+    if is_fixed_unnumbered_heading(old) and prefix_re.match(new) is not None:
+        raise PatchError(
+            "heading_fixed_unnumbered_numbered",
+            "固定不编号特殊章节禁止添加数字章号前缀",
+            details={"old": old, "new": new},
+        )
     if old == new:
         return
     old_match = prefix_re.match(old)
@@ -1602,6 +1642,7 @@ __all__ = [
     "PlaceholderExtraction",
     "apply_patch",
     "extract_inline_placeholders",
+    "is_fixed_unnumbered_heading",
     "parse_locator",
     "trim_redundant_toc_gap_pages",
 ]

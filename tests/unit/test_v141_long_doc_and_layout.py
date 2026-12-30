@@ -7,6 +7,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+import pytest
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -18,15 +19,20 @@ from app.agent.structure_diagnose import (
     StructureDiagnosis,
     build_caption_diagnosis,
     diagnose_structure,
+    is_fixed_unnumbered_heading,
     normalize_diagnosis_actions,
     normalize_heading_numbering,
     normalize_non_body_locators,
+    validate_structure_diagnosis,
 )
 from app.core.config import Settings
+from app.domain.errors import DomainError
+from app.services.structure import _validate_heading_change
 from document_ir import NodeKind
 from document_ir.layout import estimate_layout
 from docx_engine import parse_docx
 from docx_engine.patches import (
+    PatchError,
     PatchOperation,
     apply_patch,
     trim_redundant_toc_gap_pages,
@@ -378,3 +384,135 @@ def test_p2_trim_toc_gap_keeps_section_break_and_all_pages(tmp_path: Path) -> No
     assert removed == []
     cleaned = Document(str(path))
     assert any(True for p in cleaned.paragraphs for _ in p._p.iter(qn("w:sectPr")))
+
+
+def test_v141_fixed_unnumbered_special_headings_never_get_chapter_numbers(
+    tmp_path: Path,
+) -> None:
+    for title in (
+        "摘要",
+        "中文摘要",
+        "英文摘要",
+        "ABSTRACT",
+        "A B S T R A C T",
+        "abstract",
+        "目 录",
+        "目次",
+        "结 论",
+        "总结",
+        "结语",
+        "参 考 文 献",
+        "致 谢",
+        "谢辞",
+        "附　录",
+        "附录A",
+        "附录 1",
+    ):
+        assert is_fixed_unnumbered_heading(title), title
+    assert not is_fixed_unnumbered_heading("6 结论")
+
+    path = tmp_path / "special-headings.docx"
+    document = Document()
+    document.add_paragraph("1  绪论", style="Heading 1")
+    document.add_paragraph("3  系统设计", style="Heading 1")
+    special_titles = [
+        "结 论",
+        "参 考 文 献",
+        "致 谢",
+        "结论",
+        "摘 要",
+        "A B S T R A C T",
+        "附录A",
+    ]
+    for title in special_titles:
+        document.add_paragraph(title, style="Heading 1")
+    document.save(str(path))
+    ir = _parse(path)
+    paragraphs = list(ir.of_kind(NodeKind.paragraph))
+    headings = [
+        HeadingDiagnosis(
+            locator=paragraphs[0].locator.uri,
+            level=1,
+            current_text="1  绪论",
+            suggested_text="1 绪论",
+            action="keep",
+            reason="章标题",
+        ),
+        HeadingDiagnosis(
+            locator=paragraphs[1].locator.uri,
+            level=1,
+            current_text="3  系统设计",
+            suggested_text="3 系统设计",
+            action="keep",
+            reason="章标题",
+        ),
+    ]
+    for offset, title in enumerate(special_titles, start=2):
+        headings.append(
+            HeadingDiagnosis(
+                locator=paragraphs[offset].locator.uri,
+                level=1,
+                current_text=title,
+                suggested_text=f"{offset + 1} {title}",
+                action="rename",
+                reason="模型误加章号",
+            )
+        )
+    diagnosis = StructureDiagnosis(
+        sections=[SectionRoleItem(section_index=0, role="body", reason="正文")],
+        headings=headings,
+        non_body_locators=[],
+    )
+
+    warnings = validate_structure_diagnosis(ir, diagnosis)
+    assert any(
+        "固定不编号特殊章节" in item and paragraphs[2].locator.uri in item for item in warnings
+    )
+    assert not any(paragraphs[2].locator.uri in item and "一级编号" in item for item in warnings)
+
+    normalized = normalize_diagnosis_actions(ir, normalize_heading_numbering(ir, diagnosis))
+    suggestions = [item.suggested_text for item in normalized.headings]
+    assert suggestions == [
+        "1 绪论",
+        "2 系统设计",
+        *special_titles,
+    ]
+    assert validate_structure_diagnosis(ir, normalized) == []
+    actions = {item.locator: item.action for item in normalized.headings}
+    for offset in range(2, 2 + len(special_titles)):
+        assert actions[paragraphs[offset].locator.uri] == "keep"
+
+
+def test_v141_fixed_unnumbered_heading_write_layer_rejects_number_prefix(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "fixed-source.docx"
+    target = tmp_path / "fixed-target.docx"
+    document = Document()
+    document.add_paragraph("结 论", style="Heading 1")
+    document.add_paragraph("参 考 文 献", style="Heading 1")
+    document.add_paragraph("致 谢", style="Heading 1")
+    document.save(str(source))
+
+    with pytest.raises(PatchError) as patch_exc:
+        apply_patch(
+            source=source,
+            target=target,
+            operations=[
+                PatchOperation.from_dict(
+                    {
+                        "op": "rewrite_heading_text",
+                        "target_locator": "docx:body/p[0]",
+                        "old_value": "结 论",
+                        "new_value": "6 结 论",
+                        "rule_id": "structure.heading_text",
+                        "confidence": 1.0,
+                    }
+                )
+            ],
+        )
+    assert patch_exc.value.code == "heading_fixed_unnumbered_numbered"
+
+    with pytest.raises(DomainError) as domain_exc:
+        _validate_heading_change("参 考 文 献", "8 参 考 文 献", "docx:body/p[1]")
+    assert domain_exc.value.code == "structure_fixed_heading_numbered"

@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from document_ir import DocumentIR
 from document_ir.models import DocumentNode, NodeKind
+from docx_engine.patches import is_fixed_unnumbered_heading
 from model_gateway.prompt_guard import UNTRUSTED_DATA_SYSTEM_NOTICE, wrap_untrusted_thesis_text
 from model_gateway.types import Message, ModelRequest, ModelResponse, Usage
 
@@ -274,6 +275,12 @@ def build_structure_messages(ir: DocumentIR) -> list[Message]:
         "若为这类标题写显式编号，编号必须与 [auto_num] 一致并保留一个空格。"
         "同一父章节下的同级标题必须连续编号，若出现 5.5 → 5.7 这类跳号，"
         "后续同级标题依次修正为 5.6、5.7…。\n"
+        "固定不编号的特殊章节：摘要、中文摘要、英文摘要、ABSTRACT、目录、目次、结论、总结、"
+        "结语、参考文献、致谢、谢辞、附录（以及 附录A / 附录1 等已有附录标签）"
+        "即使位于正文之后也不属于正文章节，严禁为其添加阿拉伯数字章号前缀"
+        "（例如不得把「结 论」改成「7 结 论」、不得把「参 考 文 献」改成「8 参 考 文 献」、"
+        "不得把「致 谢」改成「9 致 谢」、不得把「结论」改成「6 结论」），"
+        "也不得把它们纳入正文 1..N 章号连续性判断；这些标题只允许保留原稿无编号文字或原样式层级。\n"
         "action 取值：keep（无需改动）、restyle（仅改层级/样式）、rename（仅改编号或空格）、"
         "restyle_and_rename（两者都改）。current_text 必须与原文一致。"
         "所有真实标题都必须列出（无需改动的也要保留 action=keep），"
@@ -405,7 +412,7 @@ def is_heading_candidate(node: DocumentNode) -> bool:
         return False
     if text.endswith(("。", "；", ";", "，", ",", "！", "!", "？", "?")):
         return False
-    if _normalized_keyword(text) in _FRONT_BACK_KEYWORDS:
+    if is_fixed_unnumbered_heading(text) or _normalized_keyword(text) in _FRONT_BACK_KEYWORDS:
         return True
     match = _HEADING_NUMBER_RE.match(text)
     return bool(match and match.group(4).strip() and len(match.group(4).strip()) <= 40)
@@ -513,6 +520,7 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
             continue
         _, node = found
         original_text = (node.text or "").strip()
+        fixed_unnumbered = is_fixed_unnumbered_heading(original_text)
         current_text = (item.current_text or "").strip()
         suggested_text = (item.suggested_text or "").strip()
         if current_text != original_text:
@@ -530,6 +538,12 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
             warnings.append(
                 f"headings: {locator} 改写了标题核心文字（原文核心={original_core!r}，"
                 f"建议核心={suggested_core!r}）；仅允许修改编号/点号/空白"
+            )
+        suggested_number = parse_heading_number(suggested_text)
+        if fixed_unnumbered and suggested_number is not None:
+            warnings.append(
+                f"headings: {locator} 属于固定不编号特殊章节（原文={original_text!r}），"
+                f"严禁添加阿拉伯数字章号前缀（suggested_text={suggested_text!r}）"
             )
         # action 与实际变化一致性
         restyle_needed = item.level != (node.level or 0)
@@ -582,7 +596,6 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
                 f"headings: {locator} 编号后存在多余/全角空白，suggested_text="
                 f"{suggested_text!r} 应规范为单个半角空格（如 {expected_text!r}）"
             )
-        suggested_number = parse_heading_number(suggested_text)
         auto_number = _parse_plain_number(node.meta.get("auto_num"))
         if (
             suggested_number is not None
@@ -615,6 +628,9 @@ def validate_structure_diagnosis(ir: DocumentIR, diagnosis: StructureDiagnosis) 
     for item, _ in valid_headings:
         suggested = (item.suggested_text or "").strip()
         node = paragraph_map[item.locator][1]
+        if is_fixed_unnumbered_heading((node.text or "").strip()):
+            # 固定不编号特殊章节不纳入正文 1..N 连续性校验序列。
+            continue
         number, explicit_number = _effective_heading_number(node, suggested)
         if not number:
             continue
@@ -706,6 +722,12 @@ def normalize_heading_numbering(
             continue
         _, node = found
         suggested = (item.suggested_text or "").strip()
+        original = (node.text or "").strip()
+        if is_fixed_unnumbered_heading(original):
+            # 固定不编号特殊章节（结论/参考文献/致谢/摘要/ABSTRACT/附录等）：
+            # 跳过编号重排，并强制撤销模型擅自添加的数字章号前缀。
+            item.suggested_text = original
+            continue
         number, explicit_number = _effective_heading_number(node, suggested)
         if not number:
             continue
@@ -1341,6 +1363,7 @@ __all__ = [
     "caption_core_title",
     "core_title_text",
     "diagnose_structure",
+    "is_fixed_unnumbered_heading",
     "is_heading_candidate",
     "normalize_diagnosis_actions",
     "normalize_heading_numbering",
