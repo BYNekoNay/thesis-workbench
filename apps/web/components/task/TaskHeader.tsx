@@ -1,7 +1,8 @@
 "use client";
 
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Task, TaskDetail } from "@/lib/types";
+import { useTheme } from "@/lib/workspace/theme";
 import type { WorkspaceStep } from "@/lib/workspace/workspaceStore";
 import { FileField } from "../common/FileField";
 
@@ -46,6 +47,7 @@ export function TaskHeader({
   onSwitchTask,
   onStepChange,
   onOpenRules,
+  onOpenCommandPalette,
   onToggleDrawer,
   headerExtra,
 }: {
@@ -68,14 +70,40 @@ export function TaskHeader({
   onSwitchTask: (taskId: string) => void;
   onStepChange: (step: WorkspaceStep) => void;
   onOpenRules: () => void;
+  onOpenCommandPalette?: () => void;
   onToggleDrawer: () => void;
   headerExtra?: ReactNode;
 }) {
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [theme, toggleTheme] = useTheme();
+  const navTrackRef = useRef<HTMLDivElement | null>(null);
+  const [pill, setPill] = useState<{ left: number; width: number } | null>(null);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: step、任务与角标变化时需重新测量激活按钮位置
+  useEffect(() => {
+    const track = navTrackRef.current;
+    if (!track) return;
+    const measure = () => {
+      const active = track.querySelector<HTMLElement>('[data-step-active="true"]');
+      if (!active) {
+        setPill(null);
+        return;
+      }
+      setPill({ left: active.offsetLeft, width: active.offsetWidth });
+    };
+    measure();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(track);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [step, task, pendingCount, changesetStatus, exportReady]);
 
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3">
+      <header className="workbench-header glass-bar flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
         <div className="flex shrink-0 items-center gap-1.5">
           <span className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-900 text-[11px] font-bold text-white">
             论
@@ -90,7 +118,7 @@ export function TaskHeader({
               onChange={(event) => {
                 if (event.target.value) onSwitchTask(event.target.value);
               }}
-              className="ml-1 h-7 max-w-[190px] rounded-md border border-slate-200 bg-slate-50 px-1.5 text-[11px] text-slate-600 outline-none transition hover:border-slate-300 focus:border-slate-400"
+              className="ml-1 h-7 max-w-[190px] rounded-md border border-line bg-surface-2 px-1.5 text-[11px] text-ink-2 outline-none transition hover:border-line-strong focus:border-accent"
             >
               <option value="">切换历史任务…</option>
               {tasks.map((item) => (
@@ -104,7 +132,7 @@ export function TaskHeader({
             <button
               type="button"
               onClick={onNewTask}
-              className="h-7 rounded-md border border-slate-200 px-2 text-[11px] text-slate-600 transition hover:bg-slate-50"
+              className="h-7 rounded-md border border-line px-2 text-[11px] text-ink-2 transition hover:bg-slate-50"
             >
               新建任务
             </button>
@@ -125,7 +153,20 @@ export function TaskHeader({
           aria-label="工作台步骤"
           className="flex min-w-0 flex-1 items-center justify-center px-1"
         >
-          <div className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg bg-slate-100 p-0.5 [scrollbar-width:none]">
+          <div
+            ref={navTrackRef}
+            className="relative flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-line bg-slate-100 p-0.5 [scrollbar-width:none]"
+          >
+            <span
+              aria-hidden="true"
+              data-testid="step-indicator"
+              className="pointer-events-none absolute bottom-0.5 left-0 top-0.5 rounded-md bg-white shadow-sm ring-1 ring-line transition-[transform,width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              style={{
+                width: pill?.width ?? 0,
+                transform: `translateX(${pill?.left ?? 0}px)`,
+                opacity: pill ? 1 : 0,
+              }}
+            />
             {WORKBENCH_STEPS.map((item) => {
               const active = step === item.key;
               const badge =
@@ -141,11 +182,12 @@ export function TaskHeader({
                   key={item.key}
                   type="button"
                   data-testid={`step-${item.key}`}
+                  data-step-active={active ? "true" : "false"}
                   disabled={!task}
                   onClick={() => onStepChange(item.key)}
-                  className={`flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
+                  className={`relative z-10 flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors duration-200 ${
                     active
-                      ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/80"
+                      ? "text-slate-900"
                       : "text-slate-500 hover:bg-white/70 hover:text-slate-800"
                   } disabled:cursor-not-allowed disabled:opacity-45`}
                 >
@@ -170,7 +212,7 @@ export function TaskHeader({
                 type="button"
                 data-testid="header-upload-toggle"
                 onClick={() => setUploadOpen(true)}
-                className="h-7 rounded-md border border-slate-200 px-2 text-[11px] text-slate-600 transition hover:bg-slate-50"
+                className="h-7 rounded-md border border-line px-2 text-[11px] text-ink-2 transition hover:bg-slate-50"
               >
                 上传/替换文件
               </button>
@@ -178,7 +220,7 @@ export function TaskHeader({
                 type="button"
                 data-testid="header-open-rules"
                 onClick={onOpenRules}
-                className="h-7 rounded-md border border-slate-200 px-2 text-[11px] text-slate-600 transition hover:bg-slate-50"
+                className="h-7 rounded-md border border-line px-2 text-[11px] text-ink-2 transition hover:bg-slate-50"
                 title="规则包快捷入口"
               >
                 规则包
@@ -186,6 +228,31 @@ export function TaskHeader({
             </>
           ) : null}
           {headerExtra}
+          <button
+            type="button"
+            data-testid="command-palette-trigger"
+            onClick={onOpenCommandPalette}
+            disabled={!onOpenCommandPalette}
+            aria-label="打开命令面板"
+            title="命令面板（⌘K / Ctrl K）"
+            className="flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2 text-[11px] text-ink-2 transition hover:border-line-strong hover:bg-slate-50 disabled:opacity-40"
+          >
+            <span className="hidden lg:inline">命令</span>
+            <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-sans text-[10px] leading-none text-ink-3">
+              ⌘K / Ctrl K
+            </kbd>
+          </button>
+          <button
+            type="button"
+            data-testid="theme-toggle"
+            data-theme-current={theme}
+            onClick={() => toggleTheme()}
+            aria-label="切换浅/深色主题"
+            title={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
+            className="flex h-7 w-7 items-center justify-center rounded-md border border-line text-xs text-ink-2 transition hover:bg-slate-50"
+          >
+            <span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>
+          </button>
           {task ? (
             <button
               type="button"
@@ -196,7 +263,7 @@ export function TaskHeader({
               className={`h-7 rounded-md border px-2 text-[11px] font-medium transition ${
                 drawerOpen
                   ? "border-slate-900 bg-slate-900 text-white"
-                  : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                  : "border-line text-ink-2 hover:bg-slate-50"
               }`}
             >
               AI 助手
@@ -206,12 +273,12 @@ export function TaskHeader({
       </header>
 
       {task && uploadOpen ? (
-        <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-900/35 p-4">
+        <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-sm">
           <div
             role="dialog"
             aria-modal="true"
             aria-label="上传或替换文件"
-            className="w-full max-w-xl rounded-xl border border-slate-200 bg-white p-4 shadow-2xl"
+            className="glass-panel w-full max-w-xl rounded-xl border p-4 shadow-2xl"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -250,7 +317,7 @@ export function TaskHeader({
               <button
                 type="button"
                 onClick={() => setUploadOpen(false)}
-                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                className="rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 hover:bg-slate-50"
               >
                 取消
               </button>

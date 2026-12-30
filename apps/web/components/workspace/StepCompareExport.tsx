@@ -4,7 +4,7 @@ import { useState } from "react";
 import { LocatorChip } from "@/components/common/LocatorChip";
 import { Pill } from "@/components/common/Pill";
 import { RedlineSummary } from "@/components/common/RedlineSummary";
-import { DocumentPreview } from "@/components/preview/DocumentPreview";
+import { DocumentPreview, type PreviewSelectionAction } from "@/components/preview/DocumentPreview";
 import { TextDiffViewer } from "@/components/workspace/TextDiffViewer";
 import { VisualDiffPanel } from "@/components/workspace/VisualDiffPanel";
 import type { ExportController } from "@/hooks/useExport";
@@ -47,10 +47,15 @@ export function StepCompareExport({
   proposals,
   exportCtl,
   highlight,
+  onSelectionAction,
 }: {
   proposals: ProposalsController;
   exportCtl: ExportController;
   highlight: LocatorHighlightController;
+  onSelectionAction?: (
+    action: PreviewSelectionAction,
+    payload: { text: string; locator: string | null },
+  ) => void;
 }) {
   const { state } = useWorkspace();
   const [compareTab, setCompareTab] = useState<"text" | "visual">("text");
@@ -110,7 +115,7 @@ export function StepCompareExport({
 
         <div className="mt-3 grid gap-3 md:grid-cols-2">
           <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
-            <h3 className="text-xs font-semibold text-slate-800">本次 ChangeSet 变更摘要</h3>
+            <h3 className="text-xs font-semibold text-slate-800">本次变更摘要</h3>
             {changeset ? (
               <div className="mt-2 space-y-2 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -396,6 +401,7 @@ export function StepCompareExport({
           autoApply={task.task.auto_apply_edits}
           unsupportedArtifact={state.unsupportedArtifact}
           auditWarnings={state.auditWarnings}
+          onSelectionAction={onSelectionAction}
           onDecideEdit={(edit, decision) => void proposals.handleDecideEdit(edit, decision)}
           onApplyEdits={() => void proposals.handleApplyEdits()}
           onApplyPending={() => void proposals.handleApplyPending()}

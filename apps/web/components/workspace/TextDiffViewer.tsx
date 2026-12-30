@@ -1,7 +1,8 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { AnimatedNumber, prefersReducedMotion } from "@/components/common/AnimatedNumber";
 import { useTextDiff } from "@/hooks/useTextDiff";
 import type { DiffSpan, ParagraphDiffItem, TaskTextDiffOut } from "@/lib/types";
 
@@ -47,6 +48,47 @@ export function formatChangeLabel(change: string): string {
   }
   return change;
 }
+
+export type DiffMinimapTone = "delete" | "insert" | "format" | "modify";
+export type DiffMinimapEntry = {
+  index: number;
+  changeIndex: number | null;
+  tone: DiffMinimapTone | null;
+  weight: number;
+};
+
+/** 将全部段落映射为 Minimap 色块：红=删、绿=增、蓝=仅格式变动、红绿渐变=段落内润色。 */
+export function diffMinimapEntries(paragraphs: ParagraphDiffItem[]): DiffMinimapEntry[] {
+  let changeCursor = 0;
+  return paragraphs.map((item) => {
+    const formatOnly = item.status === "unchanged" && (item.format_changes?.length ?? 0) > 0;
+    let tone: DiffMinimapTone | null = null;
+    if (item.status === "deleted") tone = "delete";
+    else if (item.status === "inserted") tone = "insert";
+    else if (item.status === "modified") tone = "modify";
+    else if (formatOnly) tone = "format";
+    const text =
+      item.revised_text || item.base_text || (item.spans ?? []).map((span) => span.text).join("");
+    const weight = Math.max(1, Math.min(80, text.trim().length || 1));
+    if (tone) {
+      changeCursor += 1;
+      return { index: item.index, changeIndex: changeCursor - 1, tone, weight };
+    }
+    return { index: item.index, changeIndex: null, tone: null, weight };
+  });
+}
+
+export function stepChangeIndex(current: number, total: number, delta: number): number {
+  if (total <= 0) return 0;
+  return (((current + delta) % total) + total) % total;
+}
+
+const MINIMAP_TONE_CLASS: Record<DiffMinimapTone, string> = {
+  delete: "bg-rose-500",
+  insert: "bg-emerald-500",
+  format: "bg-sky-500",
+  modify: "bg-gradient-to-b from-rose-500 to-emerald-500",
+};
 
 /** 仅看改动时的前端兜底过滤（后端 only_changes=true 已过滤，前端再防御一次）。 */
 export function visibleDiffParagraphs(
@@ -213,6 +255,7 @@ function DiffParagraphCard({ item, mode }: { item: ParagraphDiffItem; mode: Read
   return (
     <article
       data-testid="diff-paragraph"
+      data-diff-index={item.index}
       data-diff-status={item.status}
       data-diff-danger={danger ? "true" : "false"}
       className={`rounded-xl border bg-white p-3 shadow-sm ${
@@ -310,6 +353,32 @@ export function TextDiffViewer({
     () => visibleDiffParagraphs(diff?.paragraphs ?? [], controller.onlyChanges),
     [controller.onlyChanges, diff?.paragraphs],
   );
+  const minimapEntries = useMemo(() => diffMinimapEntries(paragraphs), [paragraphs]);
+  const changeEntries = useMemo(
+    () => minimapEntries.filter((entry) => entry.changeIndex !== null),
+    [minimapEntries],
+  );
+  const totalChanges = changeEntries.length;
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [activeChangeState, setActiveChange] = useState(0);
+  const activeChange = totalChanges > 0 ? Math.min(activeChangeState, totalChanges - 1) : 0;
+
+  const jumpToChange = (targetChange: number) => {
+    if (totalChanges === 0) return;
+    const next = stepChangeIndex(targetChange, totalChanges, 0);
+    setActiveChange(next);
+    const entry = changeEntries.find((item) => item.changeIndex === next);
+    if (!entry) return;
+    const root = listRef.current;
+    if (!root) return;
+    const node = root.querySelector(`[data-diff-index="${entry.index}"]`);
+    if (node && "scrollIntoView" in node && typeof node.scrollIntoView === "function") {
+      node.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "center",
+      });
+    }
+  };
 
   const jumpToDanger = () => {
     if (typeof document === "undefined") return;
@@ -424,10 +493,12 @@ export function TextDiffViewer({
               ].map(([label, value, tone]) => (
                 <div
                   key={String(label)}
-                  className={`rounded-lg border px-2.5 py-2 ${String(tone)}`}
+                  className={`rounded-lg border px-2.5 py-2 tabular-nums ${String(tone)}`}
                 >
                   <div className="text-[10px] opacity-80">{String(label)}</div>
-                  <div className="mt-0.5 font-mono text-lg font-semibold">{String(value)}</div>
+                  <div className="mt-0.5 font-mono text-lg font-semibold">
+                    <AnimatedNumber value={Number(value)} />
+                  </div>
                 </div>
               ))}
             </div>
@@ -477,12 +548,70 @@ export function TextDiffViewer({
                 : "暂无可展示的段落。"}
             </p>
           ) : (
-            <div className="space-y-2">
-              {paragraphs.map((item) => (
-                <DiffParagraphCard key={item.index} item={item} mode={readingMode} />
-              ))}
+            <div className="grid grid-cols-[minmax(0,1fr)_14px] gap-2">
+              <div ref={listRef} className="min-w-0 space-y-2">
+                {paragraphs.map((item) => (
+                  <DiffParagraphCard key={item.index} item={item} mode={readingMode} />
+                ))}
+              </div>
+              <div className="relative">
+                <nav
+                  data-testid="diff-minimap"
+                  aria-label="全文改动分布缩略图"
+                  className="sticky top-4 ml-auto flex h-[320px] w-3.5 flex-col gap-0.5 overflow-hidden rounded-full border border-line bg-slate-100/80 p-0.5"
+                >
+                  {minimapEntries.map((entry) =>
+                    entry.tone ? (
+                      <button
+                        key={entry.index}
+                        type="button"
+                        data-testid={`diff-minimap-block-${entry.index}`}
+                        data-minimap-tone={entry.tone}
+                        title={`跳到第 ${entry.index + 1} 段改动`}
+                        onClick={() => jumpToChange(entry.changeIndex ?? 0)}
+                        style={{ flexGrow: entry.weight, flexBasis: 0 }}
+                        className={`min-h-[5px] w-full rounded-full transition hover:brightness-110 ${MINIMAP_TONE_CLASS[entry.tone]}`}
+                      />
+                    ) : (
+                      <span
+                        key={entry.index}
+                        aria-hidden="true"
+                        style={{ flexGrow: entry.weight, flexBasis: 0 }}
+                        className="min-h-[2px] w-full rounded-full bg-transparent"
+                      />
+                    ),
+                  )}
+                </nav>
+              </div>
             </div>
           )}
+
+          {totalChanges > 0 ? (
+            <div
+              data-testid="diff-jump-pill"
+              className="glass-bar fixed bottom-10 right-[var(--workbench-right-inset,1rem)] z-40 flex w-fit items-center gap-1 rounded-full border border-line px-2 py-1 text-[11px] text-ink shadow-lg"
+            >
+              <span className="px-1 tabular-nums">
+                当前改动 <span className="font-semibold">{activeChange + 1}</span> / {totalChanges}
+              </span>
+              <button
+                type="button"
+                data-testid="diff-jump-prev"
+                onClick={() => jumpToChange(activeChange - 1)}
+                className="rounded-full px-2 py-0.5 transition hover:bg-[var(--accent-soft)]"
+              >
+                ↑ 上一处
+              </button>
+              <button
+                type="button"
+                data-testid="diff-jump-next"
+                onClick={() => jumpToChange(activeChange + 1)}
+                className="rounded-full px-2 py-0.5 transition hover:bg-[var(--accent-soft)]"
+              >
+                ↓ 下一处
+              </button>
+            </div>
+          ) : null}
         </>
       ) : null}
 

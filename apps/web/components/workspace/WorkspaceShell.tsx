@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuthDialog } from "@/components/common/AuthDialog";
+import { SplitHandle, usePersistentSplitWidth } from "@/components/common/SplitHandle";
 import { UsageSummaryDialog } from "@/components/common/UsageSummaryDialog";
+import type { PreviewSelectionAction } from "@/components/preview/DocumentPreview";
 import { ExportModal } from "@/components/task/ExportModal";
 import { RulePackPanel } from "@/components/task/RulePackPanel";
-import { TaskHeader } from "@/components/task/TaskHeader";
+import { TaskHeader, WORKBENCH_STEPS } from "@/components/task/TaskHeader";
 import { TaskSidebar } from "@/components/task/TaskSidebar";
 import { useAudit } from "@/hooks/useAudit";
 import { useChat } from "@/hooks/useChat";
@@ -13,15 +16,19 @@ import { useExport } from "@/hooks/useExport";
 import { useLocatorHighlight } from "@/hooks/useLocatorHighlight";
 import { useProposals } from "@/hooks/useProposals";
 import { useRules } from "@/hooks/useRules";
+import { useStructureDiagnosis } from "@/hooks/useStructureDiagnosis";
 import { useTaskEvents } from "@/hooks/useTaskEvents";
 import { useTaskLoader } from "@/hooks/useTaskLoader";
+import { locatorLabel } from "@/lib/workspace/display";
 import {
   activeArtifactOf,
   pendingConfirmationsOf,
   previewTargetOf,
 } from "@/lib/workspace/selectors";
+import { useTheme } from "@/lib/workspace/theme";
 import { openWalletDialog } from "@/lib/workspace/walletDialogStore";
 import { useWorkspace } from "@/lib/workspace/workspaceStore";
+import { CommandPalette, type PaletteCommand, shortcutActionFromKey } from "./CommandPalette";
 import { JobProgressBar } from "./JobProgressBar";
 import { Launchpad } from "./Launchpad";
 import { ProposalInbox } from "./ProposalInbox";
@@ -42,10 +49,23 @@ export function WorkspaceShell() {
   const audit = useAudit(loader);
   const proposals = useProposals(loader);
   const exportCtl = useExport(loader);
+  const structure = useStructureDiagnosis({
+    loadTaskAndPreview: loader.loadTaskAndPreview,
+    loadAudit: audit.loadAudit,
+  });
   const { state, dispatch } = useWorkspace();
+  const [theme, toggleTheme] = useTheme();
   const task = state.task;
   const guideRef = useRef<HTMLDivElement | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = usePersistentSplitWidth(
+    "tsw.split.sidebar",
+    240,
+    200,
+    340,
+  );
+  const [drawerWidth, setDrawerWidth] = usePersistentSplitWidth("tsw.split.drawer", 380, 320, 520);
   const lastTaskIdRef = useRef<string | null>(null);
   const taskId = task?.task.id ?? null;
 
@@ -58,6 +78,55 @@ export function WorkspaceShell() {
     }
     lastTaskIdRef.current = taskId;
   }, [taskId]);
+
+  // 全局快捷键：Ctrl/Cmd+K 命令面板、[ 折叠左栏、] 展开/收起右侧 AI 抽屉。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const action = shortcutActionFromKey(
+        event,
+        target ? { tagName: target.tagName, isContentEditable: target.isContentEditable } : null,
+      );
+      if (!action) return;
+      if (action === "toggle-palette") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (action === "toggle-sidebar") {
+        event.preventDefault();
+        setSidebarCollapsed((value) => !value);
+        return;
+      }
+      if (action === "toggle-drawer" && state.task) {
+        event.preventDefault();
+        if (state.drawerOpen) {
+          dispatch({ type: "setDrawerOpen", open: false });
+        } else {
+          dispatch({ type: "patch", patch: { drawerOpen: true, drawerTab: "chat" } });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dispatch, state.drawerOpen, state.task]);
+
+  const handleSelectionAction = useCallback(
+    (action: PreviewSelectionAction, payload: { text: string; locator: string | null }) => {
+      const where = payload.locator ? locatorLabel(payload.locator) : null;
+      const quote = payload.text.length > 160 ? `${payload.text.slice(0, 160)}…` : payload.text;
+      const targetLabel = where ? `${where}中选中的内容` : "选中的内容";
+      const prompt =
+        action === "polish"
+          ? `请对${targetLabel}进行学术润色：「${quote}」`
+          : action === "shorten"
+            ? `请对${targetLabel}进行精简降重：「${quote}」`
+            : `关于${where ? `${where}中` : ""}这段内容「${quote}」，请帮我分析问题并给出修改建议。`;
+      chat.setInput(prompt);
+      dispatch({ type: "patch", patch: { drawerOpen: true, drawerTab: "chat" } });
+    },
+    [chat, dispatch],
+  );
 
   const pendingCount = pendingConfirmationsOf(task, state.messages).length;
   const guide = state.conflictGuide;
@@ -79,8 +148,135 @@ export function WorkspaceShell() {
     !state.changeset.applied_artifact_id &&
     guide?.kind !== "review_required";
 
+  const paletteCommands: PaletteCommand[] = (() => {
+    const commands: PaletteCommand[] = [];
+    const hasTask = Boolean(task);
+    if (hasTask) {
+      commands.push(
+        {
+          id: "quick-diagnose",
+          group: "快捷操作",
+          label: "运行 AI 全文结构诊断",
+          icon: "✦",
+          hint: structure.busy ? "诊断中…" : "结构诊断",
+          disabled: structure.busy,
+          onRun: () => {
+            dispatch({ type: "setStep", step: "audit" });
+            void structure.runDiagnose();
+          },
+        },
+        {
+          id: "quick-audit",
+          group: "快捷操作",
+          label: "重新体检",
+          icon: "✓",
+          hint: state.busy === "重新审计" ? "体检中…" : "按规则包体检",
+          disabled: state.busy !== null,
+          onRun: () => {
+            dispatch({ type: "setStep", step: "audit" });
+            void audit.handleAudit();
+          },
+        },
+      );
+    }
+    commands.push(
+      {
+        id: "quick-theme",
+        group: "快捷操作",
+        label: theme === "dark" ? "切换为浅色主题（学术白）" : "切换为深色主题（深夜专注黑）",
+        icon: theme === "dark" ? "☀" : "☾",
+        hint: "外观",
+        onRun: () => {
+          toggleTheme();
+        },
+      },
+      {
+        id: "quick-sidebar",
+        group: "快捷操作",
+        label: sidebarCollapsed ? "展开左侧栏" : "折叠左侧栏",
+        icon: "◧",
+        hint: "[",
+        onRun: () => setSidebarCollapsed((value) => !value),
+      },
+    );
+    if (hasTask) {
+      commands.push({
+        id: "quick-drawer",
+        group: "快捷操作",
+        label: state.drawerOpen ? "收起右侧 AI 助手" : "展开右侧 AI 助手",
+        icon: "◨",
+        hint: "]",
+        onRun: () => {
+          if (state.drawerOpen) {
+            dispatch({ type: "setDrawerOpen", open: false });
+          } else {
+            dispatch({ type: "patch", patch: { drawerOpen: true, drawerTab: "chat" } });
+          }
+        },
+      });
+    }
+
+    if (hasTask) {
+      for (const step of WORKBENCH_STEPS) {
+        commands.push({
+          id: `workflow-${step.key}`,
+          group: "工作流切换",
+          label: `${step.index} ${step.title}`,
+          icon: step.index,
+          hint: state.step === step.key ? "当前步骤" : "切换步骤",
+          active: state.step === step.key,
+          onRun: () => dispatch({ type: "setStep", step: step.key }),
+        });
+      }
+    }
+
+    const headings = (state.preview?.blocks ?? []).filter(
+      (block) => block.kind === "heading" && Boolean(block.locator) && Boolean(block.text?.trim()),
+    );
+    headings.forEach((block, index) => {
+      const locator = block.locator ?? "";
+      const title = (block.text ?? "").trim();
+      commands.push({
+        id: `outline-${index}-${locator}`,
+        group: "目录大纲直达",
+        label: title,
+        icon: "§",
+        hint: `${block.level ? `H${block.level}` : "标题"} · ${locatorLabel(locator)}`,
+        keywords: `${locator} ${title}`,
+        onRun: () => {
+          const needsPreviewStep = state.step === "rules" || state.step === "write";
+          if (needsPreviewStep) dispatch({ type: "setStep", step: "audit" });
+          window.setTimeout(() => highlight.scrollToLocator(locator), needsPreviewStep ? 80 : 0);
+        },
+      });
+    });
+
+    for (const item of state.tasks.slice(0, 8)) {
+      commands.push({
+        id: `task-${item.id}`,
+        group: "最近任务切换",
+        label: item.goal,
+        icon: "↺",
+        hint: item.id === task?.task.id ? "当前任务" : item.status,
+        active: item.id === task?.task.id,
+        onRun: () => {
+          void rules.handleSwitchTask(item.id);
+        },
+      });
+    }
+    return commands;
+  })();
+
   return (
-    <main className="flex h-screen flex-col overflow-hidden bg-slate-100/80 text-slate-900">
+    <main
+      className="flex h-screen flex-col overflow-hidden bg-canvas text-ink"
+      style={
+        {
+          "--workbench-right-inset":
+            state.task && state.drawerOpen ? `${drawerWidth + 16}px` : "1rem",
+        } as CSSProperties
+      }
+    >
       <TaskHeader
         task={task}
         tasks={state.tasks}
@@ -101,7 +297,14 @@ export function WorkspaceShell() {
         onSwitchTask={(taskId) => void rules.handleSwitchTask(taskId)}
         onStepChange={(step) => dispatch({ type: "setStep", step })}
         onOpenRules={rules.openRulePack}
-        onToggleDrawer={() => dispatch({ type: "setDrawerOpen", open: !state.drawerOpen })}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
+        onToggleDrawer={() => {
+          if (state.drawerOpen) {
+            dispatch({ type: "setDrawerOpen", open: false });
+          } else {
+            dispatch({ type: "patch", patch: { drawerOpen: true, drawerTab: "chat" } });
+          }
+        }}
         headerExtra={
           <>
             <AuthDialog
@@ -128,6 +331,7 @@ export function WorkspaceShell() {
           tasks={state.tasks}
           preview={state.preview}
           collapsed={sidebarCollapsed}
+          width={sidebarWidth}
           onToggleCollapsed={() => setSidebarCollapsed((value) => !value)}
           onSwitchTask={(taskId) => void rules.handleSwitchTask(taskId)}
           onPreviewArtifact={(artifact) => {
@@ -139,6 +343,19 @@ export function WorkspaceShell() {
           onPauseTask={() => void rules.handlePauseTask()}
           onResumeTask={() => void rules.handleResumeTask()}
         />
+
+        {!sidebarCollapsed ? (
+          <SplitHandle
+            storageKey="tsw.split.sidebar"
+            width={sidebarWidth}
+            min={200}
+            max={340}
+            defaultWidth={240}
+            panelSide="left"
+            onResize={setSidebarWidth}
+            className="hidden md:flex"
+          />
+        ) : null}
 
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -373,8 +590,8 @@ export function WorkspaceShell() {
                   role="status"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800"
                 >
-                  <span>
-                    当前 ChangeSet 已批准（{state.changeset?.id}），可以一键继续应用到派生稿。
+                  <span title={state.changeset?.id}>
+                    当前变更集已批准，可以一键继续应用到派生稿。
                   </span>
                   <button
                     type="button"
@@ -406,6 +623,8 @@ export function WorkspaceShell() {
                     proposals={proposals}
                     highlight={highlight}
                     loader={loader}
+                    structureController={structure}
+                    onSelectionAction={handleSelectionAction}
                   />
                 ) : null}
                 {state.step === "export" ? (
@@ -413,6 +632,7 @@ export function WorkspaceShell() {
                     proposals={proposals}
                     exportCtl={exportCtl}
                     highlight={highlight}
+                    onSelectionAction={handleSelectionAction}
                   />
                 ) : null}
               </div>
@@ -432,9 +652,25 @@ export function WorkspaceShell() {
         </section>
 
         {task && state.drawerOpen ? (
-          <div className="flex h-full w-[380px] min-w-[320px] shrink-0 flex-col overflow-hidden border-l border-slate-200 bg-white xl:w-[400px]">
-            <ProposalInbox chat={chat} proposals={proposals} highlight={highlight} />
-          </div>
+          <>
+            <SplitHandle
+              storageKey="tsw.split.drawer"
+              width={drawerWidth}
+              min={320}
+              max={520}
+              defaultWidth={380}
+              panelSide="right"
+              onResize={setDrawerWidth}
+              className="hidden lg:flex"
+            />
+            <div
+              data-testid="ai-drawer"
+              className="flex h-full min-w-[320px] shrink-0 flex-col overflow-hidden border-l border-line bg-surface"
+              style={{ width: drawerWidth } as CSSProperties}
+            >
+              <ProposalInbox chat={chat} proposals={proposals} highlight={highlight} />
+            </div>
+          </>
         ) : null}
       </div>
 
@@ -463,6 +699,12 @@ export function WorkspaceShell() {
           onConfirmExport={(acknowledged) => void exportCtl.handleConfirmExport(acknowledged)}
         />
       ) : null}
+
+      <CommandPalette
+        open={paletteOpen}
+        commands={paletteCommands}
+        onClose={() => setPaletteOpen(false)}
+      />
     </main>
   );
 }

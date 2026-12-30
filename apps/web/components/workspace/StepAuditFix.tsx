@@ -1,13 +1,19 @@
 "use client";
 
+import type { CSSProperties } from "react";
 import { useEffect, useMemo, useState } from "react";
+import { AnimatedNumber } from "@/components/common/AnimatedNumber";
 import { LOCATABLE_PATTERN, LocatorChip } from "@/components/common/LocatorChip";
 import { Pill, severityTone } from "@/components/common/Pill";
-import { DocumentPreview } from "@/components/preview/DocumentPreview";
+import { SplitHandle, usePersistentSplitWidth } from "@/components/common/SplitHandle";
+import { DocumentPreview, type PreviewSelectionAction } from "@/components/preview/DocumentPreview";
 import type { AuditController } from "@/hooks/useAudit";
 import type { LocatorHighlightController } from "@/hooks/useLocatorHighlight";
 import type { ProposalsController } from "@/hooks/useProposals";
-import { useStructureDiagnosis } from "@/hooks/useStructureDiagnosis";
+import {
+  type StructureDiagnosisController,
+  useStructureDiagnosis,
+} from "@/hooks/useStructureDiagnosis";
 import type { TaskLoaderController } from "@/hooks/useTaskLoader";
 import type { ChangeSet, ChangeSetItem } from "@/lib/types";
 import { workbench } from "@/lib/workbench";
@@ -70,18 +76,25 @@ export function StepAuditFix({
   proposals,
   highlight,
   loader,
+  structureController,
+  onSelectionAction,
 }: {
   audit: AuditController;
   proposals: ProposalsController;
   highlight: LocatorHighlightController;
   loader?: Pick<TaskLoaderController, "loadTaskAndPreview">;
+  structureController?: StructureDiagnosisController;
+  onSelectionAction?: (
+    action: PreviewSelectionAction,
+    payload: { text: string; locator: string | null },
+  ) => void;
 }) {
   const { state, dispatch } = useWorkspace();
   const task = state.task;
   const report = state.audit;
   const changeset = state.changeset;
   const busy = state.changesetBusy || state.busy !== null;
-  const structure = useStructureDiagnosis({
+  const localStructure = useStructureDiagnosis({
     loadTaskAndPreview: loader
       ? loader.loadTaskAndPreview
       : async (taskId) => {
@@ -90,6 +103,10 @@ export function StepAuditFix({
         },
     loadAudit: auditCtl.loadAudit,
   });
+  const structure = structureController ?? localStructure;
+  const [auditWidth, setAuditWidth] = usePersistentSplitWidth("tsw.split.audit", 350, 300, 460);
+  const scanning = structure.busy || state.busy === "重新审计";
+  const scanLabel = structure.busy ? "AI 正在通读全文结构…" : "正在重新体检…";
 
   const currentTaskId = state.task?.task.id ?? "";
   const [severitySelection, setSeveritySelection] = useState<{
@@ -413,8 +430,11 @@ export function StepAuditFix({
   return (
     <div className="space-y-4">
       <StructureOutlineCard controller={structure} onLocate={highlight.scrollToLocator} />
-      <div className="grid gap-4 lg:grid-cols-[minmax(320px,350px)_minmax(0,1fr)]">
-        <div className="space-y-3">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:gap-2">
+        <div
+          className="w-full shrink-0 space-y-3 lg:w-[var(--audit-width)]"
+          style={{ "--audit-width": `${auditWidth}px` } as CSSProperties}
+        >
           <section
             className={`rounded-lg border border-slate-200/80 bg-white p-4 ${
               report ? "flex max-h-[calc(100vh-14rem)] flex-col" : ""
@@ -433,7 +453,7 @@ export function StepAuditFix({
                 </button>
               </div>
             </div>
-            <div className="mt-3 grid shrink-0 grid-cols-5 gap-1.5 text-center">
+            <div className="mt-3 grid shrink-0 grid-cols-5 gap-1.5 text-center tabular-nums">
               {(["P0", "P1", "P2", "P3"] as const).map((level) => (
                 <button
                   key={level}
@@ -446,7 +466,9 @@ export function StepAuditFix({
                   }`}
                 >
                   <div className="text-[11px] opacity-80">{level}</div>
-                  <div className="font-semibold">{counts[level]}</div>
+                  <div className="font-semibold">
+                    <AnimatedNumber value={counts[level]} />
+                  </div>
                 </button>
               ))}
               <button
@@ -459,7 +481,9 @@ export function StepAuditFix({
                 }`}
               >
                 <div className="text-[11px] opacity-80">全部</div>
-                <div className="font-semibold">{counts.total}</div>
+                <div className="font-semibold">
+                  <AnimatedNumber value={counts.total} />
+                </div>
               </button>
             </div>
 
@@ -673,7 +697,18 @@ export function StepAuditFix({
           </details>
         </div>
 
-        <div className="h-[calc(100vh-13rem)] min-h-[360px] overflow-hidden">
+        <SplitHandle
+          storageKey="tsw.split.audit"
+          width={auditWidth}
+          min={300}
+          max={460}
+          defaultWidth={350}
+          panelSide="left"
+          onResize={setAuditWidth}
+          className="hidden lg:flex"
+        />
+
+        <div className="h-[calc(100vh-13rem)] min-h-[360px] min-w-0 flex-1 overflow-hidden">
           <DocumentPreview
             preview={state.preview}
             taskId={task.task.id}
@@ -688,6 +723,9 @@ export function StepAuditFix({
             autoApply={task.task.auto_apply_edits}
             unsupportedArtifact={state.unsupportedArtifact}
             auditWarnings={state.auditWarnings}
+            scanning={scanning}
+            scanLabel={scanLabel}
+            onSelectionAction={onSelectionAction}
             onDecideEdit={(edit, decision) => void proposals.handleDecideEdit(edit, decision)}
             onApplyEdits={() => void proposals.handleApplyEdits()}
             onApplyPending={() => void proposals.handleApplyPending()}

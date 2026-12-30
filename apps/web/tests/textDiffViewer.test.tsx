@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
+  diffMinimapEntries,
   formatChangeLabel,
+  stepChangeIndex,
   TextDiffViewer,
   visibleDiffParagraphs,
 } from "../components/workspace/TextDiffViewer";
@@ -142,6 +144,38 @@ describe("M5-C 步骤 4：TextDiffViewer 渲染", () => {
     expect(html).toContain("检测到 5 个图片/公式对象丢失");
     expect(html).toContain('data-testid="diff-no-revisions"');
     expect(html).toContain("has_revisions=false");
+  });
+
+  it("Diff Minimap 按增/删/润色/仅格式配色，并悬浮跳改条可循环定位", () => {
+    const entries = diffMinimapEntries(diff.paragraphs ?? []);
+    expect(entries.filter((entry) => entry.tone !== null).map((entry) => entry.tone)).toEqual([
+      "modify",
+      "delete",
+      "insert",
+    ]);
+    expect(
+      entries.filter((entry) => entry.changeIndex !== null).map((entry) => entry.changeIndex),
+    ).toEqual([0, 1, 2]);
+    expect(stepChangeIndex(2, 3, 1)).toBe(0);
+    expect(stepChangeIndex(0, 3, -1)).toBe(2);
+    const formatOnly = diffMinimapEntries([
+      { index: 9, status: "unchanged", format_changes: ["font: 宋体→仿宋"] },
+    ]);
+    expect(formatOnly[0]).toMatchObject({ tone: "format", changeIndex: 0 });
+
+    const html = renderToStaticMarkup(
+      <TextDiffViewer taskId="task-1" initialDiff={diff} autoLoad={false} />,
+    );
+    expect(html).toContain('data-testid="diff-minimap"');
+    expect(html).toContain('data-testid="diff-minimap-block-0"');
+    expect(html).toContain('data-minimap-tone="modify"');
+    expect(html).toContain('data-minimap-tone="delete"');
+    expect(html).toContain('data-minimap-tone="insert"');
+    expect(html).toContain('data-testid="diff-jump-pill"');
+    expect(html).toContain("当前改动");
+    expect(html).toContain("↑ 上一处");
+    expect(html).toContain("↓ 下一处");
+    expect(html).toContain("/ 3");
   });
 
   it("fetchTaskTextDiff 透传 base/revised/only_changes 查询参数", async () => {

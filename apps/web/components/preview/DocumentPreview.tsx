@@ -1,9 +1,58 @@
-import type { RefObject } from "react";
+"use client";
+
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { openArtifactDownload } from "@/lib/access";
 import type { Artifact, EditProposal, PreviewDocument } from "@/lib/types";
 import { fileUrl } from "@/lib/workbench";
 import { displayArtifactName } from "@/lib/workspace/display";
 import { PreviewBlockView } from "./PreviewBlockView";
+
+export type PreviewSelectionAction = "polish" | "shorten" | "ask";
+export type PreviewSelectionPayload = {
+  text: string;
+  locator: string | null;
+  rect: { top: number; left: number; width: number; height: number };
+};
+
+type SelectionLike = {
+  isCollapsed: boolean;
+  rangeCount: number;
+  toString(): string;
+  getRangeAt(index: number): {
+    commonAncestorContainer: Node;
+    getBoundingClientRect(): { top: number; left: number; width: number; height: number };
+  };
+};
+
+type ContainerLike = { contains(node: Node): boolean };
+
+const MIN_SELECTION_CHARS = 4;
+const PAPER_TONE_KEY = "tsw-paper-tone";
+
+/** 把浏览器选区转成划词浮窗载荷；空闲、过短或不在预览容器内时返回 null。 */
+export function selectionPayloadFrom(
+  selection: SelectionLike | null | undefined,
+  container: ContainerLike | null | undefined,
+): PreviewSelectionPayload | null {
+  if (!selection || !container) return null;
+  if (selection.isCollapsed || selection.rangeCount < 1) return null;
+  const text = selection.toString().trim();
+  if (text.length < MIN_SELECTION_CHARS) return null;
+  const range = selection.getRangeAt(0);
+  if (!container.contains(range.commonAncestorContainer)) return null;
+  const rect = range.getBoundingClientRect();
+  const node = range.commonAncestorContainer;
+  const element =
+    node && "closest" in node
+      ? (node as unknown as Element)
+      : ((node as unknown as { parentElement?: Element | null })?.parentElement ?? null);
+  const locator = element?.closest?.("[data-locator]")?.getAttribute("data-locator") ?? null;
+  return {
+    text,
+    locator,
+    rect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+  };
+}
 
 export function DocumentPreview({
   preview,
@@ -19,6 +68,9 @@ export function DocumentPreview({
   autoApply,
   unsupportedArtifact,
   auditWarnings,
+  scanning = false,
+  scanLabel = "AI 正在通读全文结构…",
+  onSelectionAction,
   onDecideEdit,
   onApplyEdits,
   onApplyPending,
@@ -37,6 +89,12 @@ export function DocumentPreview({
   autoApply: boolean;
   unsupportedArtifact: Artifact | null;
   auditWarnings: string[];
+  scanning?: boolean;
+  scanLabel?: string;
+  onSelectionAction?: (
+    action: PreviewSelectionAction,
+    payload: { text: string; locator: string | null },
+  ) => void;
   onDecideEdit: (edit: EditProposal, decision: "accepted" | "rejected") => void;
   onApplyEdits: () => void;
   onApplyPending: () => void;
@@ -46,10 +104,96 @@ export function DocumentPreview({
   const acceptedCount = edits.filter((edit) => edit.status === "accepted").length;
   const pendingCount = edits.filter((edit) => edit.status === "pending").length;
   const appliedCount = edits.filter((edit) => edit.status === "applied").length;
+  const selectionContainerRef = useRef<HTMLDivElement | null>(null);
+  const [selectionBar, setSelectionBar] = useState<{
+    text: string;
+    locator: string | null;
+    left: number;
+    top: number;
+  } | null>(null);
+  const [paperTone, setPaperTone] = useState<"light" | "dark">("light");
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(PAPER_TONE_KEY);
+      if (stored === "light" || stored === "dark") setPaperTone(stored);
+    } catch {
+      // 忽略存储不可用
+    }
+  }, []);
+
+  function updatePaperTone(next: "light" | "dark") {
+    setPaperTone(next);
+    try {
+      window.localStorage.setItem(PAPER_TONE_KEY, next);
+    } catch {
+      // 忽略持久化失败
+    }
+  }
+
+  const handleSelectionUpdate = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const selection = window.getSelection();
+    const payload = selectionPayloadFrom(
+      selection as unknown as SelectionLike | null,
+      selectionContainerRef.current,
+    );
+    if (!payload) {
+      setSelectionBar(null);
+      return;
+    }
+    const viewport =
+      typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const halfWidth = 150;
+    const left = Math.min(
+      Math.max(payload.rect.left + payload.rect.width / 2, halfWidth),
+      viewport - halfWidth,
+    );
+    setSelectionBar({
+      text: payload.text,
+      locator: payload.locator,
+      left,
+      top: Math.max(64, payload.rect.top - 10),
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let timer: number | null = null;
+    const onSelectionChange = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => handleSelectionUpdate(), 0);
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [handleSelectionUpdate]);
+
+  function runSelectionAction(action: PreviewSelectionAction) {
+    if (!selectionBar) return;
+    onSelectionAction?.(action, { text: selectionBar.text, locator: selectionBar.locator });
+    setSelectionBar(null);
+  }
+
+  const bindingRef = (node: HTMLDivElement | null) => {
+    selectionContainerRef.current = node;
+    (previewScrollRef as { current: HTMLDivElement | null }).current = node;
+  };
 
   return (
-    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200/80 bg-slate-100/80">
-      <div className="shrink-0 border-b border-slate-200 bg-white/95 px-4 py-3">
+    // biome-ignore lint/a11y/noStaticElementInteractions: 点击空白处收起划词浮条，交互主体是文本选区
+    <section
+      data-testid="document-preview"
+      data-scanning={scanning ? "true" : "false"}
+      className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-line bg-slate-100/80"
+      onMouseDown={(event) => {
+        const target = event.target as HTMLElement;
+        if (!target.closest('[data-testid="selection-toolbar"]')) setSelectionBar(null);
+      }}
+    >
+      <div className="glass-bar shrink-0 border-b border-line px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-baseline gap-2">
             <h2 className="text-sm font-semibold text-slate-900">论文预览</h2>
@@ -57,7 +201,7 @@ export function DocumentPreview({
               {preview ? displayArtifactName(preview.filename) : "尚未上传"}
             </span>
           </div>
-          <span className="text-[11px] text-slate-500">
+          <span className="text-[11px] tabular-nums text-slate-500">
             {preview
               ? `已解析 ${preview.stats.paragraphs ?? 0} 段 · ${preview.stats.tables ?? 0} 表 · ${preview.stats.figures ?? 0} 图`
               : unsupportedArtifact
@@ -66,6 +210,39 @@ export function DocumentPreview({
                   ? "当前版本暂无可预览内容"
                   : "尚未上传论文，AI 暂时无从查证"}
           </span>
+          <div
+            data-testid="paper-tone-toggle"
+            role="toolbar"
+            aria-label="纸张亮度"
+            className="inline-flex items-center rounded-md border border-line bg-surface-2 p-0.5 text-[10px]"
+          >
+            <button
+              type="button"
+              data-testid="paper-tone-light"
+              aria-pressed={paperTone === "light"}
+              onClick={() => updatePaperTone("light")}
+              className={`rounded px-1.5 py-0.5 transition ${
+                paperTone === "light"
+                  ? "bg-surface text-ink shadow-sm ring-1 ring-line"
+                  : "text-ink-3 hover:text-ink"
+              }`}
+            >
+              亮纸
+            </button>
+            <button
+              type="button"
+              data-testid="paper-tone-dark"
+              aria-pressed={paperTone === "dark"}
+              onClick={() => updatePaperTone("dark")}
+              className={`rounded px-1.5 py-0.5 transition ${
+                paperTone === "dark"
+                  ? "bg-slate-900 text-white shadow-sm ring-1 ring-line"
+                  : "text-ink-3 hover:text-ink"
+              }`}
+            >
+              暗纸
+            </button>
+          </div>
           {unsupportedArtifact?.download_path ? (
             <a
               href={fileUrl(unsupportedArtifact.download_path)}
@@ -132,7 +309,7 @@ export function DocumentPreview({
             <span className="text-slate-300">|</span>
             <span className="font-medium text-emerald-600">绿色 = 已写入副本</span>
             <span className="ml-auto flex items-center gap-2">
-              <span>
+              <span className="tabular-nums">
                 待确认 {pendingCount} · 已接受 {acceptedCount} · 已应用 {appliedCount}
               </span>
               {pendingCount > 0 ? (
@@ -169,15 +346,29 @@ export function DocumentPreview({
           </div>
         )}
       </div>
-
-      <div ref={previewScrollRef} className="flex-1 overflow-y-auto bg-slate-100/80 px-4 py-5">
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: 监听文本划词结束与滚动收起浮条，无需变为按钮角色 */}
+      <div
+        ref={bindingRef}
+        className="flex-1 overflow-y-auto bg-slate-100/80 px-4 py-5"
+        onMouseUp={handleSelectionUpdate}
+        onScroll={() => setSelectionBar(null)}
+      >
         {locatorMiss ? (
           <p className="mx-auto mb-2 w-fit rounded-full bg-white/90 px-3 py-1 text-[11px] text-slate-500 shadow-sm">
             预览中找不到 {locatorMiss}（可能是节属性、页眉页脚或空段落）
           </p>
         ) : null}
         {preview ? (
-          <div className="mx-auto min-h-full max-w-[820px] rounded-sm bg-white px-7 py-8 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_14px_36px_-18px_rgba(15,23,42,0.28)] ring-1 ring-slate-200/80">
+          <div
+            data-testid="paper-sheet"
+            data-paper={paperTone}
+            className="paper-sheet relative mx-auto min-h-full max-w-[820px] rounded-sm px-7 py-8 ring-1 ring-black/5 dark:ring-white/10"
+          >
+            {scanning ? (
+              <div data-testid="scan-beam" className="scan-beam-track" aria-hidden="true">
+                <div className="scan-beam" />
+              </div>
+            ) : null}
             {preview.blocks.map((block) => {
               const blockEdits = block.locator
                 ? openEdits.filter((edit) => edit.locator === block.locator)
@@ -311,6 +502,51 @@ export function DocumentPreview({
           </div>
         )}
       </div>
+      {scanning ? (
+        <div
+          data-testid="scan-status"
+          className="pointer-events-none absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-slate-950/82 px-3 py-1.5 text-[11px] font-medium text-white shadow-lg backdrop-blur-md"
+        >
+          <span className="scan-dot h-1.5 w-1.5 rounded-full bg-indigo-300" />
+          {scanLabel}
+        </div>
+      ) : null}
+      {selectionBar ? (
+        // biome-ignore lint/a11y/noStaticElementInteractions: 阻止点击浮条按钮时清空浏览器选区
+        <div
+          data-testid="selection-toolbar"
+          style={{ left: selectionBar.left, top: selectionBar.top }}
+          className="glass-panel fixed z-50 flex -translate-x-1/2 -translate-y-full items-center gap-0.5 rounded-full border px-1.5 py-1 text-[11px] font-medium text-ink shadow-xl"
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <button
+            type="button"
+            data-testid="selection-polish"
+            onClick={() => runSelectionAction("polish")}
+            className="rounded-full px-2.5 py-1 text-ink transition hover:bg-[var(--accent-soft)]"
+          >
+            ✦ 学术润色
+          </button>
+          <span className="h-3 w-px bg-line" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="selection-shorten"
+            onClick={() => runSelectionAction("shorten")}
+            className="rounded-full px-2.5 py-1 text-ink transition hover:bg-[var(--accent-soft)]"
+          >
+            ≋ 精简降重
+          </button>
+          <span className="h-3 w-px bg-line" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="selection-ask"
+            onClick={() => runSelectionAction("ask")}
+            className="rounded-full px-2.5 py-1 text-ink transition hover:bg-[var(--accent-soft)]"
+          >
+            ◎ 问 AI
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

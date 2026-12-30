@@ -112,6 +112,7 @@ export function TaskSidebar({
   tasks,
   preview,
   collapsed,
+  width,
   onToggleCollapsed,
   onSwitchTask,
   onPreviewArtifact,
@@ -125,6 +126,7 @@ export function TaskSidebar({
   tasks: Task[];
   preview: PreviewDocument | null;
   collapsed: boolean;
+  width?: number;
   onToggleCollapsed: () => void;
   onSwitchTask: (taskId: string) => void;
   onPreviewArtifact: (artifact: Artifact) => void;
@@ -155,7 +157,8 @@ export function TaskSidebar({
     <aside
       data-testid="workbench-sidebar"
       data-collapsed={collapsed ? "true" : "false"}
-      className={`flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white transition-[width] duration-150 ${
+      style={!collapsed && width ? { width } : undefined}
+      className={`flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-line bg-surface transition-[width] duration-150 ${
         collapsed ? "w-11" : "w-60"
       }`}
     >
