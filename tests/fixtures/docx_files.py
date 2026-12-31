@@ -7,6 +7,7 @@ OMML 公式、题注、页眉页脚；另外生成"坏文件"和"假加密文件
 from __future__ import annotations
 
 import base64
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -436,4 +437,75 @@ def build_complex_thesis(path: Path) -> Path:
 
     document.save(str(path))
     image_path.unlink(missing_ok=True)
+    return path
+
+
+def _set_comment_date(comment: Any, value: str) -> None:
+    """python-docx 不暴露批注时间属性，直接写 OOXML（失败不影响样例可用性）。"""
+
+    with contextlib.suppress(AttributeError):  # 仅防御不同 python-docx 小版本
+        comment._element.set(qn("w:date"), value)
+
+
+def build_commented_thesis(path: Path) -> Path:
+    """v1.7 扩展技能样例：导师批注 + 中英文摘要 + 参考文献 + 口语化表述。
+
+    覆盖三条批注形态：
+    - 跨 run 的替换指令（可确定性生成提案）；
+    - 圈定片段的删除指令（可确定性生成提案）；
+    - 无确定性指令的意见（只能人工补齐改写文本）。
+    """
+
+    document = Document()
+    _configure_styles(document)
+    _apply_margins(document, _GOOD_MARGINS)
+
+    document.add_heading("摘要", level=1)
+    document.add_paragraph("本文研究论文格式规范的自动化检查方法与证据定位。")
+    document.add_paragraph("关键词：论文格式；规则引擎；自动化检查")
+
+    document.add_heading("Abstract", level=1)
+    document.add_paragraph("This thesis studies automatic checking of thesis formatting rules.")
+    document.add_paragraph("Keywords: thesis formatting; rule engine")
+
+    document.add_heading("第一章 绪论", level=1)
+    first = document.add_paragraph()
+    first_head = first.add_run("我觉得这个方法")
+    first_tail = first.add_run("非常好用")
+    first.add_run("，值得在学院推广。")
+    comment_one = document.add_comment(
+        [first_head, first_tail],
+        text="此处表述口语化，请改为“本文认为该方法具有较好的适用性”",
+        author="张老师",
+        initials="ZS",
+    )
+    _set_comment_date(comment_one, "2026-12-20T09:00:00Z")
+
+    second = document.add_paragraph("众所周知，格式检查很容易出错，")
+    second_target = second.add_run("这部分内容与主题无关")
+    second.add_run("，建议删除。")
+    comment_two = document.add_comment(
+        second_target,
+        text="删除",
+        author="张老师",
+        initials="ZS",
+    )
+    _set_comment_date(comment_two, "2026-12-20T09:05:00Z")
+
+    third = document.add_paragraph("实验数据见下表，")
+    third_target = third.add_run("需要补充对比实验")
+    third.add_run("。")
+    comment_three = document.add_comment(
+        third_target,
+        text="请补充与基线方法的对比实验数据",
+        author="李老师",
+        initials="LS",
+    )
+    _set_comment_date(comment_three, "2026-12-20T09:10:00Z")
+
+    document.add_heading("参考文献", level=1)
+    document.add_paragraph("［１］ 张三．论文格式研究［Ｊ］．")
+    document.add_paragraph("[2] 李四. 排版规范研究[J]. 2023.")
+
+    document.save(str(path))
     return path

@@ -1,6 +1,147 @@
 {
   "components": {
     "schemas": {
+      "AcademicCheckOut": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/AcademicIssueOut"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "keyword_alignment": {
+            "$ref": "#/components/schemas/KeywordAlignmentOut"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "task_id",
+          "keyword_alignment",
+          "issues",
+          "counts"
+        ],
+        "title": "AcademicCheckOut",
+        "type": "object"
+      },
+      "AcademicIssueOut": {
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "category_label": {
+            "title": "Category Label",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "matched_text": {
+            "title": "Matched Text",
+            "type": "string"
+          },
+          "node_id": {
+            "title": "Node Id",
+            "type": "string"
+          },
+          "paragraph_text": {
+            "title": "Paragraph Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "category",
+          "category_label",
+          "locator",
+          "node_id",
+          "matched_text",
+          "paragraph_text"
+        ],
+        "title": "AcademicIssueOut",
+        "type": "object"
+      },
+      "AcademicProposeIn": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AcademicProposeItemIn"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AcademicProposeIn",
+        "type": "object"
+      },
+      "AcademicProposeItemIn": {
+        "properties": {
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "matched_text": {
+            "title": "Matched Text",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "suggested_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Text"
+          }
+        },
+        "required": [
+          "locator",
+          "matched_text"
+        ],
+        "title": "AcademicProposeItemIn",
+        "type": "object"
+      },
       "ActivateArtifactIn": {
         "properties": {
           "artifact_id": {
@@ -1685,6 +1826,59 @@
           "detail"
         ],
         "title": "CheckOut",
+        "type": "object"
+      },
+      "CommentProposeIn": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CommentProposeItemIn"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "CommentProposeIn",
+        "type": "object"
+      },
+      "CommentProposeItemIn": {
+        "properties": {
+          "comment_id": {
+            "title": "Comment Id",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "suggested_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Text"
+          }
+        },
+        "required": [
+          "comment_id"
+        ],
+        "title": "CommentProposeItemIn",
         "type": "object"
       },
       "ConfirmationOut": {
@@ -3703,6 +3897,85 @@
         "title": "JobOut",
         "type": "object"
       },
+      "KeywordAlignmentOut": {
+        "properties": {
+          "count_match": {
+            "title": "Count Match",
+            "type": "boolean"
+          },
+          "differences": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Differences",
+            "type": "array"
+          },
+          "en_count": {
+            "title": "En Count",
+            "type": "integer"
+          },
+          "en_found": {
+            "title": "En Found",
+            "type": "boolean"
+          },
+          "en_keywords": {
+            "items": {
+              "type": "string"
+            },
+            "title": "En Keywords",
+            "type": "array"
+          },
+          "en_locator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "En Locator"
+          },
+          "zh_count": {
+            "title": "Zh Count",
+            "type": "integer"
+          },
+          "zh_found": {
+            "title": "Zh Found",
+            "type": "boolean"
+          },
+          "zh_keywords": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Zh Keywords",
+            "type": "array"
+          },
+          "zh_locator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zh Locator"
+          }
+        },
+        "required": [
+          "zh_found",
+          "en_found",
+          "zh_keywords",
+          "en_keywords",
+          "zh_count",
+          "en_count",
+          "count_match",
+          "differences"
+        ],
+        "title": "KeywordAlignmentOut",
+        "type": "object"
+      },
       "LivenessOut": {
         "properties": {
           "status": {
@@ -4298,6 +4571,49 @@
         "title": "PreflightCheckItem",
         "type": "object"
       },
+      "ProposedEditOut": {
+        "properties": {
+          "edit_id": {
+            "title": "Edit Id",
+            "type": "string"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "original": {
+            "title": "Original",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "suggested": {
+            "title": "Suggested",
+            "type": "string"
+          }
+        },
+        "required": [
+          "edit_id",
+          "locator",
+          "operation",
+          "original",
+          "suggested",
+          "reason",
+          "status"
+        ],
+        "title": "ProposedEditOut",
+        "type": "object"
+      },
       "RedeemIn": {
         "properties": {
           "code": {
@@ -4541,6 +4857,66 @@
           "size_bytes"
         ],
         "title": "RedlineBriefOut",
+        "type": "object"
+      },
+      "ReferenceIssueOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "label"
+        ],
+        "title": "ReferenceIssueOut",
+        "type": "object"
+      },
+      "ReferenceProposeIn": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceProposeItemIn"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ReferenceProposeIn",
+        "type": "object"
+      },
+      "ReferenceProposeItemIn": {
+        "properties": {
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "suggested_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Text"
+          }
+        },
+        "required": [
+          "locator"
+        ],
+        "title": "ReferenceProposeItemIn",
         "type": "object"
       },
       "RegisterIn": {
@@ -5615,6 +5991,290 @@
         "title": "SendingScopeOut",
         "type": "object"
       },
+      "SkillCommentOut": {
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "comment_id": {
+            "title": "Comment Id",
+            "type": "string"
+          },
+          "comment_text": {
+            "title": "Comment Text",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "deterministic_available": {
+            "default": false,
+            "title": "Deterministic Available",
+            "type": "boolean"
+          },
+          "deterministic_note": {
+            "default": "",
+            "title": "Deterministic Note",
+            "type": "string"
+          },
+          "edit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Id"
+          },
+          "handled_status": {
+            "default": "none",
+            "title": "Handled Status",
+            "type": "string"
+          },
+          "in_table": {
+            "default": false,
+            "title": "In Table",
+            "type": "boolean"
+          },
+          "paragraph_locator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paragraph Locator"
+          },
+          "paragraph_text": {
+            "default": "",
+            "title": "Paragraph Text",
+            "type": "string"
+          },
+          "quoted_text": {
+            "default": "",
+            "title": "Quoted Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "comment_id",
+          "comment_text"
+        ],
+        "title": "SkillCommentOut",
+        "type": "object"
+      },
+      "SkillCommentsOut": {
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "artifact_name": {
+            "title": "Artifact Name",
+            "type": "string"
+          },
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/SkillCommentOut"
+            },
+            "title": "Comments",
+            "type": "array"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "task_id",
+          "artifact_id",
+          "artifact_name",
+          "total",
+          "comments"
+        ],
+        "title": "SkillCommentsOut",
+        "type": "object"
+      },
+      "SkillProposeOut": {
+        "properties": {
+          "created": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedEditOut"
+            },
+            "title": "Created",
+            "type": "array"
+          },
+          "pending_edits": {
+            "title": "Pending Edits",
+            "type": "integer"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedItemOut"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "task_id",
+          "created",
+          "skipped",
+          "pending_edits"
+        ],
+        "title": "SkillProposeOut",
+        "type": "object"
+      },
+      "SkillReferenceEntryOut": {
+        "properties": {
+          "deterministic_available": {
+            "title": "Deterministic Available",
+            "type": "boolean"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceIssueOut"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "marker_type": {
+            "title": "Marker Type",
+            "type": "string"
+          },
+          "missing_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Fields",
+            "type": "array"
+          },
+          "node_id": {
+            "title": "Node Id",
+            "type": "string"
+          },
+          "normalized_differs": {
+            "title": "Normalized Differs",
+            "type": "boolean"
+          },
+          "normalized_text": {
+            "title": "Normalized Text",
+            "type": "string"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "node_id",
+          "locator",
+          "text",
+          "marker_type",
+          "issues",
+          "missing_fields",
+          "normalized_text",
+          "deterministic_available",
+          "normalized_differs"
+        ],
+        "title": "SkillReferenceEntryOut",
+        "type": "object"
+      },
+      "SkillReferencesOut": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/SkillReferenceEntryOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "task_id",
+          "total",
+          "entries"
+        ],
+        "title": "SkillReferencesOut",
+        "type": "object"
+      },
       "SkippedHeadingOut": {
         "properties": {
           "locator": {
@@ -5631,6 +6291,29 @@
           "reason"
         ],
         "title": "SkippedHeadingOut",
+        "type": "object"
+      },
+      "SkippedItemOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "needs_manual": {
+            "default": true,
+            "title": "Needs Manual",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "reason"
+        ],
+        "title": "SkippedItemOut",
         "type": "object"
       },
       "SpecEvidenceOut": {
@@ -11010,6 +11693,362 @@
         "summary": "推进到下一个确认节点",
         "tags": [
           "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/skills/academic-check": {
+      "post": {
+        "operationId": "run_academic_check_api_v1_tasks__task_id__skills_academic_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcademicCheckOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "只读：中英文摘要关键词对齐与口语化/第一人称表述体检",
+        "tags": [
+          "skills"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/skills/academic-check/propose": {
+      "post": {
+        "operationId": "propose_academic_edits_api_v1_tasks__task_id__skills_academic_check_propose_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcademicProposeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillProposeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "为勾选的口语化/第一人称表述生成润色提案（需用户给出改写文本）",
+        "tags": [
+          "skills"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/skills/comments": {
+      "get": {
+        "operationId": "list_skill_comments_api_v1_tasks__task_id__skills_comments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "artifact_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Artifact Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillCommentsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "只读提取当前文档的全部导师批注与段落定位",
+        "tags": [
+          "skills"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/skills/comments/propose": {
+      "post": {
+        "operationId": "propose_comment_edits_api_v1_tasks__task_id__skills_comments_propose_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentProposeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillProposeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "为勾选的导师批注生成修改提案（写入待审队列，不直接修改文档）",
+        "tags": [
+          "skills"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/skills/comments/response-table": {
+      "get": {
+        "operationId": "comment_response_table_api_v1_tasks__task_id__skills_comments_response_table_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "artifact_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Artifact Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "生成可打印的《导师意见逐条修改回复表》（HTML）",
+        "tags": [
+          "skills"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/skills/references": {
+      "get": {
+        "operationId": "list_skill_references_api_v1_tasks__task_id__skills_references_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillReferencesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "只读列出参考文献条目与 GB/T 7714 待修问题",
+        "tags": [
+          "skills"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/skills/references/propose": {
+      "post": {
+        "operationId": "propose_reference_edits_api_v1_tasks__task_id__skills_references_propose_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReferenceProposeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillProposeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "为勾选的参考文献条目生成规范化改写提案（不编造缺失字段）",
+        "tags": [
+          "skills"
         ]
       }
     },

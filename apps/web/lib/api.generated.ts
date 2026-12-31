@@ -3,6 +3,35 @@
 /* eslint-disable */
 // biome-ignore-all lint: generated file
 
+export type AcademicCheckOut = {
+  counts: Record<string, number>;
+  issues: Array<AcademicIssueOut>;
+  keyword_alignment: KeywordAlignmentOut;
+  task_id: string;
+  warnings?: Array<string>;
+};
+
+export type AcademicIssueOut = {
+  category: string;
+  category_label: string;
+  code: string;
+  locator: string;
+  matched_text: string;
+  node_id: string;
+  paragraph_text: string;
+};
+
+export type AcademicProposeIn = {
+  items: Array<AcademicProposeItemIn>;
+};
+
+export type AcademicProposeItemIn = {
+  locator: string;
+  matched_text: string;
+  note?: string | null;
+  suggested_text?: string | null;
+};
+
 export type ActivateArtifactIn = {
   artifact_id: string;
 };
@@ -290,6 +319,16 @@ export type CheckOut = {
   latency_ms?: number | null;
   required?: boolean;
   status: "disabled" | "error" | "ok" | "unavailable";
+};
+
+export type CommentProposeIn = {
+  items: Array<CommentProposeItemIn>;
+};
+
+export type CommentProposeItemIn = {
+  comment_id: string;
+  note?: string | null;
+  suggested_text?: string | null;
 };
 
 export type ConfirmationOut = {
@@ -648,6 +687,19 @@ export type JobOut = {
   task_id: string;
 };
 
+export type KeywordAlignmentOut = {
+  count_match: boolean;
+  differences: Array<string>;
+  en_count: number;
+  en_found: boolean;
+  en_keywords: Array<string>;
+  en_locator?: string | null;
+  zh_count: number;
+  zh_found: boolean;
+  zh_keywords: Array<string>;
+  zh_locator?: string | null;
+};
+
 export type LivenessOut = {
   status?: "ok";
   version: string;
@@ -752,6 +804,16 @@ export type PreflightCheckItem = {
   status: "fail" | "pass" | "warn";
 };
 
+export type ProposedEditOut = {
+  edit_id: string;
+  locator: string;
+  operation: string;
+  original: string;
+  reason: string;
+  status: string;
+  suggested: string;
+};
+
 export type RedeemIn = {
   code: string;
 };
@@ -798,6 +860,20 @@ export type RedlineBriefOut = {
   size_bytes: number;
   skipped_complex?: number;
   text_changes?: number;
+};
+
+export type ReferenceIssueOut = {
+  code: string;
+  label: string;
+};
+
+export type ReferenceProposeIn = {
+  items: Array<ReferenceProposeItemIn>;
+};
+
+export type ReferenceProposeItemIn = {
+  locator: string;
+  suggested_text?: string | null;
 };
 
 export type RegisterIn = {
@@ -1002,8 +1078,67 @@ export type SendingScopeOut = {
   purpose: string;
 };
 
+export type SkillCommentOut = {
+  author?: string | null;
+  comment_id: string;
+  comment_text: string;
+  date?: string | null;
+  deterministic_available?: boolean;
+  deterministic_note?: string;
+  edit_id?: string | null;
+  handled_status?: string;
+  in_table?: boolean;
+  paragraph_locator?: string | null;
+  paragraph_text?: string;
+  quoted_text?: string;
+};
+
+export type SkillCommentsOut = {
+  artifact_id: string;
+  artifact_name: string;
+  comments: Array<SkillCommentOut>;
+  task_id: string;
+  total: number;
+  warnings?: Array<string>;
+};
+
+export type SkillProposeOut = {
+  created: Array<ProposedEditOut>;
+  pending_edits: number;
+  skipped: Array<SkippedItemOut>;
+  task_id: string;
+  warnings?: Array<string>;
+};
+
+export type SkillReferenceEntryOut = {
+  deterministic_available: boolean;
+  index: number;
+  issues: Array<ReferenceIssueOut>;
+  locator: string;
+  marker_type: string;
+  missing_fields: Array<string>;
+  node_id: string;
+  normalized_differs: boolean;
+  normalized_text: string;
+  number?: number | null;
+  text: string;
+};
+
+export type SkillReferencesOut = {
+  entries: Array<SkillReferenceEntryOut>;
+  task_id: string;
+  total: number;
+  warnings?: Array<string>;
+};
+
 export type SkippedHeadingOut = {
   locator: string;
+  reason: string;
+};
+
+export type SkippedItemOut = {
+  key: string;
+  needs_manual?: boolean;
   reason: string;
 };
 

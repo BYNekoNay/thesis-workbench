@@ -30,7 +30,7 @@ import type {
 import { type ChangeSetConflict, quotaErrorText } from "@/lib/workbench";
 
 export type WorkspaceStep = "rules" | "write" | "audit" | "export";
-export type DrawerTab = "chat" | "suggestions" | "edits";
+export type DrawerTab = "chat" | "suggestions" | "edits" | "skills";
 
 export type WorkspaceState = {
   step: WorkspaceStep;

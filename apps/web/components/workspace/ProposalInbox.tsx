@@ -5,6 +5,7 @@ import { ChatPanel } from "@/components/chat/ChatPanel";
 import { LocatorChip } from "@/components/common/LocatorChip";
 import { Pill } from "@/components/common/Pill";
 import { SuggestionPanel } from "@/components/task/SuggestionPanel";
+import { SkillsPanel } from "@/components/workspace/SkillsPanel";
 import type { ChatController } from "@/hooks/useChat";
 import type { LocatorHighlightController } from "@/hooks/useLocatorHighlight";
 import type { ProposalsController } from "@/hooks/useProposals";
@@ -15,6 +16,7 @@ const TABS: Array<{ key: DrawerTab; label: string }> = [
   { key: "chat", label: "对话 Agent" },
   { key: "suggestions", label: "润色建议" },
   { key: "edits", label: "修改提案" },
+  { key: "skills", label: "扩展技能" },
 ];
 
 export function ProposalInbox({
@@ -240,6 +242,10 @@ export function ProposalInbox({
               </p>
             ) : null}
           </div>
+        ) : null}
+
+        {activeTab === "skills" ? (
+          <SkillsPanel taskId={state.task?.task.id ?? ""} highlight={highlight} />
         ) : null}
       </div>
     </aside>

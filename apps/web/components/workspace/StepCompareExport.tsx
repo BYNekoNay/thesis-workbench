@@ -424,7 +424,11 @@ export function StepCompareExport({
                     </p>
                   </div>
                 </div>
-                <TextDiffViewer key={task.task.id} taskId={task.task.id} />
+                <TextDiffViewer
+                  key={task.task.id}
+                  taskId={task.task.id}
+                  artifacts={versionArtifactsOf(task)}
+                />
               </div>
             ) : (
               <VisualDiffPanel

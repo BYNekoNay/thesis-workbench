@@ -7,7 +7,7 @@ import {
   TextDiffViewer,
   visibleDiffParagraphs,
 } from "../components/workspace/TextDiffViewer";
-import type { TaskTextDiffOut } from "../lib/types";
+import type { Artifact, TaskTextDiffOut } from "../lib/types";
 import { workbench } from "../lib/workbench";
 
 const diff: TaskTextDiffOut = {
@@ -201,5 +201,81 @@ describe("M5-C 步骤 4：TextDiffViewer 渲染", () => {
     expect(urls[0]).toContain("base_artifact_id=base-1");
     expect(urls[0]).toContain("revised_artifact_id=rev-1");
     expect(urls[0]).toContain("only_changes=true");
+  });
+});
+
+describe("v1.7 任意两版本互相 Diff：基准版本 → 对比版本双下拉", () => {
+  const artifacts = [
+    {
+      id: "art-source",
+      kind: "source_file",
+      origin: "upload",
+      name: "69272605:林虹雨.docx",
+      filename: "林虹雨.docx",
+      sha256: "sha-source",
+      size_bytes: 12000,
+      role: "thesis",
+      download_path: "artifacts/art-source.docx",
+      created_at: "2026-12-30T10:00:00",
+    },
+    {
+      id: "art-layout",
+      kind: "patched_docx",
+      origin: "derived",
+      name: "layout-e07ae8361199.docx",
+      filename: "layout-e07ae8361199.docx",
+      sha256: "sha-layout",
+      size_bytes: 13000,
+      download_path: "artifacts/art-layout.docx",
+      created_at: "2026-12-30T10:05:00",
+    },
+    {
+      id: "art-edit",
+      kind: "edited_docx",
+      origin: "derived",
+      name: "edited-69272605.docx",
+      filename: "edited-69272605.docx",
+      sha256: "sha-edit",
+      size_bytes: 14000,
+      download_path: "artifacts/art-edit.docx",
+      created_at: "2026-12-30T10:10:00",
+    },
+  ] as unknown as Artifact[];
+
+  it("提供两个及以上版本时渲染双下拉、一键对调与当前对比说明", () => {
+    const html = renderToStaticMarkup(
+      <TextDiffViewer
+        taskId="task-1"
+        initialDiff={{ ...diff, base_artifact_id: "art-source", revised_artifact_id: "art-edit" }}
+        autoLoad={false}
+        artifacts={artifacts}
+      />,
+    );
+    expect(html).toContain('data-testid="diff-version-picker"');
+    expect(html).toContain('data-testid="diff-base-select"');
+    expect(html).toContain('data-testid="diff-revised-select"');
+    expect(html).toContain('data-testid="diff-version-swap"');
+    expect(html).toContain("对调方向");
+    expect(html).toContain("默认（原稿 → 当前派生稿）");
+    // 干净名称来自 display.ts：去掉哈希前缀、折叠技术名。
+    expect(html).toContain("原稿 · 林虹雨.docx");
+    expect(html).toContain("排版稿 · 排版稿.docx");
+    expect(html).toContain("修改稿 · 修改稿.docx");
+    expect(html).toContain("当前对比：原稿 · 林虹雨.docx → 修改稿 · 修改稿.docx");
+    // 每个下拉都列出全部版本 + 默认项。
+    expect(html.match(/<option/g)?.length).toBe(8);
+  });
+
+  it("版本不足两个时不渲染选择器，保持原有工具条", () => {
+    const html = renderToStaticMarkup(
+      <TextDiffViewer
+        taskId="task-1"
+        initialDiff={diff}
+        autoLoad={false}
+        artifacts={artifacts.slice(0, 1)}
+      />,
+    );
+    expect(html).not.toContain('data-testid="diff-version-picker"');
+    expect(html).toContain('data-testid="diff-only-changes-toggle"');
   });
 });

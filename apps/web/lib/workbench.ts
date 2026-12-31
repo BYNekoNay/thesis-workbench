@@ -18,6 +18,7 @@ import {
   setAuthToken,
 } from "./api/client";
 import { draftApi } from "./api/drafts";
+import { skillsApi } from "./api/skills";
 import { structureApi } from "./api/structure";
 import {
   type ChangeSetConflict,
@@ -50,6 +51,7 @@ export const workbench = {
   ...taskApi,
   ...draftApi,
   ...structureApi,
+  ...skillsApi,
   ...billingApi,
   ...authApi,
   fetchTaskTextDiff,

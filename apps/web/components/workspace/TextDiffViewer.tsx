@@ -4,7 +4,9 @@ import type { ReactNode } from "react";
 import { useMemo, useRef, useState } from "react";
 import { AnimatedNumber, prefersReducedMotion } from "@/components/common/AnimatedNumber";
 import { useTextDiff } from "@/hooks/useTextDiff";
-import type { DiffSpan, ParagraphDiffItem, TaskTextDiffOut } from "@/lib/types";
+import type { Artifact, DiffSpan, ParagraphDiffItem, TaskTextDiffOut } from "@/lib/types";
+import { artifactKindLabel, displayArtifactName } from "@/lib/workspace/display";
+import { DERIVED_KINDS } from "@/lib/workspace/selectors";
 
 export type ReadingMode = "inline" | "side";
 
@@ -333,22 +335,49 @@ export function TextDiffViewer({
   initialOnlyChanges = false,
   initialReadingMode = "inline",
   autoLoad = true,
+  artifacts,
 }: {
   taskId: string;
   initialDiff?: TaskTextDiffOut | null;
   initialOnlyChanges?: boolean;
   initialReadingMode?: ReadingMode;
   autoLoad?: boolean;
+  /** 可选版本列表：提供两个及以上版本时渲染「基准版本 → 对比版本」双下拉。 */
+  artifacts?: Artifact[];
 }) {
+  const [baseArtifactId, setBaseArtifactId] = useState<string | null>(null);
+  const [revisedArtifactId, setRevisedArtifactId] = useState<string | null>(null);
   const controller = useTextDiff(taskId, {
     initialDiff,
     initialOnlyChanges,
     autoLoad,
+    baseArtifactId,
+    revisedArtifactId,
   });
   const [readingMode, setReadingMode] = useState<ReadingMode>(initialReadingMode);
   const diff = controller.diff;
   const summary = diff?.summary;
   const media = summary?.media_integrity;
+  const versionOptions = useMemo(() => artifacts ?? [], [artifacts]);
+  const showVersionPicker = versionOptions.length >= 2;
+  const defaultBaseId = useMemo(
+    () =>
+      versionOptions.find((item) => item.kind === "source_file" && item.role === "thesis")?.id ??
+      versionOptions[0]?.id ??
+      null,
+    [versionOptions],
+  );
+  const defaultRevisedId = useMemo(() => {
+    const derived = versionOptions.filter((item) => DERIVED_KINDS.has(item.kind));
+    return derived[derived.length - 1]?.id ?? null;
+  }, [versionOptions]);
+  const resolvedBaseId = baseArtifactId ?? diff?.base_artifact_id ?? defaultBaseId;
+  const resolvedRevisedId = revisedArtifactId ?? diff?.revised_artifact_id ?? defaultRevisedId;
+  const versionLabel = (artifactId: string | null | undefined): string => {
+    if (!artifactId) return "默认（原稿 → 当前派生稿）";
+    const found = versionOptions.find((item) => item.id === artifactId);
+    return found ? `${artifactKindLabel(found.kind)} · ${displayArtifactName(found.name)}` : "默认";
+  };
   const paragraphs = useMemo(
     () => visibleDiffParagraphs(diff?.paragraphs ?? [], controller.onlyChanges),
     [controller.onlyChanges, diff?.paragraphs],
@@ -454,6 +483,60 @@ export function TextDiffViewer({
             <span className="ml-auto text-[11px] text-slate-500">
               共 {summary?.total_paragraphs ?? paragraphs.length} 段 · 展示 {paragraphs.length} 段
             </span>
+            {showVersionPicker ? (
+              <div
+                data-testid="diff-version-picker"
+                className="flex w-full flex-wrap items-center gap-1.5 text-[11px] text-slate-600"
+              >
+                <label className="flex items-center gap-1">
+                  <span>基准版本</span>
+                  <select
+                    data-testid="diff-base-select"
+                    value={baseArtifactId ?? ""}
+                    onChange={(event) => setBaseArtifactId(event.target.value || null)}
+                    className="max-w-[200px] rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-700"
+                  >
+                    <option value="">默认（原稿 → 当前派生稿）</option>
+                    {versionOptions.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {versionLabel(item.id)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span aria-hidden="true">→</span>
+                <label className="flex items-center gap-1">
+                  <span>对比版本</span>
+                  <select
+                    data-testid="diff-revised-select"
+                    value={revisedArtifactId ?? ""}
+                    onChange={(event) => setRevisedArtifactId(event.target.value || null)}
+                    className="max-w-[200px] rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-700"
+                  >
+                    <option value="">默认（原稿 → 当前派生稿）</option>
+                    {versionOptions.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {versionLabel(item.id)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  data-testid="diff-version-swap"
+                  onClick={() => {
+                    setBaseArtifactId(resolvedRevisedId ?? null);
+                    setRevisedArtifactId(resolvedBaseId ?? null);
+                  }}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
+                >
+                  对调方向
+                </button>
+                <span data-testid="diff-version-current" className="text-[10px] text-slate-500">
+                  当前对比：{versionLabel(resolvedBaseId)} → {versionLabel(resolvedRevisedId)}
+                </span>
+              </div>
+            ) : null}
           </div>
 
           {!diff.has_revisions ? (

@@ -32,17 +32,18 @@ export async function openArtifactDownload(
   anchor.remove();
 }
 
-/** 拉取自包含 HTML 审计报告并通过 Blob URL 在新标签页打开（可打印/另存）。 */
-export async function openExportReport(taskId: string): Promise<void> {
+/** 拉取自包含 HTML 端点并通过 Blob URL 在新标签页打开（可打印/另存）。 */
+export async function openHtmlReport(
+  path: string,
+  filename: string,
+  failureLabel: string,
+): Promise<void> {
   const headers: Record<string, string> = {};
   const token = apiToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(
-    fileUrl(`/api/v1/tasks/${encodeURIComponent(taskId)}/export-report`),
-    { headers },
-  );
+  const response = await fetch(fileUrl(path), { headers });
   if (!response.ok) {
-    throw new Error(`审计报告生成失败（${response.status}）`);
+    throw new Error(`${failureLabel}（${response.status}）`);
   }
   const html = await response.text();
   const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
@@ -50,10 +51,28 @@ export async function openExportReport(taskId: string): Promise<void> {
   anchor.href = blobUrl;
   anchor.target = "_blank";
   anchor.rel = "noopener noreferrer";
-  anchor.download = "audit-report.html";
+  anchor.download = filename;
   anchor.style.display = "none";
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+}
+
+/** 拉取自包含 HTML 审计报告并通过 Blob URL 在新标签页打开（可打印/另存）。 */
+export async function openExportReport(taskId: string): Promise<void> {
+  return openHtmlReport(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/export-report`,
+    "audit-report.html",
+    "审计报告生成失败",
+  );
+}
+
+/** 拉取《导师意见逐条修改回复表》并通过 Blob URL 在新标签页打开（可打印/另存）。 */
+export async function openCommentResponseTable(taskId: string): Promise<void> {
+  return openHtmlReport(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/skills/comments/response-table`,
+    "advisor-comment-response-table.html",
+    "修改回复表生成失败",
+  );
 }

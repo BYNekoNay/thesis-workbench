@@ -37,6 +37,7 @@ from app.api.jobs import router as jobs_router
 from app.api.preview import router as preview_router
 from app.api.relations import router as relations_router
 from app.api.rules import router as rules_router
+from app.api.skills import router as skills_router
 from app.api.structure import router as structure_router
 from app.api.suggestions import router as suggestions_router
 from app.api.tasks import router as tasks_router
@@ -209,6 +210,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(billing_router)
     app.include_router(drafts_router)
     app.include_router(structure_router)
+    app.include_router(skills_router)
     app.include_router(diff_router)
     app.include_router(auth_router)
     app.include_router(wallet_router)

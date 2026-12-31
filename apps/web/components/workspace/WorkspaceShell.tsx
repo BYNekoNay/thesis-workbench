@@ -224,20 +224,33 @@ export function WorkspaceShell() {
       },
     );
     if (hasTask) {
-      commands.push({
-        id: "quick-drawer",
-        group: "快捷操作",
-        label: state.drawerOpen ? "收起右侧 AI 助手" : "展开右侧 AI 助手",
-        icon: "◨",
-        hint: "]",
-        onRun: () => {
-          if (state.drawerOpen) {
-            dispatch({ type: "setDrawerOpen", open: false });
-          } else {
-            dispatch({ type: "patch", patch: { drawerOpen: true, drawerTab: "chat" } });
-          }
+      commands.push(
+        {
+          id: "quick-drawer",
+          group: "快捷操作",
+          label: state.drawerOpen ? "收起右侧 AI 助手" : "展开右侧 AI 助手",
+          icon: "◨",
+          hint: "]",
+          onRun: () => {
+            if (state.drawerOpen) {
+              dispatch({ type: "setDrawerOpen", open: false });
+            } else {
+              dispatch({ type: "patch", patch: { drawerOpen: true, drawerTab: "chat" } });
+            }
+          },
         },
-      });
+        {
+          id: "quick-skills",
+          group: "快捷操作",
+          label: "打开扩展技能箱",
+          icon: "✚",
+          hint: "导师批注 / 参考文献 / 学术体检",
+          keywords: "skills 扩展技能 批注 参考文献 摘要",
+          onRun: () => {
+            dispatch({ type: "patch", patch: { drawerOpen: true, drawerTab: "skills" } });
+          },
+        },
+      );
     }
 
     if (hasTask) {
